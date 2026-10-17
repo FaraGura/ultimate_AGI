@@ -30,6 +30,8 @@ class CrystallizationEngine:
     ]
 
     LM_STUDIO_URL = "http://localhost:1234/v1/chat/completions"
+    LM_STUDIO_MODELS_URL = "http://localhost:1234/api/v0/models"
+    DONE_SUBDIR = "_усвоено"
 
     def __init__(self, db, causal_graph, system1=None, homeostasis_monitor=None):
         self.db = db
@@ -178,9 +180,27 @@ class CrystallizationEngine:
             self.logger.error(f"Не удалось сохранить чанк: {e}")
 
     # ─── HTTP-клиент к LM Studio ──────────────────────────────────
+    def pick_model(self) -> Optional[str]:
+        """Загруженная в LM Studio языковая модель (иначе первая доступная). None — LM Studio не отвечает."""
+        try:
+            with urllib.request.urlopen(self.LM_STUDIO_MODELS_URL, timeout=5) as resp:
+                models = json.loads(resp.read().decode("utf-8")).get("data", [])
+        except Exception as e:
+            self.logger.warning(f"LM Studio недоступна: {e}")
+            return None
+        llms = [m for m in models if m.get("type", "llm") in ("llm", "vlm")
+                and "embed" not in str(m.get("id", "")).lower()]
+        loaded = [m for m in llms if m.get("state") == "loaded"]
+        chosen = (loaded or llms or [None])[0]
+        return chosen.get("id") if chosen else None
+
     def _call_lm_studio(self, system_prompt: str, user_prompt: str, max_tokens=1200) -> Optional[Dict[str, Any]]:
+        if not getattr(self, "_model", None):
+            self._model = self.pick_model()
+        if not self._model:
+            return None
         payload = {
-            "model": "auto",
+            "model": self._model,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt}
@@ -188,7 +208,7 @@ class CrystallizationEngine:
             "temperature": 0.0,
             "top_p": 0.1,
             "max_tokens": max_tokens,
-            "stop": ["```", "<end_of_turn>"]
+            "stop": ["<end_of_turn>"]
         }
         try:
             data = json.dumps(payload).encode('utf-8')
@@ -196,11 +216,13 @@ class CrystallizationEngine:
                 self.LM_STUDIO_URL, data=data,
                 headers={"Content-Type": "application/json"}
             )
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=300) as resp:
                 body = resp.read().decode('utf-8')
                 result = json.loads(body)
                 msg = result["choices"][0]["message"]
-                raw_content = msg.get("reasoning_content") or msg.get("content", "")
+                # ответ — в content; черновик рассуждений берём, только если ответа нет
+                raw_content = msg.get("content") or msg.get("reasoning_content") or ""
+                raw_content = re.sub(r"```(?:json)?", "", raw_content)
 
             # Очистка BOM + непечатных символов
             raw_content = raw_content.encode('utf-8').decode('utf-8-sig').strip()
@@ -423,21 +445,39 @@ class CrystallizationEngine:
             self.logger.error(f"Ошибка core_axioms.md: {e}")
 
     # ─── Обработка всей папки ─────────────────────────────────────
+    def inbox_files(self) -> List[str]:
+        os.makedirs(KNOWLEDGE_INPUT_DIR, exist_ok=True)
+        return sorted(f for f in os.listdir(KNOWLEDGE_INPUT_DIR)
+                      if os.path.isfile(os.path.join(KNOWLEDGE_INPUT_DIR, f))
+                      and Path(f).suffix.lower() in self.SUPPORTED_SUFFIXES)
+
     def process_inbox(self) -> int:
-        if not os.path.exists(KNOWLEDGE_INPUT_DIR):
-            os.makedirs(KNOWLEDGE_INPUT_DIR, exist_ok=True)
-            return 0
-        files = [f for f in os.listdir(KNOWLEDGE_INPUT_DIR)
-                 if os.path.isfile(os.path.join(KNOWLEDGE_INPUT_DIR, f)) and f.endswith(".txt")]
+        files = self.inbox_files()
         if not files:
             self.logger.info("Папка знаний пуста.")
             return 0
+        self._model = self.pick_model()
+        if not self._model:
+            self.logger.warning("LM Studio не отвечает — кристаллизация отложена, файлы остаются в папке.")
+            return 0
+        self.logger.info(f"Кристаллизация через модель {self._model}")
         total = 0
         for f in files:
             self.logger.info(f"Начинаю кристаллизацию: {f}")
             learned = self.crystallize_file(f)
-            if learned >= 0:
-                os.remove(os.path.join(KNOWLEDGE_INPUT_DIR, f))
+            if learned <= 0:
+                # Не удаляем: LM Studio могла быть недоступна или сработал троттлинг.
+                # Иначе источник знаний терялся без единого усвоенного закона.
+                self.logger.warning(f"Файл '{f}' не дал ни одного закона — оставляю его в папке.")
+                continue
+            if learned > 0:
+                # не удаляем, а откладываем в «_усвоено»: источник знаний остаётся у человека
+                done_dir = os.path.join(KNOWLEDGE_INPUT_DIR, self.DONE_SUBDIR)
+                os.makedirs(done_dir, exist_ok=True)
+                target = os.path.join(done_dir, f)
+                if os.path.exists(target):
+                    target = os.path.join(done_dir, f"{datetime.now():%Y%m%d_%H%M%S}_{f}")
+                os.replace(os.path.join(KNOWLEDGE_INPUT_DIR, f), target)
                 total += learned
                 self.logger.info(f"Файл '{f}' усвоен. Новых/уточнённых законов: {learned}")
         return total

@@ -83,12 +83,18 @@ class KnowledgeExtractor:
         facts = []
         main_subject = None
 
+        negative = self._extract_negation(text)
+        if negative:
+            return [negative]
+
         for knowledge_type, relation, patterns in self.PATTERNS:
             for pattern in patterns:
                 match = re.match(pattern, text, re.IGNORECASE)
                 if match:
                     subject = match.group(1).strip().rstrip(".,!?;:")
                     obj = match.group(2).strip().rstrip(".,!?;:")
+                    if re.match(r"^не\s", obj, re.IGNORECASE):
+                        break  # «X это не Y» — отрицание, а не утверждение «X — это не-Y»
                     if len(subject) > 1 and len(obj) > 1:
                         if subject.lower() not in self.SUBJECT_STOP_WORDS:
                             main_subject = subject
@@ -120,7 +126,148 @@ class KnowledgeExtractor:
                         continue
                     facts.append({"subject": main_subject, "relation": relation, "object": object_text.strip().rstrip(".,!?;:"), "type": "list_item", "confidence": 0.5})
 
+        if not facts:
+            adj_fact = self._extract_adjective_property(text)
+            if adj_fact:
+                facts.append(adj_fact)
+        if not facts:
+            verb_fact = self._extract_verb_action(text)
+            if verb_fact:
+                facts.append(verb_fact)
+
         return facts
+
+    # «Красное яблоко» / «Огонь горячий» → (яблоко HAS_PROPERTY красный).
+    # Срабатывает только на короткой фразе из двух слов, где прилагательное
+    # согласовано с существительным (pymorphy3). Без pymorphy3 — молчит,
+    # чтобы не плодить ложные факты вроде «хочу → новый».
+    _morph = None
+
+    @classmethod
+    def _get_morph(cls):
+        if cls._morph is None:
+            try:
+                import pymorphy3
+                cls._morph = pymorphy3.MorphAnalyzer()
+            except Exception:
+                cls._morph = False
+        return cls._morph or None
+
+    def _extract_adjective_property(self, text: str) -> Optional[Dict[str, Any]]:
+        clean = text.strip().rstrip(".!")
+        if clean.lower() in self.SUBJECT_STOP_WORDS:
+            return None  # «доброе утро», «добрый день» — приветствия, не факты
+        words = re.findall(r"[А-Яа-яЁё-]+", clean)
+        if len(words) != 2 or len(re.findall(r"\S+", clean)) != 2:
+            return None
+        morph = self._get_morph()
+        if not morph:
+            return None
+        for noun_word, adj_word in ((words[0], words[1]), (words[1], words[0])):
+            if noun_word.lower() in self.SUBJECT_STOP_WORDS:
+                continue
+            top = morph.parse(adj_word)[0].tag
+            if not ({"ADJF", "ADJS"} & top.grammemes):
+                continue  # «кит» формально бывает кратким прилагательным, но это существительное
+            for np_ in morph.parse(noun_word):
+                if "NOUN" not in np_.tag:
+                    continue
+                for ap in morph.parse(adj_word):
+                    tag = ap.tag
+                    if not ({"ADJF", "ADJS"} & tag.grammemes) or {"Apro", "Anum"} & tag.grammemes:
+                        continue
+                    if tag.number != np_.tag.number:
+                        continue
+                    if tag.number == "sing" and tag.gender != np_.tag.gender:
+                        continue
+                    if "ADJF" in tag and tag.case != np_.tag.case:
+                        continue
+                    if "ADJS" in tag and np_.tag.case != "nomn":
+                        continue
+                    return {"subject": np_.normal_form, "relation": "HAS_PROPERTY",
+                            "object": ap.normal_form, "type": "property", "confidence": 0.6}
+        return None
+
+    # ── Глагольные факты и отрицания ────────────────────────────
+    _MODAL_CAN = ("может", "могут", "умеет", "умеют", "способен", "способна", "способно", "способны")
+    _NEGATION_LEAD = re.compile(r"^(?:нет|неправда|неверно|не так)[,.!:;\s]+", re.IGNORECASE)
+
+    def _words(self, text: str) -> List[str]:
+        return re.findall(r"[А-Яа-яЁёA-Za-z-]+", text)
+
+    def _verb_to_action(self, words: List[str]) -> Optional[str]:
+        """«дышат воздухом» → «дышать воздухом»: первое слово — глагол в личной форме."""
+        morph = self._get_morph()
+        if not morph or not words:
+            return None
+        first = morph.parse(words[0])[0]
+        if first.normal_form in ("мочь", "уметь") and len(words) > 1:
+            return self._verb_to_action(words[1:])  # «могут двигаться» → «двигаться»
+        for p in morph.parse(words[0]):
+            if "VERB" in p.tag and ("pres" in p.tag or "past" in p.tag or "futr" in p.tag) \
+                    and p.tag.person not in ("1per", "2per") and p.normal_form not in ("быть", "являться", "иметь"):
+                return " ".join([p.normal_form] + [w.lower() for w in words[1:]])
+            if "INFN" in p.tag:
+                return " ".join(w.lower() for w in words)
+        return None
+
+    def _is_subject_noun(self, word: str) -> bool:
+        morph = self._get_morph()
+        if not morph or word.lower() in self.SUBJECT_STOP_WORDS:
+            return False
+        return any("NOUN" in p.tag and p.tag.case == "nomn" for p in morph.parse(word))
+
+    def _extract_verb_action(self, text: str) -> Optional[Dict[str, Any]]:
+        """«Млекопитающие дышат воздухом» → (млекопитающее CAN_DO дышать воздухом)."""
+        clean = text.strip().rstrip(".!")
+        if "?" in clean or "\n" in clean:
+            return None
+        words = self._words(clean)
+        if not 2 <= len(words) <= 6 or not self._is_subject_noun(words[0]):
+            return None
+        action = self._verb_to_action(words[1:])
+        if not action:
+            return None
+        return {"subject": words[0], "relation": "CAN_DO", "object": action,
+                "type": "action", "confidence": 0.6}
+
+    def _extract_negation(self, text: str) -> Optional[Dict[str, Any]]:
+        """«Нет, кит не рыба» → NOT_IS_A; «собака не умеет летать» → NOT_CAN_DO;
+        «огонь не холодный» → NOT_HAS_PROPERTY. Только короткие утверждения."""
+        clean = self._NEGATION_LEAD.sub("", text.strip()).rstrip(".!")
+        if "?" in clean or "\n" in clean or len(clean.split()) > 8:
+            return None
+        m = re.match(r"^(?P<s>[А-Яа-яЁё][А-Яа-яЁё\- ]*?)\s+(?:[—–-]\s*)?(?:это\s+)?не\s+(?P<rest>.+)$", clean, re.IGNORECASE)
+        if not m:
+            return None
+        subject = m.group("s").strip()
+        rest_words = self._words(m.group("rest"))
+        if not rest_words or len(subject.split()) > 3 or subject.lower() in self.SUBJECT_STOP_WORDS:
+            return None
+        first = rest_words[0].lower()
+        morph = self._get_morph()
+        relation, obj = None, None
+        if first in self._MODAL_CAN and len(rest_words) > 1:
+            relation, obj = "NOT_CAN_DO", " ".join(w.lower() for w in rest_words[1:])
+        elif first == "является" and len(rest_words) > 1:
+            relation, obj = "NOT_IS_A", " ".join(rest_words[1:])
+        elif morph:
+            action = self._verb_to_action(rest_words)
+            parse = morph.parse(rest_words[0])[0]
+            if action:
+                relation, obj = "NOT_CAN_DO", action
+            elif len(rest_words) == 1 and {"ADJF", "ADJS"} & parse.tag.grammemes:
+                relation, obj = "NOT_HAS_PROPERTY", parse.normal_form
+            elif "NOUN" in parse.tag:
+                relation, obj = "NOT_IS_A", " ".join(rest_words)
+            elif len(rest_words) <= 3 and "NOUN" in morph.parse(rest_words[-1])[0].tag and all(
+                    {"ADJF", "PRTF"} & morph.parse(w)[0].tag.grammemes for w in rest_words[:-1]):
+                # «рыба не водное млекопитающее», «кит — не живое существо»
+                relation, obj = "NOT_IS_A", " ".join(w.lower() for w in rest_words)
+        if not relation:
+            return None
+        return {"subject": subject, "relation": relation, "object": obj,
+                "type": "negation", "confidence": 0.6}
 
     def _add_to_graph(self, result: Dict[str, Any]) -> None:
         try:

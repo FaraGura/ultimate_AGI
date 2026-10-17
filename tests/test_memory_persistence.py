@@ -1,0 +1,89 @@
+"""Регрессионный тест: память между сессиями и обучаемость из чата.
+
+Запуск из корня проекта:  python tests/test_memory_persistence.py
+Использует временную базу — рабочую unified_memory_v14.db не трогает.
+"""
+import os
+import sys
+import tempfile
+import logging
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+logging.disable(logging.WARNING)
+
+import memory.memory_db as memory_db
+
+TMP_DB = os.path.join(tempfile.mkdtemp(prefix="echo_test_"), "test_memory.db")
+memory_db.DATABASE_FILE = TMP_DB
+
+from echo_core.echo_core import EchoCore
+
+
+def session(lines):
+    core = EchoCore()
+    answers = [core.generate_response(line) for line in lines]
+    core.shutdown()
+    return answers
+
+
+def test_memory_survives_restart():
+    session([
+        "Меня зовут Игорь",
+        "Марс это планета",
+        "Тебя зовут Лира", "Да",
+        "Что такое квазар?", "Квазар это ядро галактики",
+        "научи: птица - летать",
+    ])
+    a = session([
+        "Что такое марс?", "Как тебя зовут?", "Как меня зовут?",
+        "Что такое квазар?", "Что может птица?", "Что ты помнишь про галактики?",
+    ])
+    assert "планета" in a[0], a[0]
+    assert "Лира" in a[1], a[1]
+    assert "Игорь" in a[2], a[2]
+    assert "ядро галактики" in a[3], a[3]
+    assert "летать" in a[4], a[4]
+    assert "Квазар это ядро галактики" in a[5], a[5]
+
+
+def test_rejected_fact_is_forgotten():
+    a = session(["Луна это звезда", "Нет", "Что такое луна?"])
+    assert "звезда" not in a[2], a[2]
+
+
+def test_no_duplicate_edges():
+    session(["Сокол это птица", "Сокол это птица"])
+    core = EchoCore()
+    n = core.db.fetchone(
+        "SELECT COUNT(*) FROM graph_edges WHERE source_node_id='сокол' AND target_node_id='птица'"
+    )[0]
+    core.shutdown()
+    assert n == 1, n
+
+
+def test_adjective_property_is_learned():
+    a = session(["Огонь горячий", "Красное яблоко", "Доброе утро"])
+    assert "огонь — горячий" in a[0], a[0]
+    assert "яблоко — красное" in a[1], a[1]
+    assert "запомнила" not in a[2], a[2]
+    b = session(["Что такое огонь?"])
+    assert "горячий" in b[0], b[0]
+
+
+def test_imported_laws_load_once():
+    session([])
+    session([])
+    core = EchoCore()
+    n = core.db.fetchone("SELECT COUNT(*) FROM survival_matrix WHERE tags LIKE '%alter_echo%'")[0]
+    core.shutdown()
+    assert n == 27, n
+
+
+if __name__ == "__main__":
+    for t in (test_memory_survives_restart, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+              test_adjective_property_is_learned, test_imported_laws_load_once):
+        t()
+        print(f"✅ {t.__name__}")
+    print("\n=== Память между сессиями работает ===")

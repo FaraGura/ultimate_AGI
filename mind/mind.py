@@ -1,0 +1,438 @@
+"""Разум Эхо — исполнительная часть личности.
+
+Подключается к ядру и проживает каждый ход разговора:
+
+  begin(text)     — начался ход; заводится новое действие
+  perceive(text)  — до ответа: это реакция на мой прошлый ответ? (поправка,
+                    подтверждение, «не понял», шаг моего плана объяснения)
+                    Последствия прошлого действия записываются: меняется
+                    надёжность способа, которым я ответила, и настроение.
+  note(...)       — механизмы речи и памяти отмечают, что они делали и на что опирались
+  finish(reply)   — ответ готов: если в нём есть утверждения, прикинуть последствия
+                    (сразу или подумать), при необходимости подумать (внутренний
+                    диалог) и поправить ответ; записать действие в журнал
+  reflect(frame)  — вопросы о моих действиях: «зачем / почему / как ты это сказала?»,
+                    «ты подумала?», «ты уверена?»
+  explain(topic)  — просьба объяснить тему: решение и план на несколько сообщений
+"""
+import re
+import time
+from typing import Dict, List, Optional
+
+from echo_core.causal_graph import normalize
+
+from mind.actions import INTENTS, MECHANISMS, Action, ActionLog, Step
+from mind.consequences import IMPLICIT_OK, Reliability, classify_feedback, decide, percent
+from mind.deliberation import Deliberation
+from mind.lexicon import Lexicon
+from mind.planner import Planner
+
+TAG_RE = re.compile(r"^\s*\[[^\]]{1,20}\]\s*")
+
+
+def strip_tag(text: str) -> str:
+    return TAG_RE.sub("", text or "").strip()
+
+
+def put_after_tag(reply: str, prefix: str) -> str:
+    m = TAG_RE.match(reply or "")
+    return (m.group(0) + prefix + " " + reply[m.end():]) if m else (prefix + " " + (reply or ""))
+
+
+class Mind:
+    def __init__(self, core):
+        self.core = core
+        self.db = core.db
+        self.lex = Lexicon(core)
+        self.log = ActionLog(self.db)
+        self.rel = Reliability(self.db)
+        self.deliberation = Deliberation(core)
+        self.planner = Planner(core, self.lex)
+        self.current: Optional[Action] = None
+        self._contradicted = False
+        self._hedged = False
+
+    # ═════════════ Вспомогательное ═════════════
+    @property
+    def u(self):
+        return getattr(self.core, "understanding", None)
+
+    @property
+    def affect(self):
+        u = self.u
+        return u.affect if u is not None else None
+
+    def _words(self, text: str) -> List[str]:
+        return [w.lower() for w in re.findall(r"[А-Яа-яЁёA-Za-z-]+", text or "")]
+
+    def _frame(self, text: str):
+        u = self.u
+        try:
+            return u.sem.parser.parse(text) if u is not None else None
+        except Exception:
+            return None
+
+    # ═════════════ Ход разговора ═════════════
+    def begin(self, text: str):
+        u = self.u
+        self.current = Action(user_text=text.strip(), person=u.user_node if u is not None else "")
+        self._contradicted = False
+        self._hedged = False
+
+    def note(self, mechanism: str, claims: Optional[List[Dict]] = None, detail: str = ""):
+        if self.current is None:
+            return
+        clean = []
+        for c in claims or []:
+            clean.append({"s": normalize(c["s"]), "rel": c["rel"], "o": normalize(c["o"]),
+                          "verdict": c.get("verdict", True), "path": [normalize(x) for x in c.get("path") or []]})
+        self.current.steps.append(Step(mechanism, clean, detail))
+
+    def mark(self) -> int:
+        return len(self.current.steps) if self.current else 0
+
+    def noted_since(self, mark: int) -> bool:
+        return bool(self.current) and len(self.current.steps) > mark
+
+    # ─── До ответа: реакция на моё прошлое действие ─────────────
+    def perceive(self, text: str) -> Optional[str]:
+        words = self._words(text)
+        frame = self._frame(text)
+        neg = bool(frame and frame.neg)
+
+        if self.planner.active:
+            r = self.planner.react(words, neg)
+            if r:
+                reply, what = r
+                self.note("plan", detail=what)
+                return "[ПОНИМАНИЕ] " + reply
+
+        last = self.log.last()
+        if last is None or last.outcome != "pending":
+            return None
+        if frame is not None and frame.act == "question" and frame.subj is not None and frame.subj.kind == "self":
+            return None         # «ты уверена? почему ты так ответила?» — это ещё не оценка
+        if not last.makes_claims:
+            last.outcome = "ok"
+            self.log.save(last)
+            return None
+
+        verdict = self._contradiction(text, last)
+        if verdict is not None:
+            self._contradicted = verdict < 0
+        elif len(words) <= 6:
+            verdict = classify_feedback(self.lex, words, neg)
+        if verdict is None:
+            if self._confused(words, neg) and len(words) <= 4:
+                return self._explain_by_steps(last)
+            self.rel.update(last.mechanism, last.mode, True, IMPLICIT_OK)   # прошло без возражений
+            last.outcome = "ok"
+            self.log.save(last)
+            return None
+
+        hedged = last.mode == "deliberate" and last.confidence < 0.7
+        self._credit(last, verdict > 0, hedged)
+        last.outcome = "confirmed" if verdict > 0 else "corrected"
+        self.log.save(last)
+        a = self.affect
+        said = strip_tag(last.reply)[:60]
+        if a is not None:
+            if verdict > 0:
+                a.feel(0.05, f"мой ответ подтвердили: «{said}»")
+            else:
+                # чем увереннее я была, тем неприятнее ошибка
+                a.feel(-(0.04 + 0.08 * max(0.0, min(1.0, last.confidence))), f"меня поправили: «{said}»")
+
+        bare = self.lex.only(words, "RIGHT", "WRONG")
+        self._hedged = hedged
+        if bare:
+            return self._accept_feedback(last, verdict, hedged)
+        return None
+
+    def _accept_feedback(self, last: Action, verdict: int, hedged: bool) -> str:
+        """Короткое «верно / нет» на мой ответ с утверждением: это оценка именно того,
+        что я утверждала. Подтверждённый вывод становится проверенным знанием,
+        отвергнутый — запоминается наоборот."""
+        self.note("feedback", detail="confirmed" if verdict > 0 else "corrected")
+        aw, core = self.core.awareness, self.core
+        claims = last.claims
+        core._last_statement = None
+        if len(claims) != 1:
+            if verdict > 0:
+                return "[ПОНИМАНИЕ] Хорошо, значит, я не ошиблась."
+            return "[ПОНИМАНИЕ] Поняла, где-то я ошиблась. Где именно — скажешь?"
+        c = claims[0]
+        holds = bool(c["verdict"]) if verdict > 0 else not c["verdict"]
+        rel = c["rel"] if holds else "NOT_" + c["rel"]
+        core._current_user_text = last.user_text
+        try:
+            core._learn_fact(c["s"], rel, c["o"], method="statement" if verdict > 0 else "correction")
+        except Exception as e:
+            core.logger.error(f"[Разум] не запомнила оценку: {e}")
+        core._last_statement = None
+        said = aw._say(c["s"], c["rel"], c["o"], holds)
+        if verdict > 0:
+            head = "Хорошо, значит, я рассудила верно." if last.mode == "deliberate" else "Хорошо, значит, я не ошиблась."
+            return f"[ПОНИМАНИЕ] {head} Теперь это не догадка: {said}." if len(c.get("path") or []) > 1 \
+                else f"[ПОНИМАНИЕ] {head}"
+        head = "Я так и сомневалась." if hedged else "Поняла, я ошиблась."
+        return f"[ПОНИМАНИЕ] {head} Запомнила: {said}."
+
+    def _credit(self, last: Action, success: bool, hedged: bool):
+        """Кому засчитать результат. Ответ подумав, с оговоркой, оказался неверным — значит,
+        подвёл сам способ, а раздумье как раз сработало: оно заметило риск."""
+        mech = last.mechanism
+        if last.mode == "deliberate":
+            if success:
+                self.rel.update(mech, "deliberate", True)
+                self.rel.update(mech, "fast", True, 0.5)
+            elif hedged:
+                self.rel.update(mech, "fast", False)
+                self.rel.update(mech, "deliberate", True, 0.5)
+            else:
+                self.rel.update(mech, "deliberate", False)
+                self.rel.update(mech, "fast", False)
+        else:
+            self.rel.update(mech, "fast", success)
+
+    def _confused(self, words: List[str], neg: bool) -> bool:
+        return any(w.startswith("не") and len(w) > 4 and self.lex.has(w[2:], "UNDERSTAND") for w in words) or \
+            (neg and bool(self.lex.any_in(words, "UNDERSTAND")))
+
+    def _contradiction(self, text: str, last: Action) -> Optional[int]:
+        """Собеседник сказал то же, что я (+1), или обратное (−1)?"""
+        body = re.sub(r"^\s*(нет|да|неа|ага)\s*[,.!—-]*\s*", "", text.strip(), flags=re.IGNORECASE)
+        if not body or body.endswith("?"):
+            return None
+        try:
+            facts = self.core.knowledge_extractor.extract_all(body)
+        except Exception:
+            return None
+        aw = self.core.awareness
+        for f in facts:
+            rel = f.get("relation", "")
+            neg = rel.startswith("NOT_")
+            base = rel[4:] if neg else rel
+            s = self.core._canonical_concept(f.get("subject", ""))
+            for c in last.claims:
+                if c["rel"] != base or not (c["s"] == s or self.core._same_lemma(c["s"], s)):
+                    continue
+                if aw._lemma_key(c["o"]) != aw._lemma_key(f.get("object", "")):
+                    continue
+                return 1 if (not neg) == bool(c["verdict"]) else -1
+        return None
+
+    def _explain_by_steps(self, last: Action) -> Optional[str]:
+        aw = self.core.awareness
+        lines = []
+        for c in last.claims[:2]:
+            for s, rel, o in self.deliberation.links(c):
+                positive = not rel.startswith("NOT_")
+                lines.append(aw._say(s, rel if positive else rel[4:], o, positive))
+        if not lines:
+            return None
+        self.note("plan", detail="re-explain")
+        cap = lambda x: x[:1].upper() + x[1:]
+        if len(lines) == 1:
+            return "[ПОНИМАНИЕ] Скажу проще: " + lines[0] + ". Что именно непонятно?"
+        steps = " ".join(f"{i}) {cap(x)}." for i, x in enumerate(lines, 1))
+        c = last.claims[0]
+        end = aw._say(c["s"], c["rel"], c["o"], bool(c["verdict"]))
+        return f"[ПОНИМАНИЕ] Объясню по шагам. {steps} Значит, {end}. Какой шаг непонятен?"
+
+    # ─── Ответ готов: последствия, раздумье, журнал ─────────────
+    def finish(self, text: str, reply: str) -> str:
+        a = self.current
+        if a is None:
+            return reply
+        if not a.steps:
+            a.steps.append(Step(self._guess(reply)))
+        if a.makes_claims and a.intent == "answer":
+            energy = self.affect.energy if self.affect is not None else 1.0
+            d = decide(self.rel, a.mechanism, energy)
+            a.decision, a.mode, a.confidence = d, d["mode"], d["r_fast"]
+            if a.mode == "deliberate":
+                t0 = time.time()
+                res = self.deliberation.think(a.claims)
+                a.thoughts, a.confidence = res["thoughts"], res["confidence"]
+                reply = self.deliberation.amend(reply, res)
+                d["notes"] = bool(res["notes"])
+                d["ms"] = int((time.time() - t0) * 1000)
+                if self.affect is not None:
+                    self.affect.drain(0.02)             # думать — тратить силы
+                trace = getattr(self.core, "reasoning_trace", None)
+                if trace is not None:
+                    trace.extend(f"[Раздумье] {t}" for t in a.thoughts)
+        if a.mechanism != "plan" and not any(st.mechanism == "plan" for st in a.steps):
+            self.planner.pause()
+        if a.mechanism not in ("learning", "fact_lookup", "metamemory", "dialogue", "feedback"):
+            self.core._last_statement = None    # «да/нет» дальше будут о моём последнем действии
+        if self._contradicted and a.intent == "learn":
+            reply = put_after_tag(reply, "Я так и сомневалась — спасибо, что поправил." if self._hedged
+                                  else "Ты прав — я ошиблась.")
+        a.reply = reply
+        try:
+            self.log.save(a)
+        except Exception as e:
+            self.core.logger.error(f"[Разум] журнал: {e}")
+        self.current = None
+        return reply
+
+    @staticmethod
+    def _guess(reply: str) -> str:
+        body = strip_tag(reply).lower()
+        if reply.lstrip().startswith("[ПАМЯТЬ]"):
+            return "metamemory"
+        if body.startswith(("я не нашла", "не знаю", "пока не знаю")):
+            return "admit"
+        if body.startswith(("я запомнила", "поняла и запомнила", "поняла:", "запомнила")):
+            return "learning"
+        if body.endswith("?"):
+            return "ask_unknown"
+        return "core"
+
+    # ═════════════ Вопросы о моих действиях ═════════════
+    def reflect(self, f, text: str) -> Optional[str]:
+        if f is None or f.act != "question" or f.subj is None or f.subj.kind != "self":
+            return None
+        words = self._words(text)
+        acts = bool(f.pred) and self.lex.has(f.pred, "ACT")
+        certain = not acts and bool(self.lex.any_in(words, "CERTAIN"))
+        if not acts and not certain:
+            return None
+        deixis = any(w in ("это", "так", "такое") for w in words)
+        if acts and not (f.tense == "past" or deixis or f.wh in ("зачем", "почему")):
+            return None
+        last = self.log.last()
+        self.note("reflection")
+        if last is None:
+            return "Я пока ничего не сделала — мы только начали."
+        if certain:
+            return self._certainty(last)
+        if f.wh == "зачем":
+            return self._purpose(last)
+        if f.wh == "почему":
+            return self._reasons(last)
+        if f.wh == "что":
+            return self._what(last)
+        if f.wh == "ли" and f.pred in ("подумать", "думать", "проверить"):
+            return self._did_think(last)
+        return self._how(last)
+
+    def _you_said(self, last: Action) -> str:
+        t = last.user_text.strip()
+        verb = "спросил" if t.endswith("?") else "сказал"
+        return f"Ты {verb}: «{t}»."
+
+    def _how_text(self, last: Action) -> str:
+        aw = self.core.awareness
+        parts = []
+        for s in last.steps:
+            if s.mechanism in ("social",) and len(last.steps) > 1:
+                continue
+            desc = MECHANISMS.get(s.mechanism, ("", "ответила обычным путём"))[1]
+            chain = []
+            for c in s.claims[:1]:
+                if len(c.get("path") or []) > 1:
+                    chain = [aw._say(a, r if not r.startswith("NOT_") else r[4:], o, not r.startswith("NOT_"))
+                             for a, r, o in self.deliberation.links(c)]
+            if chain:
+                desc += ": " + ", ".join(chain)
+            if desc not in parts:
+                parts.append(desc)
+        return "Я " + "; потом ".join(parts) + "." if parts else "Не помню, как я это сделала."
+
+    def _mode_text(self, last: Action) -> str:
+        if not last.makes_claims:
+            return ""
+        d = last.decision or {}
+        if last.mode == "deliberate":
+            return ("Перед ответом я подумала сама с собой. " + " ".join(last.thoughts)).strip()
+        return (f"Ответила сразу, не перепроверяя: этот способ меня обычно не подводит "
+                f"(по опыту — примерно {percent(d.get('r_fast', last.confidence))}).")
+
+    def _how(self, last: Action) -> str:
+        return " ".join(x for x in (self._how_text(last), self._mode_text(last)) if x)
+
+    def _reasons(self, last: Action) -> str:
+        out = [self._you_said(last), self._how_text(last)]
+        d = last.decision or {}
+        if last.makes_claims and last.mode == "deliberate":
+            out.append(f"Этот способ надёжен примерно на {percent(d.get('r_fast', 0.5))}, а если я ошибусь, "
+                       f"ты меня поправишь и будешь недоволен. Поэтому я сначала проверила себя. "
+                       + (last.thoughts[-1] if last.thoughts else ""))
+        elif last.makes_claims:
+            out.append(f"Ошибиться было маловероятно (способ надёжен примерно на {percent(d.get('r_fast', 0.8))}), "
+                       f"поэтому я не стала тратить время на проверку.")
+        if last.outcome == "corrected":
+            out.append("Но ты меня поправил — значит, в следующий раз буду осторожнее.")
+        return " ".join(x for x in out if x)
+
+    def _purpose(self, last: Action) -> str:
+        what, goal = INTENTS.get(last.intent, INTENTS["answer"])
+        out = [goal]
+        if last.makes_claims and last.mode == "deliberate":
+            out.append("А перед ответом проверила себя, чтобы не ошибиться: ошибка тебя бы расстроила.")
+        if (last.decision or {}).get("notes") or (last.mode == "deliberate" and last.confidence < 0.7):
+            out.append("Оговорку добавила, чтобы ты знал, где я могу ошибаться, и поправил меня, если что.")
+        if last.intent == "explain":
+            out.append("Смотрю, понял ли ты, и только потом иду дальше.")
+        return " ".join(out)
+
+    def _what(self, last: Action) -> str:
+        what, _ = INTENTS.get(last.intent, INTENTS["answer"])
+        said = strip_tag(last.reply)
+        if len(said) > 120:
+            said = said[:117].rsplit(" ", 1)[0] + "…"
+        return f"Я {what}: «{said}»"
+
+    def _did_think(self, last: Action) -> str:
+        if not last.makes_claims:
+            return "Тут не над чем было думать: я ничего не утверждала, а " + \
+                INTENTS.get(last.intent, INTENTS["answer"])[0] + "."
+        if last.mode == "deliberate":
+            return "Да. " + " ".join(last.thoughts)
+        return "Нет, " + self._mode_text(last)[0].lower() + self._mode_text(last)[1:]
+
+    def _certainty(self, last: Action) -> str:
+        if not last.makes_claims:
+            return "Тут нечего проверять — я ничего не утверждала."
+        if last.mode != "deliberate" or not last.thoughts:
+            # спросили «уверена?» — повод подумать сейчас
+            res = self.deliberation.think(last.claims)
+            last.thoughts, last.confidence, last.mode = res["thoughts"], res["confidence"], "deliberate"
+            self.log.save(last)
+            head = "Сейчас проверила себя. " + " ".join(res["thoughts"][1:-1])
+            notes, weakest = res["notes"], res["weakest"]
+        else:
+            head, notes, weakest = "Я это обдумала, когда отвечала.", [], ""
+        conf = last.confidence
+        if conf >= 0.7:
+            verdict = f"Да, уверена (примерно на {percent(conf)})."
+        elif conf >= 0.4:
+            verdict = f"Не до конца (примерно на {percent(conf)})" + (f": {weakest}." if weakest else ".")
+        else:
+            verdict = f"Нет, не уверена (примерно на {percent(conf)})" + (f": {weakest}." if weakest else ".")
+        return " ".join(x for x in [head, verdict] + notes if x)
+
+    # ═════════════ Для панели ═════════════
+    SHORT = {"inheritance": "вывод по категориям", "fact_lookup": "прямые факты", "reverse_lookup": "«кто умеет»",
+             "causal": "причины", "prediction": "предсказания", "relation": "отношения", "induction": "догадки"}
+
+    def summary(self) -> str:
+        parts = []
+        last = self.log.last()
+        if last is not None:
+            what = INTENTS.get(last.intent, INTENTS["answer"])[0]
+            if last.makes_claims:
+                how = "подумав" if last.mode == "deliberate" else "сразу"
+                what += f" ({how}, уверенность {percent(last.confidence)})"
+            parts.append("последний ход: " + what)
+        rows = self.db.fetchall("SELECT DISTINCT mechanism FROM mind_reliability")
+        rel = [f"{self.SHORT.get(m, m)} {percent(self.rel.get(m, 'fast'))}" for (m,) in rows]
+        if rel:
+            parts.append("надёжность способов: " + ", ".join(rel))
+        if self.planner.active and not self.planner.plan.paused:
+            p = self.planner.plan
+            parts.append(f"объясняю «{p.topic}»: шаг {p.idx + 1} из {len(p.messages)}")
+        return "\n".join(parts) or "—"

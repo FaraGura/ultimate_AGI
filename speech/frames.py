@@ -1,0 +1,537 @@
+# echo_core/frames.py
+"""
+Frames — общий грамматический разбор фразы в смысл (и обратно: смысл → фраза).
+
+Вместо десятков шаблонов под конкретные формулировки («как дела», «что ты знаешь обо мне»,
+«кто такой X») — одно правило для любой фразы. Морфология (pymorphy3) даёт части речи,
+падежи, лица и времена; из них собирается смысловая рамка:
+
+    кто/что (подлежащее) — что делает / какой (сказуемое) — кого/что (дополнение)
+    + кому (экспериенцер: «мне нравится», «мне грустно»)
+    + где / когда / почему / о чём / с кем / у кого (обстоятельства)
+    + отрицание, время глагола, вопрос это или утверждение, на какое место вопрос
+
+Ссылки разрешаются с точки зрения Эхо: «я» — говорящий, «ты» — сама Эхо,
+«он/она» — тема разговора, имена — знакомые люди.
+
+Обратная сторона — Realizer: смысл → предложение по-русски с согласованием и
+правильным «я/ты/он», без заготовленных фраз.
+"""
+import re
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+
+WORD = re.compile(r"[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)?|[—–]|[?!.,;:]")
+
+SPEAKER_WORDS = {"я", "меня", "мне", "мной", "мною"}
+SPEAKER_POSS = {"мой", "моя", "моё", "мое", "мои", "моего", "моей", "моему", "моим", "моих", "мою", "моём"}
+SELF_WORDS = {"ты", "тебя", "тебе", "тобой", "тобою"}
+SELF_POSS = {"твой", "твоя", "твоё", "твое", "твои", "твоего", "твоей", "твоему", "твоим", "твоих", "твою"}
+THIRD = {"он": "masc", "она": "femn", "оно": "neut", "они": "plur", "его": "masc", "её": "femn", "ее": "femn",
+         "ему": "masc", "ей": "femn", "им": "plur", "их": "plur", "него": "masc", "неё": "femn", "нее": "femn",
+         "нему": "masc", "ней": "femn", "ним": "masc", "них": "plur", "нём": "masc", "нем": "masc"}
+WH = {"кто": "кто", "кого": "кто", "кому": "кто", "кем": "кто", "что": "что", "чего": "что", "чем": "что",
+      "чему": "что", "какой": "какой", "какая": "какой", "какое": "какой", "какие": "какой", "каков": "какой",
+      "где": "где", "куда": "где", "откуда": "откуда", "когда": "когда", "почему": "почему", "отчего": "почему",
+      "зачем": "зачем", "как": "как", "сколько": "сколько", "чей": "чей", "чья": "чей", "чьё": "чей", "чьи": "чей"}
+TIME_WORDS = {"вчера", "сегодня", "позавчера", "завтра", "утром", "вечером", "днём", "днем", "ночью", "недавно",
+              "сейчас", "давно", "раньше", "теперь", "всегда", "иногда", "часто", "обычно"}
+DEGREE = {"очень", "так", "слишком", "немного", "чуть", "совсем", "уже", "ещё", "еще", "тоже", "также", "снова",
+          "опять", "просто", "вообще", "правда", "ну", "а", "и", "же", "вот", "ведь", "даже", "только", "сильно"}
+PREP_ROLE = {  # предлог + падеж → роль обстоятельства
+    ("в", "loct"): "place", ("на", "loct"): "place", ("во", "loct"): "place", ("при", "loct"): "cause",
+    ("в", "accs"): "goal", ("на", "accs"): "goal", ("во", "accs"): "goal", ("под", "accs"): "goal",
+    ("под", "ablt"): "place", ("над", "ablt"): "place", ("за", "ablt"): "place", ("перед", "ablt"): "place",
+    ("у", "gent"): "owner", ("от", "gent"): "cause", ("из-за", "gent"): "cause", ("из", "gent"): "source",
+    ("о", "loct"): "about", ("об", "loct"): "about", ("обо", "loct"): "about", ("про", "accs"): "about",
+    ("с", "ablt"): "with", ("со", "ablt"): "with", ("к", "datv"): "goal", ("ко", "datv"): "goal",
+    ("для", "gent"): "for", ("без", "gent"): "without", ("около", "gent"): "place", ("возле", "gent"): "place",
+    ("по", "datv"): "path", ("через", "accs"): "path",
+}
+COPULA_VERBS = {"быть", "являться", "становиться", "стать", "оказаться", "казаться"}
+
+
+@dataclass
+class Ref:
+    """Участник смысла: кто или что."""
+    kind: str                    # speaker | self | third | person | thing | wh | clause
+    lemma: str = ""
+    surface: str = ""
+    number: str = "sing"
+    gender: str = ""
+    case: str = ""
+    mods: List[str] = field(default_factory=list)     # прилагательные-определения (леммы)
+    owner: Optional[str] = None  # speaker | self | lemma владельца
+    anim: bool = False
+    name: bool = False
+    cases: set = field(default_factory=set)   # все возможные падежи формы — выбор по согласованию
+    pos: int = -1
+
+    def __repr__(self):
+        m = ("+" + ",".join(self.mods)) if self.mods else ""
+        o = f"@{self.owner}" if self.owner else ""
+        return f"{self.kind}:{self.lemma or self.surface}{m}{o}"
+
+
+@dataclass
+class Frame:
+    act: str = "statement"       # statement | question | command
+    wh: Optional[str] = None     # кто/что/какой/где/когда/почему/как/сколько/… или "ли" (да/нет)
+    wh_role: Optional[str] = None  # на чьё место вопрос: subj/obj/pred/place/time/cause/manner/count
+    neg: bool = False
+    pred: str = ""               # лемма сказуемого (глагол, прилагательное, слово состояния)
+    pred_pos: str = ""
+    pred_word: str = ""
+    tense: str = ""              # past/pres/futr/""
+    person: str = ""             # 1per/2per/3per
+    copula: bool = False         # «X — это Y», «X был Y»
+    subj: Optional[Ref] = None
+    obj: Optional[Ref] = None
+    nominal: Optional[Ref] = None   # именная часть: «кит — млекопитающее», «огонь горячий»
+    experiencer: Optional[Ref] = None  # «мне нравится», «мне грустно»
+    xcomp: str = ""              # инфинитив при глаголе: «умеет плавать», «хочу спать»
+    adj: Dict[str, Ref] = field(default_factory=dict)   # обстоятельства с предлогом
+    time: Optional[str] = None
+    degree: List[str] = field(default_factory=list)
+    sub: Dict[str, "Frame"] = field(default_factory=dict)   # cause / condition / purpose / then
+    others: List[Ref] = field(default_factory=list)        # прочие участники (не попавшие в роли)
+    deictic: bool = False        # «Это …» в начале: указание на присутствующего
+    raw: str = ""
+    words: List[str] = field(default_factory=list)
+
+    def __repr__(self):
+        bits = [self.act, f"wh={self.wh}/{self.wh_role}" if self.wh else "", "НЕ" if self.neg else "",
+                f"subj={self.subj}", f"pred={self.pred}({self.pred_pos},{self.tense},{self.person})",
+                f"obj={self.obj}" if self.obj else "", f"nom={self.nominal}" if self.nominal else "",
+                f"exp={self.experiencer}" if self.experiencer else "", f"xcomp={self.xcomp}" if self.xcomp else "",
+                f"adj={self.adj}" if self.adj else "", f"time={self.time}" if self.time else "",
+                f"sub={list(self.sub)}" if self.sub else ""]
+        return "Frame(" + " ".join(b for b in bits if b) + ")"
+
+
+class Parser:
+    def __init__(self, morph, known_names=None):
+        self.morph = morph
+        self.known_names = known_names or (lambda: set())
+
+    # ─── публичное ───
+    def parse(self, text: str) -> Frame:
+        raw = text.strip()
+        low = raw.lower()
+        # сложные предложения: условие, причина, цель
+        m = re.match(r"^\s*(?:а\s+)?(?:если|когда)\s+(.+?),\s*(?:то\s+)?(.+?)[.!?]*$", low)
+        if m and not re.match(r"^\s*(?:а\s+)?когда\s+\w+\s*\?", low):
+            f = self._simple(m.group(2), raw)
+            f.sub["condition"] = self._simple(m.group(1), m.group(1))
+            return f
+        m = re.match(r"^\s*(?:а\s+)?(?:чтобы|что бы)\s+(.+?),\s*(.+?)[.!?]*$", low)
+        if m:
+            f = self._simple(m.group(2), raw)
+            f.sub["purpose"] = self._simple(m.group(1), m.group(1))
+            return f
+        m = re.match(r"^(.+?),?\s+(?:потому что|так как|ведь)\s+(.+?)[.!?]*$", low)
+        if m:
+            f = self._simple(m.group(1), raw)
+            f.sub["cause"] = self._simple(m.group(2), m.group(2))
+            return f
+        m = re.match(r"^\s*(?:а\s+)?что\s+(?:будет|случится|произойд[её]т|станет)(?:\s+(?:с|со)\s+([а-яё]+))?,?\s+(?:если|когда)\s+(.+?)\s*\??$", low)
+        if m:
+            f = Frame(act="question", wh="что", wh_role="result", pred="быть", tense="futr", raw=raw)
+            f.sub["condition"] = self._simple(m.group(2), m.group(2))
+            if m.group(1):
+                f.subj = self._ref_for(m.group(1))
+            f.words = self._tokens(low)
+            return f
+        return self._simple(low, raw)
+
+    # ─── простое предложение ───
+    def _tokens(self, low: str) -> List[str]:
+        return WORD.findall(low)
+
+    def _best(self, w: str, prefer=None):
+        ps = self.morph.parse(w)[:5]
+        if prefer:
+            for p in ps:
+                if p.tag.POS in prefer:
+                    return p
+        return ps[0]
+
+    def _simple(self, low: str, raw: str) -> Frame:
+        f = Frame(raw=raw)
+        toks = self._tokens(low)
+        f.words = [t for t in toks if t[0].isalpha()]
+        if "?" in toks or raw.strip().endswith("?"):
+            f.act = "question"
+        words = [t for t in toks if t not in (",", ".", "!", ";", ":")]
+        names = {n.lower() for n in self.known_names()}
+        # вопросительное слово и частица «ли»
+        for i, w in enumerate(words):
+            if w in WH and (i == 0 or words[i - 1] in ("а", "и", "ну", "так", ",") or f.act == "question"):
+                if i <= 1 or f.act == "question":
+                    f.wh = WH[w]
+                    f.act = "question"
+                    break
+        if "ли" in words:
+            f.wh = f.wh or "ли"
+            f.act = "question"
+        if f.act == "question" and not f.wh:
+            f.wh = "ли"
+        # повелительное наклонение
+        for w in words[:2]:
+            p = self._best(w, ("VERB",))
+            if p.tag.POS == "VERB" and "impr" in p.tag:
+                f.act = "command" if f.act != "question" else f.act
+        # разметка слов
+        i, n = 0, len(words)
+        consumed = set()
+        prep = None
+        cand_nom, cand_obj, cand_dat = [], [], []
+        pending_mods: List[str] = []
+        nouns: List[Ref] = []
+        pending_owner = None
+        dash = False
+        for i, w in enumerate(words):
+            if w in ("—", "–", "-"):
+                dash = True
+                f.copula = True
+                continue
+            if w == "это" and i == 0:
+                f.deictic = True
+                continue
+            if w == "это" and i > 0 and not f.pred:
+                f.copula = True
+                continue
+            if w == "не":
+                f.neg = True
+                continue
+            if w in WH or w == "ли":
+                if w in WH:
+                    ref = Ref(kind="wh", lemma=WH[w], surface=w, case=self._wh_case(w))
+                    self._place_wh(f, ref, prep)
+                    prep = None
+                continue
+            if w in TIME_WORDS:
+                f.time = f.time or w
+                continue
+            if w in DEGREE:
+                f.degree.append(w)
+                continue
+            p = self._best(w)
+            pos = str(p.tag.POS) if p.tag.POS else ""
+            if pos == "PREP" or w in ("из-за",):
+                prep = w
+                continue
+            if w in ("себя", "себе", "собой", "собою"):
+                ref = Ref(kind="refl", lemma="себя", surface=w, case=self._pron_case(w) if w != "себе" else "datv")
+                if prep:
+                    self._add_pp(f, prep, ref)
+                    prep = None
+                else:
+                    cand_obj.append((i, ref))
+                continue
+            if w in SPEAKER_POSS:
+                pending_owner = "speaker"
+                continue
+            if w in SELF_POSS:
+                pending_owner = "self"
+                continue
+            if w in SPEAKER_WORDS or w in SELF_WORDS or w in THIRD or w in ("мы", "нас", "нам", "вы", "вас", "вам"):
+                kind = "speaker" if w in SPEAKER_WORDS or w in ("мы", "нас", "нам") else \
+                       "self" if w in SELF_WORDS or w in ("вы", "вас", "вам") else "third"
+                case = self._pron_case(w)
+                ref = Ref(kind=kind, lemma=w, surface=w, case=case,
+                          gender=THIRD.get(w, ""), number="plur" if THIRD.get(w) == "plur" or w in ("мы", "нас", "нам") else "sing")
+                if prep:
+                    self._add_pp(f, prep, ref)
+                    prep = None
+                elif case == "nomn":
+                    cand_nom.append((i, ref))
+                elif case == "datv":
+                    cand_dat.append((i, ref))
+                else:
+                    cand_obj.append((i, ref))
+                continue
+            # глагол / инфинитив / слово состояния / краткое прилагательное
+            if pos == "VERB" or (pos == "INFN" and not f.pred):
+                if p.normal_form == "есть" and pos == "VERB" or (w == "есть" and not f.pred):
+                    f.pred = f.pred or "есть"   # «у меня есть кошка» / «кит есть рыба»
+                    f.pred_pos = f.pred_pos or "VERB"
+                    continue
+                if not f.pred or f.pred in COPULA_VERBS:
+                    if f.pred in COPULA_VERBS:
+                        f.copula = True
+                    f.pred, f.pred_pos, f.pred_word = p.normal_form, str(pos), w
+                    f.tense = next((t for t in ("past", "pres", "futr") if t in p.tag), "")
+                    f.person = next((t for t in ("1per", "2per", "3per") if t in p.tag), "")
+                    if f.pred in COPULA_VERBS:
+                        f.copula = True
+                else:
+                    f.xcomp = f.xcomp or p.normal_form
+                continue
+            if pos == "INFN":
+                f.xcomp = (f.xcomp + " " + p.normal_form).strip() if f.xcomp else p.normal_form
+                continue
+            after_dat = i > 0 and words[i - 1] in ("мне", "тебе", "ему", "ей", "нам", "вам", "им")
+            if pos in ("PRED", "ADVB") and not prep and ("Prdx" in p.tag or pos == "PRED"
+                                                         or self._state_adverb(p) or after_dat):
+                if not f.pred:
+                    f.pred, f.pred_pos, f.pred_word = p.normal_form, "STATE", w
+                continue
+            if after_dat and pos == "ADJS" and not f.pred:      # «мне тоскливо» — состояние, а не свойство
+                f.pred, f.pred_pos, f.pred_word = w, "STATE", w
+                continue
+            if pos == "ADJS" or (pos == "PRTS"):
+                if not f.pred or f.pred in COPULA_VERBS:
+                    f.nominal = Ref(kind="thing", lemma=self._adj_lemma(p), surface=w)
+                    f.copula = True
+                    f.pred = f.pred if f.pred in COPULA_VERBS else ""
+                continue
+            if pos in ("ADJF", "PRTF", "NUMR", "ADJS"):
+                # определение к следующему существительному или именная часть
+                nxt = self._next_noun(words, i)
+                if nxt is not None and not (dash and not cand_nom):
+                    pending_mods.append(self._adj_lemma(p))
+                else:
+                    f.nominal = f.nominal or Ref(kind="thing", lemma=self._adj_lemma(p), surface=w)
+                    if not f.pred:
+                        f.copula = True
+                continue
+            if pos == "NOUN" or (w in names) or w.capitalize() in self.known_names() or re.match(r"^[a-z]", w):
+                ref = self._noun_ref(w, p, names)
+                ref.mods = pending_mods
+                ref.owner = pending_owner
+                pending_mods, pending_owner = [], None
+                if prep:
+                    self._add_pp(f, prep, ref)
+                    prep = None
+                    continue
+                if (dash or f.copula) and cand_nom and ref.case in ("nomn", "accs", "ablt", "") and not f.nominal:
+                    f.nominal = ref
+                    continue
+                ref.pos = i
+                nouns.append(ref)
+                continue
+        # роли по падежам и согласованию
+        verb_pos = next((j for j, w in enumerate(words) if f.pred_word and w == f.pred_word), len(words))
+        finite = f.pred_pos == "VERB" and f.pred not in ("есть",)
+        vt = self._best(f.pred_word, ("VERB",)).tag if finite and f.pred_word else None
+        def agrees(r):
+            if not vt:
+                return True
+            if vt.number and r.number != vt.number:
+                return False
+            if "past" in vt and vt.number == "sing" and vt.gender and r.gender and r.gender != vt.gender:
+                return False
+            return True
+        free = []
+        for r in nouns:
+            if "datv" in r.cases and not ({"nomn", "accs"} & r.cases) and r.anim:
+                cand_dat.append((r.pos, r))
+            else:
+                free.append(r)
+        if not cand_nom and free and (finite or f.copula or not f.pred or f.pred_pos in ("STATE",)):
+            subj = next((r for r in free if "nomn" in r.cases and agrees(r) and r.pos < verb_pos), None) \
+                or next((r for r in free if "nomn" in r.cases and agrees(r)), None)
+            if subj is not None:
+                cand_nom.append((subj.pos, subj))
+                free.remove(subj)
+        for r in free:
+            if (f.copula or (not f.pred and cand_nom)) and "nomn" in r.cases and not f.nominal and cand_nom:
+                f.nominal = r
+            else:
+                cand_obj.append((r.pos, r))
+        if cand_nom:
+            f.subj = cand_nom[0][1]
+            if len(cand_nom) > 1 and not f.nominal and (f.copula or not f.pred or f.pred in COPULA_VERBS):
+                f.nominal = cand_nom[1][1]
+                f.copula = True
+            elif len(cand_nom) > 1 and not f.obj:
+                # «кошку видит собака» — второй именительный часто винительный неодушевлённого
+                f.obj = cand_nom[1][1]
+        if cand_dat:
+            f.experiencer = cand_dat[0][1]
+        if len(cand_obj) > 1:
+            f.others = [r for _, r in cand_obj[1:]]
+        if cand_obj:
+            first = cand_obj[0][1]
+            if not f.subj and first.case in ("accs", "gent") and not f.pred:
+                f.subj = first
+            else:
+                f.obj = f.obj or first
+        # «себя» — тот же, кто подлежащее; без подлежащего в просьбе/вопросе к Эхо — сама Эхо
+        refl_kind = f.subj.kind if f.subj is not None and f.subj.kind in ("speaker", "self") else \
+            ("speaker" if f.person == "1per" else "self")
+        for r in [f.obj, f.experiencer] + list(f.adj.values()):
+            if r is not None and r.kind == "refl":
+                r.kind = refl_kind
+        if f.subj is not None and f.subj.kind in ("speaker", "self") and not f.pred and f.obj is not None \
+                and f.obj.kind == "person" and f.nominal is None:
+            f.nominal, f.obj = f.obj, None
+            f.copula = True
+        if f.subj is None and f.wh in ("кто", "что") and f.wh_role == "subj":
+            f.subj = Ref(kind="wh", lemma=f.wh, surface=f.wh)
+        # «является ли кит рыбой», «был рыбой» — творительный при связке = именная часть
+        if f.pred in COPULA_VERBS and f.obj is not None and "ablt" in (f.obj.cases or {f.obj.case}):
+            f.nominal, f.obj = f.obj, None
+            f.copula = True
+        # «кит — млекопитающее» без глагола
+        if not f.pred and f.nominal is not None:
+            f.copula = True
+        # «нравится» без подлежащего-лица: «мне нравятся собаки» — собаки = подлежащее, мне = экспериенцер
+        # вопрос: на чьё место
+        if f.wh and not f.wh_role:
+            f.wh_role = {"где": "place", "когда": "time", "почему": "cause", "зачем": "purpose",
+                         "как": "manner", "сколько": "count", "какой": "property", "ли": "truth",
+                         "откуда": "source", "чей": "owner"}.get(f.wh)
+        if f.wh in ("кто", "что") and f.subj is not None and f.subj.kind != "wh" and f.wh_role == "subj":
+            f.wh_role = "obj"
+        return f
+
+    # ─── помощники ───
+    def _state_adverb(self, p) -> bool:
+        return p.normal_form in ("холодно", "тепло", "жарко", "грустно", "весело", "скучно", "страшно", "больно",
+                                 "хорошо", "плохо", "нормально", "одиноко", "интересно", "трудно", "легко",
+                                 "тоскливо", "спокойно", "приятно", "неприятно", "стыдно", "обидно", "радостно")
+
+    def _adj_lemma(self, p) -> str:
+        nf = p.normal_form
+        if p.tag.POS in ("ADJS", "PRTS"):
+            for q in self.morph.parse(p.word):
+                if q.tag.POS == "ADJF" and q.normal_form:
+                    return q.normal_form
+            full = self.morph.parse(nf)
+            for q in full:
+                if q.tag.POS in ("ADJF", "ADJS"):
+                    return q.normal_form
+        return nf
+
+    def _next_noun(self, words, i) -> Optional[int]:
+        for j in range(i + 1, min(i + 4, len(words))):
+            q = self._best(words[j])
+            if q.tag.POS == "NOUN" or words[j] in SPEAKER_WORDS | SELF_WORDS:
+                return j
+            if q.tag.POS not in ("ADJF", "PRTF", "ADVB", "CONJ") and words[j] not in DEGREE:
+                return None
+        return None
+
+    def _noun_ref(self, w: str, p, names) -> Ref:
+        latin = bool(re.match(r"^[a-z]", w))
+        is_name = w in names or latin
+        parses = [q for q in self.morph.parse(w)[:6] if q.tag.POS == "NOUN"] or [p]
+        noun = parses[0]
+        cases = {q.tag.case for q in parses if q.tag.case and q.normal_form == noun.normal_form}
+        if latin or not cases:
+            cases = {"nomn", "accs", "gent", "datv", "ablt", "loct"}
+        lemma = w if latin else noun.normal_form
+        if w in names:
+            lemma = w
+        return Ref(kind="person" if is_name else "thing", lemma=lemma, surface=w,
+                   number="plur" if noun.tag.number == "plur" else "sing", gender=noun.tag.gender or "",
+                   case=noun.tag.case or "", anim=noun.tag.animacy == "anim", name=is_name, cases=cases)
+
+    def _ref_for(self, w: str) -> Ref:
+        p = self._best(w, ("NOUN",))
+        return self._noun_ref(w, p, set())
+
+    def _pron_case(self, w: str) -> str:
+        if w in ("я", "ты", "он", "она", "оно", "они", "мы", "вы"):
+            return "nomn"
+        if w in ("мне", "тебе", "ему", "ей", "им", "нам", "вам", "нему", "ней"):
+            return "datv"
+        if w in ("мной", "тобой", "мною", "тобою", "ним", "ними"):
+            return "ablt"
+        if w in ("нём", "нем"):
+            return "loct"
+        return "accs"
+
+    def _wh_case(self, w: str) -> str:
+        return {"кто": "nomn", "что": "nomn", "кого": "accs", "кому": "datv", "кем": "ablt", "чего": "gent",
+                "чем": "ablt", "чему": "datv"}.get(w, "")
+
+    def _place_wh(self, f: Frame, ref: Ref, prep):
+        if not ref.case and not prep:      # как, где, когда, почему, сколько — обстоятельства
+            return
+        if prep:
+            role = PREP_ROLE.get((prep, ref.case)) or PREP_ROLE.get((prep, "loct")) or "about"
+            f.adj[role] = ref
+            f.wh_role = role
+        elif ref.case == "nomn":
+            f.wh_role = "subj"
+        elif ref.case == "datv":
+            f.wh_role = "experiencer"
+        else:
+            f.wh_role = "obj"
+            f.obj = f.obj or ref
+
+    def _add_pp(self, f: Frame, prep: str, ref: Ref):
+        case = ref.case or ("loct" if prep in ("о", "об", "обо") else "")
+        role = PREP_ROLE.get((prep, case))
+        if not role:
+            for (pr, cs), r in PREP_ROLE.items():
+                if pr == prep:
+                    role = r
+                    break
+        role = role or "other"
+        if prep == "при" and ref.lemma in ("помощь", "условие", "желание", "участие"):
+            role = "instrument"      # «при помощи крыльев» — способ, а не причина
+        if role in f.adj and role == "place":
+            role = "place2"
+        f.adj[role] = ref
+
+
+class Realizer:
+    """Смысл → фраза. Лицо и согласование выводятся, а не берутся из заготовок."""
+
+    def __init__(self, morph):
+        self.morph = morph
+
+    def inflect(self, word: str, *grams) -> str:
+        if not word or " " in word:
+            return word
+        for p in self.morph.parse(word)[:3]:
+            f = p.inflect(set(grams))
+            if f:
+                return f.word
+        return word
+
+    def noun(self, lemma: str, case: str = "nomn", plur: bool = False) -> str:
+        if " " in lemma:
+            head = lemma.split()
+            return " ".join(self.inflect(w, case, "plur") if plur else self.inflect(w, case) for w in head)
+        return self.inflect(lemma, case, "plur") if plur else self.inflect(lemma, case)
+
+    def verb(self, lemma: str, person: str = "3per", number: str = "sing", tense: str = "pres",
+             gender: str = "masc") -> str:
+        parses = self.morph.parse(lemma)
+        p = next((x for x in parses if x.tag.POS in ("INFN", "VERB")), parses[0])   # «мочь» — не существительное
+        if tense == "past":
+            grams = {"past", "plur"} if number == "plur" else {"past", gender or "masc"}
+        else:
+            grams = {"pres" if "impf" in p.tag else "futr", person, number}
+        f = p.inflect(grams) or p.inflect({"pres", person, number}) or p.inflect({"futr", person, number})
+        return f.word if f else lemma
+
+    def adj(self, lemma: str, noun_lemma: str = "", case: str = "nomn", number: str = "sing",
+            gender: str = "") -> str:
+        if noun_lemma and not gender:
+            t = self.morph.parse(noun_lemma)[0].tag
+            gender = t.gender or "masc"
+            number = "plur" if t.number == "plur" else number
+        grams = {case, "plur"} if number == "plur" else {case, gender or "masc"}
+        return self.inflect(lemma, *grams)
+
+    def pronoun(self, who: str, case: str = "nomn") -> str:
+        table = {"speaker": {"nomn": "ты", "gent": "тебя", "datv": "тебе", "accs": "тебя", "ablt": "тобой", "loct": "тебе"},
+                 "self": {"nomn": "я", "gent": "меня", "datv": "мне", "accs": "меня", "ablt": "мной", "loct": "мне"}}
+        return table[who][case]
+
+    @staticmethod
+    def cap(s: str) -> str:
+        return s[:1].upper() + s[1:] if s else s
+
+    @staticmethod
+    def join(items: List[str]) -> str:
+        items = [i for i in items if i]
+        if len(items) <= 1:
+            return "".join(items)
+        return ", ".join(items[:-1]) + " и " + items[-1]

@@ -47,6 +47,8 @@ class ExpectationManager:
         # вызываем сброс состояния активного обучения через dialogue_controller
         if hasattr(self.core, 'dialogue_controller'):
             self.core.dialogue_controller.pending_teach.reset()
+        if concept == "self_identity" and value:
+            return f"[DUL] Хорошо, теперь меня зовут {value}. Я это запомню."
         return f"[DUL] Я запомнила: {concept} = {value}. Спасибо за подтверждение."
 
     def _on_denial(self) -> str:

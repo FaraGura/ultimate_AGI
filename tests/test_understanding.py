@@ -1,0 +1,99 @@
+"""Тест понимания: Эхо понимает смысл реплик, а не ищет слова в словаре.
+
+Запуск из корня проекта:  python tests/test_understanding.py
+Использует временную базу — рабочую unified_memory_v14.db не трогает.
+"""
+import os
+import sys
+import tempfile
+import logging
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+logging.disable(logging.WARNING)
+
+import memory.memory_db as memory_db
+
+memory_db.DATABASE_FILE = os.path.join(tempfile.mkdtemp(prefix="echo_und_"), "test_memory.db")
+
+from echo_core.echo_core import EchoCore
+
+
+def talk(core, *lines):
+    return [core.generate_response(line) for line in lines]
+
+
+def test_social_and_self():
+    core = EchoCore()
+    a = talk(core, "Привет, как дела?", "Расскажи о себе", "Спасибо!", "Доброе утро")
+    assert a[0].startswith("[ПОНИМАНИЕ] Привет") and "А у тебя как?" in a[0], a[0]
+    assert "дело связано" not in a[0]
+    assert "искусственный разум" in a[1] and "умею" in a[1], a[1]
+    assert "Пожалуйста" in a[2], a[2]
+    assert a[3].startswith("[ПОНИМАНИЕ] Доброе утро"), a[3]
+    core.shutdown()
+
+
+def test_feelings_and_user_model():
+    core = EchoCore()
+    a = talk(core, "Я сегодня очень устал на работе", "Мне тоскливо", "неприятно", "Мне тоскливо",
+             "Что ты знаешь обо мне?")
+    assert "ты устал" in a[0] and "отдых" in a[0] and "на работе" in a[0] and "Почему" in a[0], a[0]
+    assert "Это приятное состояние или неприятное?" in a[1], a[1]
+    assert "неприятное состояние" in a[2], a[2]
+    assert "Мне жаль" in a[3] and "тоскливо" in a[3], a[3]   # выученное чувство узнаётся сразу
+    assert "тебе было" in a[4], a[4]
+    core.shutdown()
+
+
+def test_preferences_form_character():
+    core = EchoCore()
+    talk(core, "Собака это животное", "Собака дружелюбная", "Собака умеет плавать")
+    a = talk(core, "Мне нравятся собаки", "Почему тебе нравятся собаки?", "Тебе нравятся собаки?",
+             "Что ты знаешь обо мне?")
+    assert "тоже" in a[0] and "дружелюбные" in a[0], a[0]
+    assert "решила это сама" in a[1], a[1]
+    assert "нравятся" in a[2] and "дружелюбные" in a[2], a[2]   # мнение устойчиво
+    assert "Ты любишь собак" in a[3], a[3]
+    core.shutdown()
+
+
+def test_causes_and_predictions():
+    core = EchoCore()
+    a = talk(core, "Почему лёд тает?", "Что будет, если положить лёд на солнце?",
+             "Почему снег белый?", "потому что от света", "Вода замерзает от холода", "Почему вода замерзает?")
+    assert a[0].startswith("[ПОНИМАНИЕ] Лёд тает от тепла"), a[0]
+    assert "Лёд будет таять" in a[1] and "солнце даёт тепло" in a[1], a[1]
+    assert "Не знаю, почему" in a[2], a[2]
+    assert "Поняла" in a[3], a[3]
+    assert "Поняла причину" in a[4], a[4]
+    assert "от холода" in a[5], a[5]
+    core.shutdown()
+
+
+def test_context_and_honest_fallback():
+    core = EchoCore()
+    talk(core, "Кошка это животное", "Кошка умеет мяукать")
+    a = talk(core, "Что умеет кошка?", "А она умеет мяукать?", "Как у тебя дела?")
+    assert "мяукать" in a[0], a[0]
+    assert a[1].startswith("[ВЫВОД] Да"), a[1]          # «она» = кошка
+    assert "связано с" not in a[2], a[2]
+    core.shutdown()
+
+
+def test_does_not_hijack_facts():
+    core = EchoCore()
+    a = talk(core, "Кит это млекопитающее", "Птица летает при помощи крыльев", "Кит млекопитающее?")
+    assert a[0].startswith("[DUL] Я запомнила"), a[0]
+    assert "причин" not in a[1], a[1]
+    assert a[2].startswith("[ВЫВОД] Да"), a[2]
+    core.shutdown()
+
+
+if __name__ == "__main__":
+    for t in (test_social_and_self, test_feelings_and_user_model, test_preferences_form_character,
+              test_causes_and_predictions, test_context_and_honest_fallback, test_does_not_hijack_facts):
+        t()
+        print(f"✅ {t.__name__}")
+    print("\n=== Эхо понимает, а не ищет слова ===")

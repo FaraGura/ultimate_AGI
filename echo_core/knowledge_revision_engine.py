@@ -96,7 +96,22 @@ class KnowledgeRevisionEngine:
         self._log_revision(source, target, relation, old_confidence, new_confidence, "uncertain", user_text)
         return {"status": "uncertain", "confidence": new_confidence}
 
+    def _sync_belief_graph(self, source, target, relation, new_conf, status):
+        """Переносит ревизию в граф убеждений (graph_edges), иначе отвергнутый
+        факт продолжает всплывать в ответах из второго хранилища."""
+        from echo_core.causal_graph import normalize
+        edge_status = {"rejected": "rejected", "outdated": "outdated"}.get(status, "active")
+        try:
+            self.db.execute(
+                "UPDATE graph_edges SET confidence_score = ?, status = ? "
+                "WHERE source_node_id = ? AND target_node_id = ? AND UPPER(relation_type) = UPPER(?)",
+                (new_conf, edge_status, normalize(source), normalize(target), relation)
+            )
+        except Exception as e:
+            self.logger.error(f"Не удалось обновить graph_edges при ревизии: {e}")
+
     def _log_revision(self, source, target, relation, old_conf, new_conf, status, feedback):
+        self._sync_belief_graph(source, target, relation, new_conf, status)
         self.db.execute(
             """INSERT INTO knowledge_revisions
                (fact_source, fact_target, fact_relation, old_confidence, new_confidence,
@@ -104,4 +119,4 @@ class KnowledgeRevisionEngine:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (source, target, relation, old_conf, new_conf, status, feedback, datetime.now().isoformat())
         )
-        self.logger.info(f"Ревизия: {source} -{relation}-> {target}: {status} (conf: {old_conf:.2f} → {new_conf:.2f})")
+        self.logger.info(f"Ревизия: {source} -{relation}-> {target}: {status} (conf: {old_conf:.2f} → {new_conf:.2f})")

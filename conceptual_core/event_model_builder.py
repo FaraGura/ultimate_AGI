@@ -1,1 +1,123 @@
-# echo_core/conceptual_core/event_model_builder.py"""EventModelBuilder ó ÔÂ‚‡˘‡ÂÚ Ò˚ÓÈ Event Frame ‚ ÔÓÎÌÓˆÂÌÌÛ˛ EventModel.◊‡ÒÚ¸ ÂÒÚÛÍÚÛËÓ‚‡ÌÌÓ„Ó ConceptualCore.ŒÚ‚Â˜‡ÂÚ Á‡ ‰ÓÒÚÓÈÍÛ ÒÓ·˚ÚËˇ: ÔË˜ËÌÌÓÒÚ¸, ËÁÏÂÌÂÌËˇ ÒÓÒÚÓˇÌËÈ, ÔÓÒÎÂ‰ÒÚ‚Ëˇ."""from typing import Optional, Dict, Anyfrom echo_core.core_types.event_model import EventModelclass EventModelBuilder:    """    —ÚÓËÚ ÛÌË‚ÂÒ‡Î¸ÌÛ˛ ÏÓ‰ÂÎ¸ ÒÓ·˚ÚËˇ ËÁ ‰‡ÌÌ˚ı KnowledgeExtractor.    ƒÓÒÚ‡Ë‚‡ÂÚ ÌÂ‰ÓÒÚ‡˛˘ËÂ Á‚ÂÌ¸ˇ: ˜ÚÓ ·˚ÎÓ ‰Ó, ˜ÚÓ ÒÚ‡ÎÓ ÔÓÒÎÂ, ÔÓ˜ÂÏÛ.    """    def __init__(self, concept_library, causal_graph):        self.concept_library = concept_library        self.causal_graph = causal_graph    def build(self, frame: Dict[str, Any], source: str = "text", source_type: str = "text") -> Optional[EventModel]:        """        œËÌËÏ‡ÂÚ Ò˚ÓÈ Event Frame ÓÚ KnowledgeExtractor,        ‚ÓÁ‚‡˘‡ÂÚ ÔÓÎÌÓˆÂÌÌÛ˛ EventModel Ò ‰ÓÒÚÓÂÌÌ˚ÏË Ò‚ˇÁˇÏË.        """        if not frame or not isinstance(frame, dict):            return None        # »Á‚ÎÂÍ‡ÂÏ ·‡ÁÓ‚˚Â ÔÓÎˇ ËÁ ÙÂÈÏ‡        agent = frame.get("agent") or frame.get("actor") or frame.get("subject")        action = frame.get("action") or frame.get("verb")        obj = frame.get("object") or frame.get("target")        cause = frame.get("cause")        effect = frame.get("effect") or frame.get("result")        location = frame.get("location") or frame.get("place")        # —ÓÁ‰‡∏Ï ·‡ÁÓ‚Û˛ ÏÓ‰ÂÎ¸        event = EventModel(            agent=agent,            action=action,            object=obj,            location=location,            cause=cause,            effect=effect,            source=source,            source_type=source_type,            confidence=frame.get("confidence", 0.5)        )        # ƒÓÒÚÓÈÍ‡: Ô˚Ú‡ÂÏÒˇ ÔÓÌˇÚ¸, ˜ÚÓ ËÁÏÂÌËÎÓÒ¸        self._infer_state_changes(event)        # ƒÓÒÚÓÈÍ‡: Ô˚Ú‡ÂÏÒˇ Ì‡ÈÚË ÔË˜ËÌÌÓ-ÒÎÂ‰ÒÚ‚ÂÌÌ˚Â Ò‚ˇÁË ‚ „‡ÙÂ        self._infer_causal_links(event)        return event    def _infer_state_changes(self, event: EventModel):        """        œÓ ‰ÂÈÒÚ‚Ë˛ Ë Ó·˙ÂÍÚÛ Ô˚Ú‡ÂÚÒˇ ÔÓÌˇÚ¸,        Í‡ÍÓÂ ÒÓÒÚÓˇÌËÂ ·˚ÎÓ ‰Ó Ë Í‡ÍÓÂ ÒÚ‡ÎÓ ÔÓÒÎÂ.        """        if not event.object or not event.action:            return        # Õ‡ıÓ‰ËÏ ÍÓÌˆÂÔÚ Ó·˙ÂÍÚ‡        obj_concept = self.concept_library.find_by_name(event.object)        if not obj_concept:            return        # œÓ‚ÂˇÂÏ ËÁ‚ÂÒÚÌ˚Â ÔÂÂıÓ‰˚ ÒÓÒÚÓˇÌËÈ ÔÓ ‰ÂÈÒÚ‚Ë˛        action = event.action.lower() if event.action else ""        # ƒÂÈÒÚ‚Ëˇ ‡ÁÛ¯ÂÌËˇ        if any(w in action for w in ("‡Á·ËÚ¸", "ÒÎÓÏ‡Ú¸", "‡ÁÛ¯ËÚ¸", "ÔÓ‚‡Ú¸", "ÛÌË˜ÚÓÊËÚ¸")):            event.before_state = "ˆÂÎ˚È"            event.after_state = "‡ÁÛ¯ÂÌ"            event.effect = event.effect or f"{event.object} ‡ÁÛ¯ÂÌ"        # ƒÂÈÒÚ‚Ëˇ Ì‡„Â‚‡ÌËˇ        elif any(w in action for w in ("Ì‡„ÂÚ¸", "Ì‡„Â‚‡Ú¸", "‡ÁÓ„ÂÚ¸", "ÔÓ‰Ó„ÂÚ¸")):            if obj_concept.has_property("ÒÓÒÚÓˇÌËÂ"):                current_state = obj_concept.properties.get("ÒÓÒÚÓˇÌËÂ", "")                if current_state == "Ú‚∏‰ÓÂ":                    event.before_state = "ıÓÎÓ‰Ì˚È"                    event.after_state = "„Óˇ˜ËÈ"                    event.effect = event.effect or f"{event.object} ÒÚ‡Î „Óˇ˜ËÏ"        # ƒÂÈÒÚ‚Ëˇ ÔÂÂÏÂ˘ÂÌËˇ        elif any(w in action for w in ("ÛÓÌËÚ¸", "·ÓÒËÚ¸", "ÓÚÔÛÒÚËÚ¸", "ÍËÌÛÚ¸")):            event.before_state = "‚ ÛÍÂ"            event.after_state = "Ì‡ ÁÂÏÎÂ"            event.effect = event.effect or f"{event.object} ÛÔ‡Î"        # ƒÂÈÒÚ‚Ëˇ ÒÓÁ‰‡ÌËˇ        elif any(w in action for w in ("ÒÓÁ‰‡Ú¸", "Ò‰ÂÎ‡Ú¸", "ÔÓÒÚÓËÚ¸", "ËÁ„ÓÚÓ‚ËÚ¸")):            event.before_state = "ÌÂ ÒÛ˘ÂÒÚ‚ÛÂÚ"            event.after_state = "ÒÛ˘ÂÒÚ‚ÛÂÚ"            event.effect = event.effect or f"{event.object} ÒÓÁ‰‡Ì"    def _infer_causal_links(self, event: EventModel):        """        »˘ÂÚ ‚ CausalGraph ËÁ‚ÂÒÚÌ˚Â ÔË˜ËÌÌÓ-ÒÎÂ‰ÒÚ‚ÂÌÌ˚Â Ò‚ˇÁË.        """        if not event.action:            return        # »˘ÂÏ ÔÓÒÎÂ‰ÒÚ‚Ëˇ ‰ÂÈÒÚ‚Ëˇ ‚ „‡ÙÂ        consequences = self.causal_graph.get_consequences(event.action)        if consequences:            # ƒÓ·‡‚ÎˇÂÏ ÔÂ‚ÓÂ Ì‡È‰ÂÌÌÓÂ ÔÓÒÎÂ‰ÒÚ‚ËÂ Í‡Í ˝ÙÙÂÍÚ,            # ÂÒÎË ˝ÙÙÂÍÚ Â˘∏ ÌÂ ÓÔÂ‰ÂÎ∏Ì            if not event.effect:                event.effect = consequences[0].get("consequence")            # ≈ÒÎË ÂÒÚ¸ ÌÂÒÍÓÎ¸ÍÓ ó ‰Ó·‡‚ÎˇÂÏ ‚ related_events            for cons in consequences[1:]:                event.related_events.append(cons.get("consequence", ""))        # »˘ÂÏ ÔË˜ËÌ˚ ‰ÂÈÒÚ‚Ëˇ ‚ „‡ÙÂ        causes = self.causal_graph.get_causes(event.action)        if causes and not event.cause:            event.cause = causes[0].get("cause")
+# echo_core/conceptual_core/event_model_builder.py
+"""
+EventModelBuilder ‚Äî –ø—Ä–µ–≤—Ä–∞—â–∞–µ—Ç —Å—ã—Ä–æ–π Event Frame –≤ –ø–æ–ª–Ω–æ—Ü–µ–Ω–Ω—É—é EventModel.
+–ß–∞—Å—Ç—å —Ä–µ—Å—Ç—Ä—É–∫—Ç—É—Ä–∏—Ä–æ–≤–∞–Ω–Ω–æ–≥–æ ConceptualCore.
+–û—Ç–≤–µ—á–∞–µ—Ç –∑–∞ –¥–æ—Å—Ç—Ä–æ–π–∫—É —Å–æ–±—ã—Ç–∏—è: –ø—Ä–∏—á–∏–Ω–Ω–æ—Å—Ç—å, –∏–∑–º–µ–Ω–µ–Ω–∏—è —Å–æ—Å—Ç–æ—è–Ω–∏–π, –ø–æ—Å–ª–µ–¥—Å—Ç–≤–∏—è.
+"""
+from typing import Optional, Dict, Any
+try:
+    from echo_core.core_types.event_model import EventModel
+except ImportError:  # core_types –ª–µ–∂–∏—Ç –≤ –∫–æ—Ä–Ω–µ –ø—Ä–æ–µ–∫—Ç–∞
+    from core_types.event_model import EventModel
+
+
+class EventModelBuilder:
+    """
+    –°—Ç—Ä–æ–∏—Ç —É–Ω–∏–≤–µ—Ä—Å–∞–ª—å–Ω—É—é –º–æ–¥–µ–ª—å —Å–æ–±—ã—Ç–∏—è –∏–∑ –¥–∞–Ω–Ω—ã—Ö KnowledgeExtractor.
+    –î–æ—Å—Ç—Ä–∞–∏–≤–∞–µ—Ç –Ω–µ–¥–æ—Å—Ç–∞—é—â–∏–µ –∑–≤–µ–Ω—å—è: —á—Ç–æ –±—ã–ª–æ –¥–æ, —á—Ç–æ —Å—Ç–∞–ª–æ –ø–æ—Å–ª–µ, –ø–æ—á–µ–º—É.
+    """
+    def __init__(self, concept_library, causal_graph):
+        self.concept_library = concept_library
+        self.causal_graph = causal_graph
+
+    def build(self, frame: Dict[str, Any], source: str = "text", source_type: str = "text") -> Optional[EventModel]:
+        """
+        –ü—Ä–∏–Ω–∏–º–∞–µ—Ç —Å—ã—Ä–æ–π Event Frame –æ—Ç KnowledgeExtractor,
+        –≤–æ–∑–≤—Ä–∞—â–∞–µ—Ç –ø–æ–ª–Ω–æ—Ü–µ–Ω–Ω—É—é EventModel —Å –¥–æ—Å—Ç—Ä–æ–µ–Ω–Ω—ã–º–∏ —Å–≤—è–∑—è–º–∏.
+        """
+        if not frame or not isinstance(frame, dict):
+            return None
+
+        # –ò–∑–≤–ª–µ–∫–∞–µ–º –±–∞–∑–æ–≤—ã–µ –ø–æ–ª—è –∏–∑ —Ñ—Ä–µ–π–º–∞
+        agent = frame.get("agent") or frame.get("actor") or frame.get("subject")
+        action = frame.get("action") or frame.get("verb")
+        obj = frame.get("object") or frame.get("target")
+        cause = frame.get("cause")
+        effect = frame.get("effect") or frame.get("result")
+        location = frame.get("location") or frame.get("place")
+
+        # –°–æ–∑–¥–∞—ë–º –±–∞–∑–æ–≤—É—é –º–æ–¥–µ–ª—å
+        event = EventModel(
+            agent=agent,
+            action=action,
+            object=obj,
+            location=location,
+            cause=cause,
+            effect=effect,
+            source=source,
+            source_type=source_type,
+            confidence=frame.get("confidence", 0.5)
+        )
+
+        # –î–æ—Å—Ç—Ä–æ–π–∫–∞: –ø—ã—Ç–∞–µ–º—Å—è –ø–æ–Ω—è—Ç—å, —á—Ç–æ –∏–∑–º–µ–Ω–∏–ª–æ—Å—å
+        self._infer_state_changes(event)
+        # –î–æ—Å—Ç—Ä–æ–π–∫–∞: –ø—ã—Ç–∞–µ–º—Å—è –Ω–∞–π—Ç–∏ –ø—Ä–∏—á–∏–Ω–Ω–æ-—Å–ª–µ–¥—Å—Ç–≤–µ–Ω–Ω—ã–µ —Å–≤—è–∑–∏ –≤ –≥—Ä–∞—Ñ–µ
+        self._infer_causal_links(event)
+
+        return event
+
+    def _infer_state_changes(self, event: EventModel):
+        """
+        –ü–æ –¥–µ–π—Å—Ç–≤–∏—é –∏ –æ–±—ä–µ–∫—Ç—É –ø—ã—Ç–∞–µ—Ç—Å—è –ø–æ–Ω—è—Ç—å,
+        –∫–∞–∫–æ–µ —Å–æ—Å—Ç–æ—è–Ω–∏–µ –±—ã–ª–æ –¥–æ –∏ –∫–∞–∫–æ–µ —Å—Ç–∞–ª–æ –ø–æ—Å–ª–µ.
+        """
+        if not event.object or not event.action:
+            return
+
+        # –ù–∞—Ö–æ–¥–∏–º –∫–æ–Ω—Ü–µ–ø—Ç –æ–±—ä–µ–∫—Ç–∞
+        obj_concept = self.concept_library.find_by_name(event.object)
+        if not obj_concept:
+            return
+
+        # –ü—Ä–æ–≤–µ—Ä—è–µ–º –∏–∑–≤–µ—Å—Ç–Ω—ã–µ –ø–µ—Ä–µ—Ö–æ–¥—ã —Å–æ—Å—Ç–æ—è–Ω–∏–π –ø–æ –¥–µ–π—Å—Ç–≤–∏—é
+        action = event.action.lower() if event.action else ""
+
+        # –î–µ–π—Å—Ç–≤–∏—è —Ä–∞–∑—Ä—É—à–µ–Ω–∏—è
+        if any(w in action for w in ("—Ä–∞–∑–±–∏—Ç—å", "—Å–ª–æ–º–∞—Ç—å", "—Ä–∞–∑—Ä—É—à–∏—Ç—å", "–ø–æ—Ä–≤–∞—Ç—å", "—É–Ω–∏—á—Ç–æ–∂–∏—Ç—å")):
+            event.before_state = "—Ü–µ–ª—ã–π"
+            event.after_state = "—Ä–∞–∑—Ä—É—à–µ–Ω"
+            event.effect = event.effect or f"{event.object} —Ä–∞–∑—Ä—É—à–µ–Ω"
+
+        # –î–µ–π—Å—Ç–≤–∏—è –Ω–∞–≥—Ä–µ–≤–∞–Ω–∏—è
+        elif any(w in action for w in ("–Ω–∞–≥—Ä–µ—Ç—å", "–Ω–∞–≥—Ä–µ–≤–∞—Ç—å", "—Ä–∞–∑–æ–≥—Ä–µ—Ç—å", "–ø–æ–¥–æ–≥—Ä–µ—Ç—å")):
+            if obj_concept.has_property("—Å–æ—Å—Ç–æ—è–Ω–∏–µ"):
+                current_state = obj_concept.properties.get("—Å–æ—Å—Ç–æ—è–Ω–∏–µ", "")
+                if current_state == "—Ç–≤—ë—Ä–¥–æ–µ":
+                    event.before_state = "—Ö–æ–ª–æ–¥–Ω—ã–π"
+                    event.after_state = "–≥–æ—Ä—è—á–∏–π"
+                    event.effect = event.effect or f"{event.object} —Å—Ç–∞–ª –≥–æ—Ä—è—á–∏–º"
+
+        # –î–µ–π—Å—Ç–≤–∏—è –ø–µ—Ä–µ–º–µ—â–µ–Ω–∏—è
+        elif any(w in action for w in ("—É—Ä–æ–Ω–∏—Ç—å", "–±—Ä–æ—Å–∏—Ç—å", "–æ—Ç–ø—É—Å—Ç–∏—Ç—å", "–∫–∏–Ω—É—Ç—å")):
+            event.before_state = "–≤ —Ä—É–∫–µ"
+            event.after_state = "–Ω–∞ –∑–µ–º–ª–µ"
+            event.effect = event.effect or f"{event.object} —É–ø–∞–ª"
+
+        # –î–µ–π—Å—Ç–≤–∏—è —Å–æ–∑–¥–∞–Ω–∏—è
+        elif any(w in action for w in ("—Å–æ–∑–¥–∞—Ç—å", "—Å–¥–µ–ª–∞—Ç—å", "–ø–æ—Å—Ç—Ä–æ–∏—Ç—å", "–∏–∑–≥–æ—Ç–æ–≤–∏—Ç—å")):
+            event.before_state = "–Ω–µ —Å—É—â–µ—Å—Ç–≤—É–µ—Ç"
+            event.after_state = "—Å—É—â–µ—Å—Ç–≤—É–µ—Ç"
+            event.effect = event.effect or f"{event.object} —Å–æ–∑–¥–∞–Ω"
+
+    def _infer_causal_links(self, event: EventModel):
+        """
+        –ò—â–µ—Ç –≤ CausalGraph –∏–∑–≤–µ—Å—Ç–Ω—ã–µ –ø—Ä–∏—á–∏–Ω–Ω–æ-—Å–ª–µ–¥—Å—Ç–≤–µ–Ω–Ω—ã–µ —Å–≤—è–∑–∏.
+        """
+        if not event.action:
+            return
+
+        # –ò—â–µ–º –ø–æ—Å–ª–µ–¥—Å—Ç–≤–∏—è –¥–µ–π—Å—Ç–≤–∏—è –≤ –≥—Ä–∞—Ñ–µ
+        consequences = self.causal_graph.get_consequences(event.action)
+        if consequences:
+            # –î–æ–±–∞–≤–ª—è–µ–º –ø–µ—Ä–≤–æ–µ –Ω–∞–π–¥–µ–Ω–Ω–æ–µ –ø–æ—Å–ª–µ–¥—Å—Ç–≤–∏–µ –∫–∞–∫ —ç—Ñ—Ñ–µ–∫—Ç,
+            # –µ—Å–ª–∏ —ç—Ñ—Ñ–µ–∫—Ç –µ—â—ë –Ω–µ –æ–ø—Ä–µ–¥–µ–ª—ë–Ω
+            if not event.effect:
+                event.effect = consequences[0].get("consequence")
+            # –ï—Å–ª–∏ –µ—Å—Ç—å –Ω–µ—Å–∫–æ–ª—å–∫–æ ‚Äî –¥–æ–±–∞–≤–ª—è–µ–º –≤ related_events
+            for cons in consequences[1:]:
+                event.related_events.append(cons.get("consequence", ""))
+
+        # –ò—â–µ–º –ø—Ä–∏—á–∏–Ω—ã –¥–µ–π—Å—Ç–≤–∏—è –≤ –≥—Ä–∞—Ñ–µ
+        causes = self.causal_graph.get_causes(event.action)
+        if causes and not event.cause:
+            event.cause = causes[0].get("cause")

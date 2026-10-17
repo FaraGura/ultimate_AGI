@@ -67,6 +67,9 @@ class DatabaseManager:
             'CREATE INDEX IF NOT EXISTS idx_causal_source ON causal_edges(source_concept)',
             'CREATE INDEX IF NOT EXISTS idx_causal_target ON causal_edges(target_concept)',
             'CREATE INDEX IF NOT EXISTS idx_edges_status ON graph_edges(status)',
+            # Поиск фактов идёт по source/target — без индексов полный перебор большой таблицы
+            'CREATE INDEX IF NOT EXISTS idx_edges_source ON graph_edges(source_node_id, relation_type)',
+            'CREATE INDEX IF NOT EXISTS idx_edges_target ON graph_edges(target_node_id)',
             'CREATE INDEX IF NOT EXISTS idx_edges_conflict ON graph_edges(context_flags) WHERE context_flags LIKE "%has_conflict%"',
             'CREATE INDEX IF NOT EXISTS idx_episodic_last_accessed ON episodic_log(last_accessed)',
             'CREATE INDEX IF NOT EXISTS idx_episodic_unconsolidated ON episodic_log(consolidated_to_id) WHERE consolidated_to_id IS NULL',
@@ -144,3 +147,14 @@ class DatabaseManager:
     def fts5_available(self) -> bool:
         """Доступен ли FTS5 полнотекстовый поиск для эпизодов."""
         return getattr(self, "_fts5_available", False)
+
+    def close(self):
+        """Закрывает соединение с БД (повторный вызов безопасен)."""
+        with self.lock:
+            if self.conn is not None:
+                try:
+                    self.conn.commit()
+                except Exception:
+                    pass
+                self.conn.close()
+                self.conn = None

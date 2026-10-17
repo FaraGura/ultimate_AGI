@@ -6,7 +6,10 @@ ConceptLibrary — хранилище и поиск концептов.
 Не зависит от KnowledgeExtractor и CausalGraph.
 """
 from typing import Dict, List, Optional, Any
-from echo_core.core_types.concept import Concept
+try:
+    from echo_core.core_types.concept import Concept
+except ImportError:  # core_types лежит в корне проекта
+    from core_types.concept import Concept
 
 
 class ConceptLibrary:

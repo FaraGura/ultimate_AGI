@@ -1,244 +1,800 @@
-# main.py
-import tkinter as tk
-from tkinter import scrolledtext
-import time
+# main.py — окно Эхо
+"""
+Интерфейс Эхо: чат + живая панель памяти.
+
+• Сообщения — карточки с отметкой времени и цветным ярлыком типа ответа
+  (обучение / вывод / память / советник), служебный «[XXX]» больше не мешает читать.
+• Эхо отвечает в фоне — окно не замирает, видно «Эхо думает…».
+• Справа — панель «Память»: сколько выучено сегодня и всего, сколько исправлено,
+  лента последних выученных фактов (из журнала обучения), состояние и действия.
+• Быстрые вопросы под полем ввода, история сообщений на ↑/↓.
+• Горячие клавиши: Enter — отправить, Shift+Enter — новая строка, ↑/↓ — история,
+  Ctrl+L — очистить чат, Ctrl+B — скрыть/показать панель, Esc — очистить поле.
+"""
+import os
 import threading
-from echo_core.config import SYSTEM_VERSION
+import time
+import tkinter as tk
+import tkinter.font as tkfont
+from datetime import datetime
+from tkinter import messagebox
+
+from echo_core.config import SYSTEM_VERSION, KNOWLEDGE_INPUT_DIR
 from echo_core.echo_core import EchoCore
+
+# ─── Тема ────────────────────────────────────────────────────────
+C = {
+    "bg": "#0e1116", "panel": "#141922", "card": "#1a2029", "card_hi": "#202837",
+    "border": "#262e3b", "text": "#e7eaf0", "muted": "#8b95a8", "faint": "#5d6678",
+    "accent": "#7c9cff", "accent_dim": "#3a4a7a", "user": "#22304d", "echo": "#18202b",
+    "ok": "#3ecf8e", "warn": "#f5b84b", "bad": "#ff6b6b", "violet": "#b18cff", "cyan": "#5ec8f2",
+}
+BADGES = {
+    "DUL": ("обучение", C["ok"]), "ВЫВОД": ("вывод", C["violet"]), "ПАМЯТЬ": ("память", C["warn"]),
+    "СОВЕТНИК": ("советник", C["bad"]), "ЗАЩИТА": ("защита", C["bad"]), "СКИЛЛ": ("команда", C["cyan"]),
+    "ОШИБКА": ("ошибка", C["bad"]), "ПОНИМАНИЕ": ("понимание", C["cyan"]),
+}
+MODE_RU = {"stable": "стабильна", "analytical": "анализирует", "exploratory": "исследует",
+           "curious": "любопытна", "inspired": "вдохновлена"}
+MOOD_RU = {"curious": "любопытство", "inspired": "вдохновение", "analytical": "сосредоточенность",
+           "playful": "игривость", "calm": "спокойствие", "tired": "усталость", "sad": "грусть"}
+QUICK = ["Что ты запомнила сегодня?", "Сколько ты знаешь?", "Что ты не знаешь про ", "/помощь"]
+PLACEHOLDER = "Напиши Эхо…   Enter — отправить · Shift+Enter — новая строка"
+
+
+def pick_font(candidates, fallback="TkDefaultFont"):
+    families = set(tkfont.families())
+    for name in candidates:
+        if name in families:
+            return name
+    return fallback
+
+
+def split_badge(response: str):
+    """«[ВЫВОД] Да…» → ("вывод", цвет, "Да…"). Режимы вроде [STABLE] — просто «ответ»."""
+    text = response.strip()
+    if text.startswith("[") and "]" in text[:16]:
+        tag, body = text[1:].split("]", 1)
+        label, color = BADGES.get(tag.strip().upper(), ("ответ", C["muted"]))
+        return label, color, body.strip()
+    return "ответ", C["muted"], text
+
+
+class FlatButton(tk.Label):
+    """Плоская кнопка с подсветкой при наведении (tk.Button на Windows плохо красится)."""
+
+    def __init__(self, master, text, command, bg=None, fg=None, hover=None, font=None, padx=12, pady=7, **kw):
+        self._bg, self._hover = bg or C["card"], hover or C["card_hi"]
+        self._fg = fg or C["text"]
+        self._command, self._enabled = command, True
+        super().__init__(master, text=text, bg=self._bg, fg=self._fg, font=font, padx=padx, pady=pady,
+                         cursor="hand2", **kw)
+        self.bind("<Enter>", lambda e: self._enabled and self.config(bg=self._hover))
+        self.bind("<Leave>", lambda e: self.config(bg=self._bg))
+        self.bind("<Button-1>", lambda e: self._enabled and self._command())
+
+    def set_enabled(self, enabled: bool, text: str = None):
+        self._enabled = enabled
+        self.config(fg=self._fg if enabled else C["faint"], cursor="hand2" if enabled else "arrow")
+        if text:
+            self.config(text=text)
+
 
 class AssistantGUI:
     def __init__(self, root):
-        self.core = EchoCore()
         self.root = root
-        self.root.title(f"{SYSTEM_VERSION} — Эхо")
-        self.root.geometry("900x700")
-        self.root.minsize(640, 480)
-        self.root.configure(bg="#1a1a1a")
-
-        chat_frame = tk.Frame(root, bg="#333333", padx=1, pady=1)
-        chat_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=10, pady=10)
-        self.chat_area = scrolledtext.ScrolledText(chat_frame, wrap=tk.WORD, font=("Consolas", 11),
-                                                   bg="#121212", fg="#d4d4d4", bd=0)
-        self.chat_area.pack(fill=tk.BOTH, expand=True)
-
-        bottom_frame = tk.Frame(root, bg="#1a1a1a")
-        bottom_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(0, 10))
-
-        self.crystal_button = tk.Button(bottom_frame, text="Обработать папку знаний (knowledge_input)",
-                                        command=self.start_file_learning,
-                                        bg="#2d2d2d", fg="#ffffff", bd=0, relief=tk.FLAT, pady=6)
-        self.crystal_button.pack(fill=tk.X, pady=(0, 4))
-
-        self.llm_start_button = tk.Button(bottom_frame, text="Начать обучение (LM Studio)",
-                                          command=self.start_llm_learning,
-                                          bg="#2d2d2d", fg="#ffffff", bd=0, relief=tk.FLAT, pady=6)
-        self.llm_start_button.pack(fill=tk.X, pady=(0, 4))
-
-        self.llm_stop_button = tk.Button(bottom_frame, text="Остановить обучение",
-                                         command=self.stop_llm_learning,
-                                         bg="#2d2d2d", fg="#ffffff", bd=0, relief=tk.FLAT, pady=6,
-                                         state=tk.DISABLED)
-        self.llm_stop_button.pack(fill=tk.X, pady=(0, 4))
-
-        self.purge_button = tk.Button(bottom_frame, text="Очистить мусор (LLM + кристаллизация)",
-                                      command=self.purge_facts,
-                                      bg="#2d2d2d", fg="#ffffff", bd=0, relief=tk.FLAT, pady=6)
-        self.purge_button.pack(fill=tk.X, pady=(0, 4))
-
-        self.send_button = tk.Button(bottom_frame, text="Отправить сигнал",
-                                     font=("Arial", 10, "bold"),
-                                     command=self.send_message,
-                                     bg="#2d2d2d", fg="#ffffff", bd=0, relief=tk.FLAT, padx=15, pady=6)
-        self.send_button.pack(fill=tk.X, pady=(0, 8))
-
-        entry_frame = tk.Frame(root, bg="#333333", padx=1, pady=1)
-        entry_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(0, 6))
-        self.entry = tk.Text(entry_frame, font=("Consolas", 12), height=4, wrap=tk.WORD,
-                             bg="#1a1a1a", fg="#ffffff", insertbackground="white", bd=0)
-        self.entry.pack(fill=tk.BOTH, expand=True)
-        self.entry.bind("<Return>", self.handle_enter)
-        self.entry.bind("<Shift-Return>", self.insert_newline)
-
-        self.setup_clipboard(self.entry, allow_paste=True, allow_cut=True)
-        self.setup_clipboard(self.chat_area, allow_paste=False, allow_cut=False)
-        self.setup_context_menu(self.entry, allow_paste=True, allow_cut=True)
-        self.setup_context_menu(self.chat_area, allow_paste=False, allow_cut=False)
-
-        status_text = "АКТИВЕН (Nomic Embed автономно) 🧠" if self.core.embedder.model else "ОТКЛЮЧЕН (поиск по словам) ⚠️"
-        ethics_on = "включены" if self.core.safety.ethics.get("enabled", True) else "отключены"
-        qwen_status = "LLM-free (речь через SubjectiveSpeechEngine)"
-        self.chat_area.insert(tk.END,
-            f"[Ядро] {SYSTEM_VERSION} успешно развернуто.\n"
-            f"[Эмбеддинги]: {status_text}\n"
-            f"[Режим]: {self.core.state.cognitive.mode}\n"
-            f"[Ограничения]: {ethics_on}\n"
-            f"[Qwen]: {qwen_status}\n\n")
-
-        self.check_proactive_queue()
-
+        self.core = EchoCore()
+        self.core.gui_callbacks["clear_chat"] = lambda: self.root.after(0, self.clear_chat)
+        self._busy = False
+        self._history, self._hist_pos = [], 0
         self.llm_thread = None
         self.llm_stop_event = threading.Event()
 
+        self.ui = pick_font(["Segoe UI", "Inter", "Noto Sans", "DejaVu Sans", "Arial"])
+        self.mono = pick_font(["Cascadia Mono", "Consolas", "DejaVu Sans Mono"])
+        self.f = {
+            "body": (self.ui, 11), "small": (self.ui, 9), "bold": (self.ui, 11, "bold"),
+            "title": (self.ui, 14, "bold"), "big": (self.ui, 18, "bold"), "badge": (self.ui, 8, "bold"),
+        }
+
+        root.title("Эхо")
+        root.geometry("1180x760")
+        root.minsize(760, 520)
+        root.configure(bg=C["bg"])
+
+        self._build_header()
+        body = tk.Frame(root, bg=C["bg"])
+        body.pack(fill=tk.BOTH, expand=True)
+        self.side = tk.Frame(body, bg=C["panel"], width=310)
+        self.side.pack(side=tk.RIGHT, fill=tk.Y)
+        self.side.pack_propagate(False)
+        self._build_side()
+        main = tk.Frame(body, bg=C["bg"])
+        main.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._build_chat(main)
+        self._build_input(main)
+
+        self._welcome()
+        self.refresh_panel()
+        self.check_proactive_queue()
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        for seq, fn in (("<Control-l>", self.clear_chat), ("<Control-Cyrillic_de>", self.clear_chat),
+                        ("<Control-b>", self.toggle_panel), ("<Control-Cyrillic_i>", self.toggle_panel)):
+            root.bind(seq, lambda e, fn=fn: (fn(), "break")[1])
+        self.entry.focus_set()
+
+    # ─── Построение ──────────────────────────────────────────────
+    def _build_header(self):
+        bar = tk.Frame(self.root, bg=C["panel"], height=56)
+        bar.pack(fill=tk.X)
+        bar.pack_propagate(False)
+        self.dot = tk.Label(bar, text="●", fg=C["ok"], bg=C["panel"], font=(self.ui, 14))
+        self.dot.pack(side=tk.LEFT, padx=(18, 6))
+        tk.Label(bar, text="Эхо", fg=C["text"], bg=C["panel"], font=self.f["title"]).pack(side=tk.LEFT)
+        self.state_lbl = tk.Label(bar, text="", fg=C["muted"], bg=C["panel"], font=self.f["small"])
+        self.state_lbl.pack(side=tk.LEFT, padx=12, pady=(4, 0))
+        FlatButton(bar, "☰  Память", self.toggle_panel, bg=C["panel"], hover=C["card"],
+                   font=self.f["small"]).pack(side=tk.RIGHT, padx=12)
+        tk.Frame(self.root, bg=C["border"], height=1).pack(fill=tk.X)
+
+    def _build_chat(self, parent):
+        wrap = tk.Frame(parent, bg=C["bg"])
+        wrap.pack(fill=tk.BOTH, expand=True, padx=(18, 8), pady=(12, 0))
+        sb = tk.Scrollbar(wrap, troughcolor=C["bg"], bg=C["card"], activebackground=C["card_hi"],
+                          bd=0, highlightthickness=0, width=10)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.chat = tk.Text(wrap, wrap=tk.WORD, bg=C["bg"], fg=C["text"], bd=0, highlightthickness=0,
+                            font=self.f["body"], padx=6, pady=6, cursor="arrow", yscrollcommand=sb.set,
+                            insertwidth=0, selectbackground=C["accent_dim"], spacing1=0, spacing3=0)
+        self.chat.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.config(command=self.chat.yview)
+        t = self.chat.tag_configure
+        t("meta_user", foreground=C["accent"], font=self.f["small"], spacing1=14, lmargin1=120)
+        t("user", background=C["user"], foreground=C["text"], lmargin1=120, lmargin2=120,
+          rmargin=14, spacing1=8, spacing2=3, spacing3=8)
+        t("meta_echo", foreground=C["faint"], font=self.f["small"], spacing1=14, lmargin1=14)
+        t("echo", background=C["echo"], foreground=C["text"], lmargin1=18, lmargin2=18, rmargin=170,
+          spacing1=8, spacing2=3, spacing3=8)
+        try:  # Tk 8.6.6+: поля внутри «пузыря» закрашиваются его цветом — ровные отступы
+            t("user", lmargincolor=C["bg"])
+            t("echo", lmargincolor=C["echo"])
+        except tk.TclError:
+            pass
+        t("system", foreground=C["faint"], font=self.f["small"], justify=tk.CENTER, spacing1=6, spacing3=6)
+        t("thinking", foreground=C["muted"], font=(self.ui, 10, "italic"), lmargin1=14, spacing1=10)
+        for label, color in list(BADGES.values()) + [("ответ", C["muted"])]:
+            t(f"badge_{label}", foreground=color, font=self.f["badge"])
+        self.chat.bind("<Key>", lambda e: None if (e.state & 0x4) else "break")  # только чтение, но копировать можно
+        self._setup_clipboard(self.chat, allow_paste=False)
+        self._setup_context_menu(self.chat, allow_paste=False)
+
+    def _build_input(self, parent):
+        chips = tk.Frame(parent, bg=C["bg"])
+        chips.pack(fill=tk.X, padx=18, pady=(10, 6))
+        for q in QUICK:
+            FlatButton(chips, q.strip(), lambda q=q: self._quick(q), bg=C["card"], hover=C["card_hi"],
+                       fg=C["muted"], font=self.f["small"], padx=10, pady=4).pack(side=tk.LEFT, padx=(0, 6))
+
+        box = tk.Frame(parent, bg=C["border"], padx=1, pady=1)
+        box.pack(fill=tk.X, padx=18, pady=(0, 16))
+        inner = tk.Frame(box, bg=C["card"])
+        inner.pack(fill=tk.BOTH, expand=True)
+        self.send_btn = FlatButton(inner, "Отправить ➤", self.send_message, bg=C["accent"], hover="#94afff",
+                                   fg="#0e1116", font=self.f["bold"], padx=16, pady=8)
+        self.send_btn.pack(side=tk.RIGHT, padx=8, pady=8, anchor="s")
+        self.entry = tk.Text(inner, height=3, wrap=tk.WORD, bg=C["card"], fg=C["text"], bd=0,
+                             highlightthickness=0, insertbackground=C["text"], font=self.f["body"],
+                             padx=12, pady=10, selectbackground=C["accent_dim"])
+        self.entry.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.entry.bind("<Return>", self._on_enter)
+        self.entry.bind("<Shift-Return>", lambda e: (self.entry.insert(tk.INSERT, "\n"), "break")[1])
+        self.entry.bind("<Up>", lambda e: self._history_step(-1))
+        self.entry.bind("<Down>", lambda e: self._history_step(1))
+        self.entry.bind("<Escape>", lambda e: self.entry.delete("1.0", tk.END))
+        self.entry.bind("<FocusIn>", lambda e: self._placeholder(False))
+        self.entry.bind("<FocusOut>", lambda e: self._placeholder(True))
+        self._setup_clipboard(self.entry, allow_paste=True)
+        self._setup_context_menu(self.entry, allow_paste=True)
+
+    def _section(self, parent, title):
+        tk.Label(parent, text=title.upper(), fg=C["faint"], bg=C["panel"], font=self.f["badge"],
+                 anchor="w").pack(fill=tk.X, padx=18, pady=(18, 8))
+
+    def _build_side(self):
+        self._section(self.side, "Память")
+        grid = tk.Frame(self.side, bg=C["panel"])
+        grid.pack(fill=tk.X, padx=14)
+        self.stats = {}
+        for i, (key, label, color) in enumerate((("today", "сегодня выучено", C["ok"]),
+                                                  ("total", "всего от тебя", C["accent"]),
+                                                  ("fixed", "исправлено", C["warn"]),
+                                                  ("laws", "законов", C["violet"]))):
+            card = tk.Frame(grid, bg=C["card"], padx=12, pady=8)
+            card.grid(row=i // 2, column=i % 2, sticky="nsew", padx=4, pady=4)
+            grid.columnconfigure(i % 2, weight=1)
+            val = tk.Label(card, text="—", fg=color, bg=C["card"], font=self.f["big"], anchor="w")
+            val.pack(fill=tk.X)
+            tk.Label(card, text=label, fg=C["muted"], bg=C["card"], font=self.f["small"], anchor="w").pack(fill=tk.X)
+            self.stats[key] = val
+
+        self._section(self.side, "Недавно выучено")
+        self.recent = tk.Text(self.side, height=7, wrap=tk.WORD, bg=C["panel"], fg=C["text"], bd=0,
+                              highlightthickness=0, font=self.f["small"], padx=18, cursor="arrow")
+        self.recent.pack(fill=tk.X)
+        self.recent.tag_configure("time", foreground=C["faint"])
+        self.recent.tag_configure("neg", foreground=C["warn"])
+        self.recent.tag_configure("off", foreground=C["faint"], overstrike=True)
+        self.recent.bind("<Key>", lambda e: None if (e.state & 0x4) else "break")
+
+        self._section(self.side, "Уровни памяти")
+        self.levels_lbl = tk.Label(self.side, text="—", fg=C["muted"], bg=C["panel"], font=self.f["small"],
+                                   justify="left", anchor="w", wraplength=300)
+        self.levels_lbl.pack(fill=tk.X, padx=18)
+
+        self._section(self.side, "Разум")
+        self.mind_lbl = tk.Label(self.side, text="—", fg=C["muted"], bg=C["panel"], font=self.f["small"],
+                                 justify="left", anchor="w", wraplength=300)
+        self.mind_lbl.pack(fill=tk.X, padx=18)
+
+        self._section(self.side, "Действия")
+        acts = tk.Frame(self.side, bg=C["panel"])
+        acts.pack(fill=tk.X, padx=14)
+
+        acts.columnconfigure(0, weight=1, uniform="a")
+        acts.columnconfigure(1, weight=1, uniform="a")
+        slot = [0]
+
+        def action(text, fn, wide=False, danger=False):
+            colors = dict(bg="#3a1c22", fg=C["bad"], hover="#5a2630") if danger else {}
+            b = FlatButton(acts, text, fn, font=self.f["small"], anchor="w", padx=8, pady=6, **colors)
+            r, c = divmod(slot[0], 2)
+            if wide and c:
+                r, c = r + 1, 0
+            b.grid(row=r, column=c, columnspan=2 if wide else 1, sticky="ew", padx=2, pady=2)
+            slot[0] = (r * 2 + c) + (2 if wide else 1)
+            return b
+
+        self.llm_button = action("🎓  Класс: Эхо учится у ИИ (LM Studio)", self.open_class, wide=True)
+        self.teach_button = action("🎓  Режим «учит другой ИИ»: выкл", self.toggle_teaching_mode, wide=True)
+        self.crystal_button = action("💎 Кристаллизация", self.start_file_learning)
+        self.sleep_button = action("💤 Сон", self.start_sleep)
+        action("🧠 Монолог", lambda: self._send_text("внутренний монолог"))
+        action("🧩 Обобщения", lambda: self._send_text("обобщения"))
+        action("🔗 Проверка памяти", lambda: self._send_text("проверка памяти"))
+        action("🕸 Экспорт графа", lambda: self._send_text("экспорт графа"))
+        action("📤 Экспорт JSON", lambda: self._send_text("/экспорт"))
+        action("❔ Команды", lambda: self._send_text("/помощь"))
+        action("🧽 Очистить чат", self.clear_chat)
+        action("⚠  Стереть знания от ИИ…  (опасно)", self.purge_facts, wide=True, danger=True)
+
+    # ─── Чат ─────────────────────────────────────────────────────
+    def _welcome(self):
+        emb = "эмбеддинги активны" if self.core.embedder.model else "поиск по словам"
+        ethics = "ограничения включены" if self.core.safety.ethics.get("enabled", True) else "ограничения ОТКЛЮЧЕНЫ"
+        self._system(f"{SYSTEM_VERSION}  ·  {emb}  ·  {ethics}")
+        name = self.core.get_self_name() or "Эхо"
+        self._echo_msg(f"Привет! Я {name}. Учи меня фактами («Кит — это млекопитающее», «Пингвин не летает»), "
+                       "спрашивай — я рассуждаю по цепочкам и помню, откуда что знаю.", "ответ", C["muted"])
+
+    def _stamp(self):
+        return datetime.now().strftime("%H:%M")
+
+    def _system(self, text):
+        self.chat.insert(tk.END, text + "\n", "system")
+        self.chat.see(tk.END)
+
+    def _user_msg(self, text):
+        self.chat.insert(tk.END, f"Ты · {self._stamp()}\n", "meta_user")
+        self.chat.insert(tk.END, f"   {text}\n", "user")
+        self.chat.see(tk.END)
+
+    def _echo_msg(self, body, label, color):
+        self.chat.insert(tk.END, f"Эхо · {self._stamp()}   ", "meta_echo")
+        self.chat.insert(tk.END, f"{label.upper()}\n", f"badge_{label}")
+        self.chat.insert(tk.END, f"{body}\n", "echo")
+        self.chat.see(tk.END)
+
+    def append_chat(self, text):
+        """Для фоновых процессов (сон, LM Studio): короткие служебные строки."""
+        self.root.after(0, lambda: self._system(text.strip()))
+
+    def clear_chat(self):
+        self.chat.delete("1.0", tk.END)
+        self._system("Чат очищен — память Эхо осталась на месте.")
+
+    def _placeholder(self, show):
+        current = self.entry.get("1.0", "end-1c")
+        if show and not current:
+            self.entry.insert("1.0", PLACEHOLDER)
+            self.entry.config(fg=C["faint"])
+        elif not show and current == PLACEHOLDER:
+            self.entry.delete("1.0", tk.END)
+            self.entry.config(fg=C["text"])
+
+    def _quick(self, q):
+        self._placeholder(False)
+        self.entry.delete("1.0", tk.END)
+        self.entry.insert("1.0", q)
+        if q.endswith(" "):
+            self.entry.focus_set()  # «Что ты не знаешь про …» — допиши понятие
+        else:
+            self.send_message()
+
+    def _on_enter(self, event):
+        self.send_message()
+        return "break"
+
+    def _history_step(self, step):
+        if not self._history or "\n" in self.entry.get("1.0", "end-1c"):
+            return None
+        self._hist_pos = max(0, min(len(self._history), self._hist_pos + step))
+        text = self._history[self._hist_pos] if self._hist_pos < len(self._history) else ""
+        self.entry.delete("1.0", tk.END)
+        self.entry.insert("1.0", text)
+        return "break"
+
+    def _send_text(self, text):
+        self.entry.delete("1.0", tk.END)
+        self.entry.insert("1.0", text)
+        self.send_message()
+
+    def send_message(self):
+        text = self.entry.get("1.0", tk.END).strip()
+        if not text or text == PLACEHOLDER or self._busy:
+            return
+        if getattr(self, "_in_lesson", False):
+            self._system("Эхо сейчас на уроке в Классе — дождись конца урока или останови его.")
+            return
+        self.entry.delete("1.0", tk.END)
+        self._history.append(text)
+        self._hist_pos = len(self._history)
+        self._user_msg(text)
+        self._set_busy(True)
+        self.chat.insert(tk.END, "Эхо думает…\n", "thinking")
+        self.chat.see(tk.END)
+
+        def work():
+            try:
+                response = self.core.generate_response(text)
+            except Exception as e:
+                response = f"[ОШИБКА] {e}"
+            self.root.after(0, self._show_response, response)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_response(self, response):
+        ranges = self.chat.tag_ranges("thinking")
+        if ranges:
+            self.chat.delete(ranges[-2], ranges[-1])
+        if self.core._teaching_by_ai and response in ("ok", ""):
+            response = ("[DUL] Приняла факты от ИИ-учителя (с пониженным доверием)." if response == "ok"
+                        else "[DUL] В этом тексте я не нашла фактов.")
+        label, color, body = split_badge(response or "…")
+        self._echo_msg(body, label, color)
+        self._set_busy(False)
+        self.refresh_panel()
+
+    def _set_busy(self, busy):
+        self._busy = busy
+        self.send_btn.set_enabled(not busy)
+        self.dot.config(fg=C["warn"] if busy else C["ok"])
+
+    # ─── Панель памяти ───────────────────────────────────────────
+    def refresh_panel(self):
+        try:
+            db = self.core.db
+            start = datetime.combine(datetime.now().date(), datetime.min.time()).timestamp()
+            one = lambda sql, p=(): (db.fetchone(sql, p) or [0])[0]
+            mine = "AND method NOT IN ('innate','self_formed')"
+            self.stats["today"].config(text=one(
+                f"SELECT COUNT(*) FROM learning_journal WHERE status='active' AND created>=? {mine}", (start,)))
+            self.stats["total"].config(text=one(f"SELECT COUNT(*) FROM learning_journal WHERE status='active' {mine}"))
+            self.stats["fixed"].config(text=one("SELECT COUNT(*) FROM learning_journal WHERE status='rejected'"))
+            self.stats["laws"].config(text=one("SELECT COUNT(*) FROM survival_matrix"))
+            rows = db.fetchall("SELECT subject, relation, object, status, created FROM learning_journal "
+                               "WHERE method NOT IN ('innate') ORDER BY created DESC LIMIT 14")
+            self.recent.delete("1.0", tk.END)
+            if not rows:
+                self.recent.insert(tk.END, "Пока пусто. Научи меня чему-нибудь.", "time")
+            for subj, rel, obj, status, created in rows:
+                text = self.core._fact_to_text({"source": subj, "relation": rel, "target": obj})
+                self.recent.insert(tk.END, datetime.fromtimestamp(created).strftime("%H:%M  "), "time")
+                tag = "off" if status != "active" else ("neg" if rel.startswith("NOT_") else "")
+                self.recent.insert(tk.END, text + "\n", tag)
+            lv = getattr(self.core, "levels", None)
+            if lv is not None:
+                from memory.levels import LEVELS
+                c = lv.counts()
+                order = ("core", "base", "semantic", "episodic", "procedural", "social", "self", "language", "affective")
+                self.levels_lbl.config(text="  ·  ".join(f"{LEVELS[k][0]} {c.get(k, 0)}" for k in order))
+            mind = getattr(self.core, "mind", None)
+            if mind is not None:
+                self.mind_lbl.config(text=mind.summary())
+            mode = self.core.state.cognitive.mode
+            mood = getattr(self.core.state.personality, "mood", "")
+            self.state_lbl.config(text=f"{MODE_RU.get(mode, mode)}  ·  настроение: {MOOD_RU.get(mood, mood)}"
+                                       f"  ·  {SYSTEM_VERSION.split('[')[0].strip()}")
+        except Exception as e:  # панель не должна ронять окно
+            self.state_lbl.config(text=f"панель: {e}")
+
+    def toggle_panel(self):
+        if self.side.winfo_ismapped():
+            self.side.pack_forget()
+        else:
+            self.side.pack(side=tk.RIGHT, fill=tk.Y)
+
     def check_proactive_queue(self):
-        if not self.core._teaching_by_ai:
+        if not self._busy and not self.core._teaching_by_ai:
             msg = self.core.process_proactive_queue()
             if msg:
-                self.chat_area.insert(tk.END, f"Эхо: {msg}\n\n")
-                self.chat_area.see(tk.END)
+                label, color, body = split_badge(msg)
+                self._echo_msg(body, "ответ" if label == "ответ" else label, color)
         self.root.after(30000, self.check_proactive_queue)
 
-    def setup_clipboard(self, widget, allow_paste=True, allow_cut=True):
-        def copy_text(event=None):
-            try: widget.event_generate("<<Copy>>")
-            except tk.TclError: pass
-            return "break"
-        def paste_text(event=None):
-            if not allow_paste: return "break"
-            try: widget.event_generate("<<Paste>>")
-            except tk.TclError: pass
-            return "break"
-        def cut_text(event=None):
-            if not allow_cut: return "break"
-            try: widget.event_generate("<<Cut>>")
-            except tk.TclError: pass
-            return "break"
-        def select_all(event=None):
-            try: widget.event_generate("<<SelectAll>>")
-            except tk.TclError: pass
-            return "break"
-
-        for seq in ("<Control-c>", "<Control-C>", "<Control-Key-c>", "<Control-Key-C>"):
-            widget.bind(seq, copy_text)
-        for seq in ("<Control-v>", "<Control-V>", "<Control-Key-v>", "<Control-Key-V>"):
-            widget.bind(seq, paste_text)
-        for seq in ("<Control-x>", "<Control-X>", "<Control-Key-x>", "<Control-Key-X>"):
-            widget.bind(seq, cut_text)
-        for seq in ("<Control-a>", "<Control-A>", "<Control-Key-a>", "<Control-Key-A>"):
-            widget.bind(seq, select_all)
-
-        for seq in ("<Control-Cyrillic_es>", "<Control-Cyrillic_ES>"):
-            widget.bind(seq, copy_text)
-        for seq in ("<Control-Cyrillic_em>", "<Control-Cyrillic_EM>"):
-            widget.bind(seq, paste_text)
-        for seq in ("<Control-Cyrillic_che>", "<Control-Cyrillic_CHE>"):
-            widget.bind(seq, cut_text)
-        for seq in ("<Control-Cyrillic_ef>", "<Control-Cyrillic_EF>"):
-            widget.bind(seq, select_all)
-
-        widget.bind("<Control-Insert>", copy_text)
-        if allow_paste:
-            widget.bind("<Shift-Insert>", paste_text)
-        if allow_cut:
-            widget.bind("<Shift-Delete>", cut_text)
-
-    def setup_context_menu(self, widget, allow_paste=True, allow_cut=True):
-        menu = tk.Menu(widget, tearoff=0, bg="#2d2d2d", fg="#ffffff")
-        def popup(event):
-            try: menu.tk_popup(event.x_root, event.y_root)
-            finally: menu.grab_release()
-        menu.add_command(label="Копировать", command=lambda: widget.event_generate("<<Copy>>"))
-        if allow_cut:
-            menu.add_command(label="Вырезать", command=lambda: widget.event_generate("<<Cut>>"))
-        if allow_paste:
-            menu.add_command(label="Вставить", command=lambda: widget.event_generate("<<Paste>>"))
-        menu.add_command(label="Выделить всё", command=lambda: widget.event_generate("<<SelectAll>>"))
-        widget.bind("<Button-3>", popup)
-
+    # ─── Действия ────────────────────────────────────────────────
     def start_file_learning(self):
-        self.append_chat("💤 [Система] Эхо переходит в Фазу Сна...\n")
-        self.crystal_button.config(state=tk.DISABLED, text="💤 Эхо спит...")
+        crys = self.core.crystallization
+        files = crys.inbox_files()
+        inbox = os.path.abspath(KNOWLEDGE_INPUT_DIR)
+        if not files:
+            self.append_chat(f"💎 Папка для кристаллизации пуста. Положи тексты (.txt, .md, .json…) в {inbox} "
+                             "и нажми снова — Эхо выделит из них законы через LM Studio.")
+            return
+        model = crys.pick_model()
+        if not model:
+            self.append_chat("💎 LM Studio не отвечает. Запусти сервер в LM Studio и загрузи модель — файлы подождут.")
+            return
+        self.append_chat(f"💎 Кристаллизация: файлов {len(files)}, модель {model}. Это может занять несколько минут…")
+        self.crystal_button.set_enabled(False, "💎 Идёт…")
+
         def run():
             start = time.time()
             try:
                 count = self.core.process_knowledge_inbox()
-                duration = round(time.time() - start, 1)
-                self.append_chat(f"✨ [ЭХО ПРОСНУЛАСЬ]: Фаза Сна завершена за {duration} сек.\n"
-                                 f"🧠 Обработано блоков: {count}.\n\n")
+                left = crys.inbox_files()
+                self.append_chat(f"✨ Кристаллизация заняла {round(time.time() - start)} с. Новых законов: {count}."
+                                 + (" Усвоенные файлы перенесены в knowledge_input\\_усвоено." if count else "")
+                                 + (f" Не получилось с файлами: {', '.join(left)} — они остались в папке." if left else ""))
             except Exception as e:
-                self.append_chat(f"❌ [Система] Ошибка Фазы Сна: {e}\n\n")
+                self.append_chat(f"❌ Ошибка кристаллизации: {e}")
             finally:
-                self.crystal_button.config(state=tk.NORMAL, text="Обработать папку знаний (knowledge_input)")
+                self.root.after(0, lambda: self.crystal_button.set_enabled(True, "💎 Кристаллизация"))
+                self.root.after(0, self.refresh_panel)
+
         threading.Thread(target=run, daemon=True).start()
 
-    def start_llm_learning(self):
-        if self.llm_thread and self.llm_thread.is_alive():
-            self.append_chat("⚠️ Обучение уже запущено.\n")
-            return
-
-        self.append_chat("🤖 [Система] Запуск обучения через LM Studio...\n")
-        self.llm_stop_event.clear()
-        self.llm_start_button.config(state=tk.DISABLED, text="⏳ Идёт обучение...")
-        self.llm_stop_button.config(state=tk.NORMAL)
-
-        from echo_core.overnight_learning import run_overnight_learning_session
+    def start_sleep(self):
+        self.append_chat("💤 Эхо засыпает: снимок памяти, уборка, проверка, поиск закономерностей…")
+        self.sleep_button.set_enabled(False, "💤 Спит…")
 
         def run():
             try:
-                run_overnight_learning_session(
-                    self.core,
-                    max_iterations=500,
-                    max_duration_minutes=480,
-                    stop_event=self.llm_stop_event,
-                    log_callback=self.append_chat
-                )
+                report = self.core.run_sleep_phase()
+                self.root.after(0, self._show_report, report)
             except Exception as e:
-                self.root.after(0, self.append_chat, f"❌ [Ошибка в потоке обучения]: {e}\n")
-                import traceback
-                traceback.print_exc()
+                self.append_chat(f"❌ Ошибка сна: {e}")
+            finally:
+                self.root.after(0, lambda: self.sleep_button.set_enabled(True, "💤 Сон"))
+                self.root.after(0, self.refresh_panel)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def toggle_teaching_mode(self):
+        """Режим, в котором Эхо учит другой ИИ: всё, что пишется в чат, разбирается
+        как пакет фактов (с пониженным доверием источнику «local_llm_teacher»)."""
+        on = not self.core._teaching_by_ai
+        self.core.set_teaching_mode(on)
+        self.teach_button.set_enabled(True, f"🎓  Режим «учит другой ИИ»: {'ВКЛ' if on else 'выкл'}")
+        self.append_chat("🎓 Режим обучения от другого ИИ включён: вставляй ответы ИИ в чат, Эхо разберёт их на факты."
+                         if on else "🎓 Режим обучения от другого ИИ выключен — обычный разговор.")
+
+    def toggle_llm_learning(self):
+        if self.llm_thread and self.llm_thread.is_alive():
+            self.append_chat("⏹ Останавливаю обучение…")
+            self.llm_stop_event.set()
+            self.llm_button.set_enabled(False, "⏹  Останавливается…")
+            return
+        from echo_core.overnight_learning import run_overnight_learning_session
+        self.append_chat("🤖 Запуск обучения через LM Studio…")
+        self.llm_stop_event.clear()
+        self.llm_button.set_enabled(True, "⏹  Остановить обучение")
+
+        def run():
+            try:
+                run_overnight_learning_session(self.core, max_iterations=500, max_duration_minutes=480,
+                                               stop_event=self.llm_stop_event, log_callback=self.append_chat)
+            except Exception as e:
+                self.append_chat(f"❌ Ошибка в потоке обучения: {e}")
             finally:
                 self.root.after(0, self._on_llm_learning_finished)
 
         self.llm_thread = threading.Thread(target=run, daemon=True)
         self.llm_thread.start()
 
-    def stop_llm_learning(self):
-        if self.llm_thread and self.llm_thread.is_alive():
-            self.append_chat("⏹️ [Система] Отправлен сигнал остановки...\n")
-            self.llm_stop_event.set()
-            self.llm_stop_button.config(state=tk.DISABLED, text="⏹️ Останавливается...")
-        else:
-            self.append_chat("⚠️ Нет активного обучения.\n")
-
     def _on_llm_learning_finished(self):
-        self.llm_start_button.config(state=tk.NORMAL, text="Начать обучение (LM Studio)")
-        self.llm_stop_button.config(state=tk.DISABLED, text="Остановить обучение")
-        self.append_chat("✅ [Система] Обучение завершено.\n")
+        self.llm_button.set_enabled(True, "🤖  Обучение от ИИ (LM Studio)")
+        self.append_chat("✅ Обучение завершено.")
+        self.refresh_panel()
+
+    def _show_report(self, report):
+        label, color, body = split_badge(report or "…")
+        self._echo_msg(body, label, color)
 
     def purge_facts(self):
-        count = self.core.purge_llm_facts_gui()
-        if count >= 0:
-            self.append_chat(f"🧹 [Система] Удалено {count} фактов от LLM и кристаллизации.\n")
-        else:
-            self.append_chat("❌ [Система] Ошибка при очистке.\n")
-
-    def append_chat(self, text):
-        self.root.after(0, lambda: self.chat_area.insert(tk.END, text))
-        self.root.after(0, lambda: self.chat_area.see(tk.END))
-
-    def handle_enter(self, event):
-        self.send_message()
-        return "break"
-
-    def insert_newline(self, event):
-        self.entry.insert(tk.INSERT, "\n")
-        return "break"
-
-    def send_message(self, event=None):
-        user_text = self.entry.get("1.0", tk.END).strip()
-        if not user_text:
+        if not messagebox.askyesno("Стереть знания от ИИ?",
+                                   "Будут удалены все факты, полученные от локальной LLM и кристаллизации,\n"
+                                   "в том числе ВСЁ, что Эхо выучила в Классе у ИИ-учителя.\n"
+                                   "То, чему Эхо научил ты, останется. Продолжить?",
+                                   icon="warning", default="no", parent=self.root):
             return
-        self.chat_area.insert(tk.END, f"Вы: {user_text}\n")
-        self.entry.delete("1.0", tk.END)
-        self.chat_area.see(tk.END)
+        if not messagebox.askyesno("Точно стереть?", "Это необратимо (останется только снимок в data\\snapshots).\n"
+                                   "Стереть знания от ИИ?", icon="warning", default="no", parent=self.root):
+            return
         try:
-            response = self.core.generate_response(user_text)
-        except Exception as e:
-            response = f"[Ошибка]: {e}"
-        self.chat_area.insert(tk.END, f"Эхо: {response}\n\n")
-        self.chat_area.see(tk.END)
+            self.core.guard.snapshot_learned(reason="before_purge")
+        except Exception:
+            pass
+        count = self.core.purge_llm_facts_gui()
+        self.append_chat(f"🧹 Удалено фактов от LLM и кристаллизации: {count}." if count >= 0
+                         else "❌ Ошибка при очистке.")
+        self.refresh_panel()
+
+    def on_close(self):
+        """Сохраняет память на диск перед выходом."""
+        try:
+            if self.llm_thread and self.llm_thread.is_alive():
+                self.llm_stop_event.set()
+            self.core.shutdown()
+        finally:
+            self.root.destroy()
+
+    # ─── Буфер обмена (работает и в русской раскладке) ───────────
+    def _setup_clipboard(self, widget, allow_paste=True):
+        def gen(event_name, allowed=True):
+            def handler(event=None):
+                if allowed:
+                    try:
+                        if event_name == "<<Paste>>" and widget is self.entry:
+                            self._placeholder(False)
+                        widget.event_generate(event_name)
+                    except tk.TclError:
+                        pass
+                return "break"
+            return handler
+
+        keys = {
+            "<<Copy>>": ("c", "C", "Cyrillic_es", "Cyrillic_ES", True),
+            "<<Paste>>": ("v", "V", "Cyrillic_em", "Cyrillic_EM", allow_paste),
+            "<<Cut>>": ("x", "X", "Cyrillic_che", "Cyrillic_CHE", allow_paste),
+            "<<SelectAll>>": ("a", "A", "Cyrillic_ef", "Cyrillic_EF", True),
+        }
+        for event_name, (*letters, allowed) in keys.items():
+            for letter in letters:
+                widget.bind(f"<Control-{letter}>", gen(event_name, allowed))
+        widget.bind("<Control-Insert>", gen("<<Copy>>"))
+        if allow_paste:
+            widget.bind("<Shift-Insert>", gen("<<Paste>>"))
+            widget.bind("<Shift-Delete>", gen("<<Cut>>"))
+
+    def _setup_context_menu(self, widget, allow_paste=True):
+        menu = tk.Menu(widget, tearoff=0, bg=C["card"], fg=C["text"], activebackground=C["accent_dim"],
+                       activeforeground=C["text"], bd=0)
+        menu.add_command(label="Копировать", command=lambda: widget.event_generate("<<Copy>>"))
+        if allow_paste:
+            menu.add_command(label="Вырезать", command=lambda: widget.event_generate("<<Cut>>"))
+            menu.add_command(label="Вставить", command=lambda: (self._placeholder(False),
+                                                                 widget.event_generate("<<Paste>>")))
+        menu.add_command(label="Выделить всё", command=lambda: widget.event_generate("<<SelectAll>>"))
+
+        def popup(event):
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+
+        widget.bind("<Button-3>", popup)
+
+
+    def open_class(self):
+        if getattr(self, "_class_win", None) and self._class_win.win.winfo_exists():
+            self._class_win.win.lift()
+            return
+        self._class_win = ClassWindow(self)
+
+
+class ClassWindow:
+    """Класс: диалог Эхо с ИИ-учителем из LM Studio, как у Странника — видно каждый шаг."""
+
+    WHO = {"Учитель": ("teacher", C["violet"]), "Эхо": ("echo", C["ok"]), "Система": ("sys", C["faint"])}
+
+    def __init__(self, app):
+        from echo_core.teacher_session import TeacherSession
+        self.app, self.core, self.f = app, app.core, app.f
+        self.win = tk.Toplevel(app.root)
+        self.win.title("Эхо — Класс")
+        self.win.geometry("1100x720")
+        self.win.configure(bg=C["bg"])
+        self.session = TeacherSession(self.core, on_turn=self._on_turn_threadsafe,
+                                      on_status=lambda st: self.win.after(0, self._show_status, st),
+                                      on_stream=lambda ph, th, tx: self.win.after(0, self._on_stream, ph, th, tx))
+        self.thread = None
+
+        top = tk.Frame(self.win, bg=C["panel"], height=58)
+        top.pack(fill=tk.X)
+        top.pack_propagate(False)
+        tk.Label(top, text="🎓 Класс", fg=C["text"], bg=C["panel"], font=self.f["title"]).pack(side=tk.LEFT, padx=16)
+        self.teacher_lbl = tk.Label(top, text="учитель: проверяю…", fg=C["muted"], bg=C["panel"], font=self.f["small"])
+        self.teacher_lbl.pack(side=tk.LEFT, padx=8)
+        self.stop_btn = FlatButton(top, "■ Стоп", self.stop, bg=C["card"], font=self.f["small"])
+        self.stop_btn.pack(side=tk.RIGHT, padx=(4, 16))
+        self.start_btn = FlatButton(top, "▶ Начать урок", self.start, bg=C["accent"], hover="#94afff",
+                                    fg="#0e1116", font=self.f["bold"])
+        self.start_btn.pack(side=tk.RIGHT, padx=4)
+        self.lessons = tk.Spinbox(top, from_=1, to=50, width=3, font=self.f["body"], bg=C["card"], fg=C["text"],
+                                  buttonbackground=C["card"], bd=0, justify=tk.CENTER)
+        self.lessons.delete(0, tk.END)
+        self.lessons.insert(0, "3")
+        self.lessons.pack(side=tk.RIGHT, padx=4)
+        tk.Label(top, text="уроков:", fg=C["muted"], bg=C["panel"], font=self.f["small"]).pack(side=tk.RIGHT)
+        self.topic = tk.Entry(top, width=22, font=self.f["body"], bg=C["card"], fg=C["text"], bd=0,
+                              insertbackground=C["text"])
+        self.topic.pack(side=tk.RIGHT, padx=(4, 12), ipady=4)
+        tk.Label(top, text="тема (пусто — выберет Эхо):", fg=C["muted"], bg=C["panel"],
+                 font=self.f["small"]).pack(side=tk.RIGHT)
+        tk.Frame(self.win, bg=C["border"], height=1).pack(fill=tk.X)
+
+        body = tk.Frame(self.win, bg=C["bg"])
+        body.pack(fill=tk.BOTH, expand=True)
+        side = tk.Frame(body, bg=C["panel"], width=280)
+        side.pack(side=tk.RIGHT, fill=tk.Y)
+        side.pack_propagate(False)
+        self.stat_lbls = {}
+        tk.Label(side, text="УРОК", fg=C["faint"], bg=C["panel"], font=self.f["badge"], anchor="w").pack(fill=tk.X, padx=18, pady=(16, 6))
+        for key, label in (("topic", "тема"), ("stage", "этап"), ("lessons", "уроков"), ("facts", "фактов выучено"),
+                           ("passed", "тем сдано"), ("failed", "на повтор")):
+            row = tk.Frame(side, bg=C["panel"])
+            row.pack(fill=tk.X, padx=18, pady=2)
+            tk.Label(row, text=label, fg=C["muted"], bg=C["panel"], font=self.f["small"]).pack(side=tk.LEFT)
+            v = tk.Label(row, text="—", fg=C["text"], bg=C["panel"], font=self.f["bold"])
+            v.pack(side=tk.RIGHT)
+            self.stat_lbls[key] = v
+        tk.Label(side, text="ТЕМЫ", fg=C["faint"], bg=C["panel"], font=self.f["badge"], anchor="w").pack(fill=tk.X, padx=18, pady=(18, 6))
+        self.topics = tk.Text(side, bg=C["panel"], fg=C["text"], bd=0, highlightthickness=0, font=self.f["small"],
+                              padx=18, cursor="arrow")
+        self.topics.pack(fill=tk.BOTH, expand=True)
+        self.topics.tag_configure("ok", foreground=C["ok"])
+        self.topics.tag_configure("rep", foreground=C["warn"])
+
+        wrap = tk.Frame(body, bg=C["bg"])
+        wrap.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(16, 8), pady=12)
+        sb = tk.Scrollbar(wrap, bd=0, width=10)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.log = tk.Text(wrap, wrap=tk.WORD, bg=C["bg"], fg=C["text"], bd=0, highlightthickness=0,
+                           font=self.f["body"], yscrollcommand=sb.set, cursor="arrow", padx=6)
+        self.log.pack(fill=tk.BOTH, expand=True)
+        sb.config(command=self.log.yview)
+        for who, (tag, color) in self.WHO.items():
+            self.log.tag_configure(f"name_{tag}", foreground=color, font=self.f["badge"], spacing1=10)
+        self.log.tag_configure("teacher", background="#1f1a2e", lmargin1=12, lmargin2=12, rmargin=80, spacing1=4, spacing3=6)
+        self.log.tag_configure("echo", background=C["echo"], lmargin1=60, lmargin2=60, rmargin=12, spacing1=4, spacing3=6)
+        self.log.tag_configure("sys", foreground=C["faint"], font=self.f["small"], justify=tk.CENTER, spacing1=6, spacing3=4)
+        self.log.tag_configure("live", foreground=C["muted"], background="#1a1726", lmargin1=12, lmargin2=12,
+                               rmargin=80, spacing1=6, spacing3=6, font=(app.ui, 10, "italic"))
+        self.log.tag_configure("good", foreground=C["ok"], font=self.f["small"], justify=tk.CENTER)
+        self.log.tag_configure("bad", foreground=C["bad"], font=self.f["small"], justify=tk.CENTER)
+        self.log.bind("<Key>", lambda e: None if (e.state & 0x4) else "break")
+        app._setup_clipboard(self.log, allow_paste=False)
+
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self._refresh_topics()
+        self._sys("Эхо задаёт вопросы, учитель (модель в LM Studio) отвечает короткими фактами, "
+                  "потом экзамен. Всё выученное помечено «от ИИ» и попадает в память Эхо.")
+        threading.Thread(target=self._probe, daemon=True).start()
+
+    def _probe(self):
+        ok, info = self.session.check_teacher()
+        self.win.after(0, lambda: self.teacher_lbl.config(
+            text=f"учитель: {info}" if ok else info, fg=C["ok"] if ok else C["bad"]))
+
+    def _sys(self, text):
+        self.log.insert(tk.END, text + "\n", "sys")
+        self.log.see(tk.END)
+
+    def _on_turn_threadsafe(self, who, text):
+        self.win.after(0, self._on_turn, who, text)
+
+    def _on_turn(self, who, text):
+        if not self.win.winfo_exists():
+            return
+        if who == "Система":
+            tag = "good" if text.startswith("✓") else "bad" if text.startswith("✗") else "sys"
+            self.log.insert(tk.END, text + "\n", tag)
+        else:
+            tag, _ = self.WHO.get(who, ("sys", C["muted"]))
+            indent = "" if tag == "teacher" else " " * 0
+            self.log.insert(tk.END, f"{who.upper()} · {datetime.now():%H:%M:%S}\n", f"name_{tag}")
+            self.log.insert(tk.END, f"{indent}{text.strip()}\n", tag)
+        self.log.see(tk.END)
+
+    def _on_stream(self, phase, think, text):
+        """Живая строка: что учитель делает прямо сейчас (думает / пишет) и текст по мере генерации."""
+        if not self.win.winfo_exists():
+            return
+        ranges = self.log.tag_ranges("live")
+        if ranges:
+            self.log.delete(ranges[0], ranges[-1])
+        if phase == "готово":
+            return
+        head = (f"учитель думает… {think} токенов размышлений" if phase == "думает"
+                else "учитель пишет…")
+        body = f"{head}\n{text.strip()}" if text.strip() else head
+        self.log.insert(tk.END, body + "\n", "live")
+        self.log.see(tk.END)
+
+    def _show_status(self, st):
+        if not self.win.winfo_exists():
+            return
+        for k, v in st.items():
+            if k in self.stat_lbls:
+                self.stat_lbls[k].config(text=str(v) or "—")
+        self._refresh_topics()
+
+    def _refresh_topics(self):
+        try:
+            rows = self.core.db.fetchall("SELECT topic, best_score, status, lessons FROM teacher_topics "
+                                         "ORDER BY updated DESC LIMIT 30")
+        except Exception:
+            rows = []
+        self.topics.delete("1.0", tk.END)
+        if not rows:
+            self.topics.insert(tk.END, "Пока ни одной темы.")
+        for topic, score, status, lessons in rows:
+            mark, tag = ("✓", "ok") if status == "mastered" else ("↻", "rep")
+            self.topics.insert(tk.END, f"{mark} {topic}  {round((score or 0) * 100)}% · уроков {lessons}\n", tag)
+
+    def start(self):
+        if self.thread and self.thread.is_alive():
+            return
+        try:
+            n = max(1, min(50, int(self.lessons.get())))
+        except ValueError:
+            n = 3
+        self.session.stop_event.clear()
+        self.app._in_lesson = True
+        self.app._set_busy(True)
+        self.start_btn.set_enabled(False, "… идёт урок")
+
+        def run():
+            try:
+                self.session.run(lessons=n, wanted=self.topic.get().strip() or None)
+            finally:
+                self.win.after(0, self._finished)
+
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+
+    def _finished(self):
+        self.app._in_lesson = False
+        self.app._set_busy(False)
+        self.app.refresh_panel()
+        if self.win.winfo_exists():
+            self.start_btn.set_enabled(True, "▶ Начать урок")
+
+    def stop(self):
+        self.session.stop_event.set()
+        self._sys("⏹ Остановлю после текущего шага…")
+
+    def close(self):
+        self.stop()
+        self.win.destroy()
 
 
 if __name__ == "__main__":
     root = tk.Tk()
+    try:
+        root.tk.call("tk", "scaling", root.winfo_fpixels("1i") / 72.0)
+    except tk.TclError:
+        pass
     app = AssistantGUI(root)
     root.mainloop()

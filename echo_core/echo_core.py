@@ -1,4 +1,5 @@
 import random
+import sqlite3
 import re
 import time
 import os
@@ -38,6 +39,14 @@ from .episodic_memory import EpisodicMemory
 from .prolog_engine import PrologEngine
 from .hypothesis_engine import HypothesisEngine
 from .consolidation_engine import ConsolidationEngine
+from memory.awareness import MemoryAwareness
+from memory.guard import MemoryGuard
+from memory.review import MemoryReview
+from speech.understanding import Understanding
+from memory.levels import MemoryLevels
+from memory.core_schemas import CoreSchemas
+from memory.persons import Persons
+from memory import innate as innate_knowledge
 from .dialectic_engine import DialecticEngine
 from .knowledge_extractor import KnowledgeExtractor
 from .memory_manager import MemoryManager
@@ -58,13 +67,32 @@ STOP_WORDS = {
     "тебя", "меня", "его", "её", "нас", "вас", "их", "мне", "тебе",
     "ему", "ей", "нам", "вам", "им", "тобой", "мной", "ними",
     "такое", "такой", "такая", "такие", "такого", "такую", "таком",
+    # вопросительные/служебные глаголы и предлоги — не предмет вопроса
+    "может", "умеет", "умеют", "могут", "помнишь", "знаешь", "скажи",
+    "расскажи", "про", "насчёт", "насчет", "тебе", "мой", "моя", "моё",
 }
+
+# Факты, которым научил пользователь в чате, — самый надёжный источник.
+USER_TEACH_CONFIDENCE = 0.9
+AI_TEACH_CONFIDENCE = 0.6   # ИИ-учитель: принимаем, но доверяем меньше, чем человеку
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 FEEDBACK_POSITIVE = {"верно", "правильно", "да", "верно.", "правильно.", "корректно", "именно"}
 FEEDBACK_NEGATIVE = {"неверно", "неправильно", "нет", "ошибка", "неверно.", "неправильно.", "не верно", "не правильно"}
 FEEDBACK_QUALIFIED = {"не совсем", "частично", "есть исключение", "устарело", "не уверен", "не уверена"}
 
 MAX_RESPONSE_LENGTH = 4000
+
+_MORPH = None
+
+
+def _get_morph():
+    """Один MorphAnalyzer на процесс: его создание — сотни миллисекунд."""
+    global _MORPH
+    if _MORPH is None:
+        from pymorphy3 import MorphAnalyzer
+        _MORPH = MorphAnalyzer()
+    return _MORPH
 
 
 class EchoCore:
@@ -153,6 +181,7 @@ class EchoCore:
 
         self._load_language_kernel()
         self._load_core_axioms()
+        self._load_imported_laws()
         self._load_persistent_state()
 
         self.conceptual = ConceptualCore(self.db, use_spacy=False)
@@ -163,7 +192,228 @@ class EchoCore:
             self
         )
 
+        # Метапамять: журнал обучения, «что/откуда/чего не знаю», вывод по категориям
+        self.awareness = MemoryAwareness(self)
+        self._current_user_text = ""
+        self.gui_callbacks = {}
+
+        # Защита памяти: снимок выученного при выключении, полная копия базы раз в сутки (в фоне)
+        self.guard = MemoryGuard(self, PROJECT_ROOT)
+        self.guard.backup_if_due()
+
+        # Уборка и осмысление памяти: мусор старой консолидации, проверка, обобщения
+        self.review = MemoryReview(self)
+
+        # Понимание: смысл реплики, модель себя и собеседника, чувства, причины.
+        # Подкорка (врождённые факты о чувствах, причинах, жестах) закладывается один раз.
+        self._backup_before_migrations()
+        self.levels = MemoryLevels(self)          # уровни памяти: эпизоды, навыки, знания…
+        self.schemas = CoreSchemas(self)          # ядро: правила мира с переменными
+        self.persons = Persons(self)              # люди: каждый собеседник — отдельная личность
+        self.understanding = Understanding(self)
+        try:
+            seeded = innate_knowledge.seed(self)
+            if seeded:
+                self.logger.info(f"[Понимание] Заложена подкорка: {seeded} фактов")
+        except Exception as e:
+            self.logger.error(f"[Понимание] подкорка не заложена: {e}")
+        # Разум: понимание своих действий, оценка последствий, решения и планы (папка mind/)
+        try:
+            from mind import Mind
+            self.mind = Mind(self)
+        except Exception as e:
+            self.mind = None
+            self.logger.error(f"[Разум] не подключён: {e}", exc_info=True)
+        junk = self.review.clean_junk()
+        if junk:
+            self.logger.info(f"[Review] при запуске убрано мусорных связей: {junk}")
+
+        self._closed = False
+        import atexit
+        atexit.register(self.shutdown)
+
         self.logger.info("Ядро Echo v16.6 готово (LLM-free + DUL + DialogueDomain + BatchExtraction + CleanMemory).")
+
+    MIGRATIONS = ("levels_v2", "innate_v1", "persons_v1", "lexicon_v1", "mind_lexicon_v1")
+
+    def _backup_before_migrations(self):
+        """Перед тем как новая версия впервые перекладывает память (миграции), сохраняется
+        копия базы в _backups рядом с ней. Если все миграции уже были — ничего не делает."""
+        try:
+            done = {r[0] for r in self.db.fetchall("SELECT key FROM persistent_state")}
+            todo = [m for m in self.MIGRATIONS if m not in done]
+            has_memory = self.db.fetchone("SELECT COUNT(*) FROM learning_journal")[0] > 0
+            if not todo or not has_memory:
+                return
+            import memory.memory_db as _mdb
+            folder = os.path.join(os.path.dirname(os.path.abspath(_mdb.DATABASE_FILE)), "_backups")
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, f"memory_before_{todo[0]}_{time.strftime('%Y-%m-%d')}.db")
+            if os.path.exists(path):
+                return
+            self.logger.info(f"[Память] копия базы перед миграцией {', '.join(todo)} → {path}")
+            dst = sqlite3.connect(path)
+            with dst:
+                self.db.conn.backup(dst)
+            dst.close()
+        except Exception as e:
+            self.logger.error(f"[Память] копия базы не сделана: {e}")
+
+    def shutdown(self):
+        """Корректное завершение: сбрасывает буфер эпизодов на диск.
+        Вызывается при закрытии окна и автоматически при выходе из процесса."""
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        try:
+            path = self.guard.snapshot_learned("shutdown")
+            if path:
+                self.logger.info(f"[MemoryGuard] Снимок выученного: {path}")
+        except Exception as e:
+            self.logger.error(f"[MemoryGuard] Не удалось сохранить снимок: {e}")
+        try:
+            self.episodic.stop()
+        except Exception as e:
+            self.logger.error(f"Ошибка при сохранении эпизодов: {e}")
+        for comp in (getattr(self, "homeostasis", None), getattr(self, "proactive_pulse", None)):
+            try:
+                if comp and hasattr(comp, "stop"):
+                    comp.stop()
+            except Exception:
+                pass
+        try:
+            self.db.close()           # коммит и закрытие: ядро можно пересоздать в том же процессе
+        except Exception as e:
+            self.logger.error(f"Ошибка при закрытии БД: {e}")
+
+    # ─── Обучение из чата: единая точка записи факта ─────────────
+    def _canonical_concept(self, text: str) -> str:
+        """Нормализует субъект: нижний регистр, однословный — в лемму
+        («Кошки» → «кошка»), чтобы запись и поиск совпадали."""
+        t = normalize((text or "").strip(" .,!?;:«»\"'"))
+        if t and " " not in t:
+            t = normalize(self._lemmatize_word(t))
+        return t
+
+    def _get_morph_safe(self):
+        try:
+            return _get_morph()
+        except Exception:
+            return None
+
+    def _learn_fact(self, subject: str, relation: str, obj: str,
+                    method: str = "dialogue", confidence: float = None) -> Optional[dict]:
+        """Сохраняет факт, которому научил пользователь, во все хранилища:
+        узел концепта (graph_nodes), causal_edges и граф убеждений (graph_edges).
+        Возвращает сохранённый факт или None."""
+        subj = self._canonical_concept(subject)
+        target = normalize((obj or "").strip(" .,!?;:«»\"'"))
+        relation = (relation or "RELATED_TO").upper()
+        if relation in ("IS_A", "NOT_IS_A") and target and " " not in target:
+            target = normalize(self._lemmatize_word(target))  # «животные» → «животное»
+        if not subj or not target or not self._is_valid_fact(subj, target):
+            return None
+        confidence = USER_TEACH_CONFIDENCE if confidence is None else confidence
+        source_tag = "ai_teacher" if method == "ai_teacher" else "user_teaching"
+        if relation.startswith("NOT_"):
+            return self._learn_negation(subj, relation, target, method, confidence)
+        # Новое утверждение снимает прежний запрет на то же самое
+        self.db.execute(
+            "DELETE FROM causal_edges WHERE source_concept=? AND target_concept=? AND relation_type=?",
+            (subj, target, "NOT_" + relation))
+        self.awareness.mark(subj, "NOT_" + relation, target, "rejected")
+        payload = {"value": subj, "taught_at": str(time.time())}
+        if relation in ("IS_A", "HAS_DEFINITION"):
+            payload["definition"] = target
+        try:
+            self.db.execute(
+                "INSERT OR IGNORE INTO graph_nodes (node_id, node_type, payload, provenance_source, lamport_tick, physical_time) "
+                "VALUES (?, 'concept', ?, ?, 0, 0)",
+                (subj, json.dumps(payload, ensure_ascii=False), source_tag)
+            )
+            self.causal.add_edge(subj, target, relation, confidence=confidence)
+        except Exception as e:
+            self.logger.error(f"Не удалось сохранить факт {subj} {relation} {target}: {e}")
+            return None
+        self._bridge_fact_to_belief_graph(
+            subj, target, relation, confidence,
+            {"engine": "local_llm_teacher" if method == "ai_teacher" else "user_teaching", "method": method}
+        )
+        fact = {"source": subj, "target": target, "relation": relation}
+        self._last_statement = dict(fact)
+        self.awareness.record(subj, relation, target, method, self._current_user_text)
+        if getattr(self, "levels", None) is not None:
+            self.levels.tag(subj, relation, target, method)
+        if getattr(self, "understanding", None) is not None:
+            self.understanding.on_learned(method)
+        self.logger.info(f"[ОБУЧЕНИЕ] {subj} --{relation}--> {target}")
+        return fact
+
+    def _learn_negation(self, subj: str, relation: str, target: str, method: str,
+                        confidence: float = None) -> dict:
+        """«Кит не рыба»: запоминает запрет и гасит противоположный факт,
+        если он был (как от человека, так и из внешней базы)."""
+        positive = relation[4:]
+        confidence = USER_TEACH_CONFIDENCE if confidence is None else confidence
+        self.causal.add_edge(subj, target, relation, confidence=confidence)
+        existing = self.causal.get_edges(source=subj, target=target, relation=positive)
+        if existing:
+            self.knowledge_revision.revise(subj, target, positive, "неверно", self._current_user_text)
+            row = self.db.fetchone(
+                "SELECT confidence FROM causal_edges WHERE source_concept=? AND target_concept=? AND relation_type=?",
+                (subj, target, positive))
+            if row and row[0] > 0.1:
+                self.causal.update_confidence(subj, target, positive, 0.1 - row[0])
+        self.db.execute(
+            "UPDATE graph_edges SET status='rejected' WHERE source_node_id=? AND target_node_id=? AND relation_type=? "
+            "AND (status IS NULL OR status NOT IN ('rejected','outdated'))",
+            (subj, target, positive))
+        self.awareness.mark(subj, positive, target, "rejected")
+        self.awareness.record(subj, relation, target, method, self._current_user_text)
+        if getattr(self, "levels", None) is not None:
+            self.levels.tag(subj, relation, target, method)
+        fact = {"source": subj, "target": target, "relation": relation, "corrected": bool(existing)}
+        self._last_statement = None
+        self.logger.info(f"[ОБУЧЕНИЕ] {subj} --{relation}--> {target} (исправлено: {bool(existing)})")
+        return fact
+
+    _RELATION_RU = {
+        "IS_A": "— это", "HAS_DEFINITION": "— это", "HAS_PROPERTY": "имеет",
+        "CAN_DO": "может", "CAUSES": "вызывает", "LOCATED_IN": "находится в",
+        "LIKES": "любит", "HAS": "имеет", "HELPS": "помогает от", "MEANS": "означает",
+        "ANSWER": "— в ответ:",
+    }
+
+    def _fact_to_text(self, fact: dict) -> str:
+        u = getattr(self, "understanding", None)
+        if u is not None:
+            try:
+                special = u.fact_text(fact)
+                if special:
+                    return special
+            except Exception:
+                pass
+        if str(fact.get("relation", "")).startswith("NOT_"):
+            positive = dict(fact, relation=fact["relation"][4:])
+            text = self._fact_to_text(positive)
+            for a, b_ in ((" — это ", " — не "), (" может ", " не может "), (" — ", " — не "), (" имеет ", " не имеет ")):
+                if a in text:
+                    return text.replace(a, b_, 1)
+            return "неверно, что " + text
+        rel = self._RELATION_RU.get(fact["relation"], fact["relation"])
+        target = str(fact['target'])
+        # «огонь — горячий», а не «огонь имеет горячий»
+        if fact["relation"] == "HAS_PROPERTY" and " " not in target:
+            morph = _get_morph()
+            adj = morph.parse(target)[0] if morph else None
+            if adj and {"ADJF", "ADJS"} & adj.tag.grammemes:
+                rel = "—"
+                noun = morph.parse(str(fact['source']))[0]
+                want = {"plur"} if noun.tag.number == "plur" else {noun.tag.gender} if noun.tag.gender else set()
+                agreed = adj.inflect(want | {"nomn"}) if want else None
+                if agreed:
+                    target = agreed.word
+        return f"{fact['source']} {rel} {target}"
 
     def set_teaching_mode(self, enabled: bool):
         self._teaching_by_ai = enabled
@@ -174,7 +424,7 @@ class EchoCore:
 
     # ─── Загрузка ядра и аксиом ─────────────────────────────────
     def _load_language_kernel(self):
-        seed_path = "data/language_kernel.json"
+        seed_path = os.path.join(PROJECT_ROOT, "data", "language_kernel.json")
         if not os.path.exists(seed_path):
             self.logger.warning("Language Kernel seed file не найден.")
             return
@@ -218,7 +468,7 @@ class EchoCore:
         self.logger.info(f"Language Kernel загружен: {len(nodes)} узлов, {len(edges)} рёбер.")
 
     def _load_core_axioms(self):
-        seed_path = "data/core_axioms.json"
+        seed_path = os.path.join(PROJECT_ROOT, "data", "core_axioms.json")
         if not os.path.exists(seed_path):
             return
         existing = self.db.fetchone(
@@ -242,6 +492,53 @@ class EchoCore:
                 (node_id, json.dumps(payload, ensure_ascii=False))
             )
         self.logger.info(f"Core axioms загружены: {len(seed.get('axioms', []))} аксиом.")
+
+    def _load_imported_laws(self):
+        """Однократно подгружает законы и факты, выгруженные из других веток Эхо
+        (data/echo_alters_laws_import.json). Повторный запуск ничего не дублирует:
+        законы уникальны по context, факты — по тексту. Свои законы с тем же
+        context не перезаписываются."""
+        seed_path = os.path.join(PROJECT_ROOT, "data", "echo_alters_laws_import.json")
+        if not os.path.exists(seed_path):
+            return
+        try:
+            with open(seed_path, "r", encoding="utf-8") as f:
+                seed = json.load(f)
+        except Exception as e:
+            self.logger.error(f"Ошибка чтения echo_alters_laws_import.json: {e}")
+            return
+        provenance = seed.get("provenance", "imported")
+        now = str(datetime.now())
+        added_laws = 0
+        for law in seed.get("laws", []):
+            context = (law.get("context") or "").strip()
+            wisdom = (law.get("actionable_wisdom") or "").strip()
+            if not context or not wisdom:
+                continue
+            if self.db.fetchone("SELECT 1 FROM survival_matrix WHERE context = ?", (context,)):
+                continue
+            tags = list(law.get("tags", [])) + [f"source:{provenance}"]
+            self.db.execute(
+                "INSERT OR IGNORE INTO survival_matrix (context, core_essence, blind_spots, actionable_wisdom, "
+                "confidence_score, failure_exceptions, tags, reflex_level, created) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                (context, law.get("core_essence", ""), law.get("blind_spots", ""), wisdom,
+                 float(law.get("confidence", 1.0)),
+                 json.dumps(law.get("exceptions", []), ensure_ascii=False),
+                 json.dumps(tags, ensure_ascii=False), now))
+            added_laws += 1
+        added_facts = 0
+        for content in seed.get("facts", []):
+            content = (content or "").strip()
+            if len(content) < 3:
+                continue
+            if self.db.fetchone("SELECT 1 FROM learned_knowledge WHERE content = ?", (content,)):
+                continue
+            self.db.execute(
+                "INSERT INTO learned_knowledge (knowledge_type, category, content, context, weight, uses, created) "
+                "VALUES ('fact', ?, ?, '', 1.0, 0, ?)", (provenance, content, now))
+            added_facts += 1
+        if added_laws or added_facts:
+            self.logger.info(f"Импорт из других веток Эхо: законов +{added_laws}, фактов +{added_facts}.")
 
     def _save_self_identity(self, name: str):
         self.db.execute(
@@ -268,32 +565,41 @@ class EchoCore:
     def get_state_snapshot(self):
         return self.state.snapshot()
 
-    def run_sleep_phase(self):
+    def run_sleep_phase(self) -> str:
+        """Сон: снимок выученного, уборка мусора, проверка памяти и поиск закономерностей.
+        Возвращает отчёт для чата (с вопросом-обобщением, если он есть)."""
         self.logger.info("Запуск фазы сна...")
-        self.memory.consolidate()
-        self.concept_formation.analyze()
-        if self.crystallization and hasattr(self.crystallization, 'check_lm_studio_available'):
-            if self.crystallization.check_lm_studio_available():
-                self.training_pipeline.run_full_cycle()
+        try:
+            self.memory.consolidate()
+        except Exception as e:
+            self.logger.error(f"Консолидация эпизодов во сне: {e}")
+        report = self.review.sleep()
+        try:
+            self.understanding.affect.rest()
+        except Exception:
+            pass
         self.logger.info("Фаза сна завершена")
+        return "[ПАМЯТЬ] " + report
+
+    def process_knowledge_inbox(self) -> int:
+        """Кристаллизация: тексты из knowledge_input → законы (через LM Studio)."""
+        return self.crystallization.process_inbox()
 
     def process_proactive_queue(self) -> str:
-        messages = []
+        """Инициатива из понимания: спросить, как себя чувствует человек, которому было плохо,
+        или о пробеле в знаниях по теме разговора. Нечего сказать — промолчать
+        (раньше тут каждые 15 минут звучало случайное «Я анализирую свою цель…»)."""
+        pulsed = False
         while not self.proactive_queue.empty():
-            event = self.proactive_queue.get_nowait()
-            self.logger.info(f"Proactive Pulse: получено событие {event.get('type')}")
-            snap = self.get_state_snapshot()
-            goals = self.goals_v2.get_active_goals()
-            if goals:
-                goal = random.choice(goals)
-                msg = (
-                    f"Я анализирую свою цель: «{goal.description}». "
-                    "Есть ли у тебя мысли по этому поводу?"
-                )
-                messages.append(msg)
-            else:
-                messages.append("Я обдумываю свой следующий шаг.")
-        return " ".join(messages)
+            self.proactive_queue.get_nowait()
+            pulsed = True
+        if not pulsed or getattr(self, "understanding", None) is None:
+            return ""
+        try:
+            return self.understanding.initiative() or ""
+        except Exception as e:
+            self.logger.error(f"[Понимание] инициатива: {e}")
+            return ""
 
     def normalize_short_text(self, text):
         t = text.lower().strip()
@@ -324,17 +630,18 @@ class EchoCore:
             clean = w.strip(".,!?():;\"'-").lower()
             if len(clean) < 3 or clean in STOP_WORDS:
                 continue
-            if not self.causal.is_axiom(clean) and not self.db.fetchone(
-                "SELECT 1 FROM graph_nodes WHERE LOWER(node_id) = ?", (normalize(clean),)
-            ):
+            if self.causal.is_axiom(clean):
+                continue
+            forms = {normalize(clean), normalize(self._lemmatize_word(clean))}
+            if not any(self.db.fetchone("SELECT 1 FROM graph_nodes WHERE LOWER(node_id) = ?", (f,))
+                       for f in forms):
                 unknown.append(clean)
         return unknown
 
     def _lemmatize_word(self, word: str) -> str:
         """Приводит слово к начальной форме с помощью pymorphy3."""
         try:
-            from pymorphy3 import MorphAnalyzer
-            morph = MorphAnalyzer()
+            morph = _get_morph()
             return morph.parse(word)[0].normal_form
         except Exception:
             return word
@@ -372,11 +679,76 @@ class EchoCore:
 
     # ─── Основной цикл ответа ────────────────────────────────────
     def generate_response(self, user_text: str) -> str:
+        """Ход разговора целиком: разум отмечает реакцию на прошлое действие, потом
+        понимание и ядро строят ответ, потом разум оценивает последствия, при
+        необходимости обдумывает ответ и записывает действие в журнал."""
+        mind = getattr(self, "mind", None)
+        if mind is None or self._teaching_by_ai:
+            return self._understand_and_respond(user_text)
+        try:
+            mind.begin(user_text)
+            early = mind.perceive(user_text)
+        except Exception as e:
+            self.logger.error(f"[Разум] perceive: {e}", exc_info=True)
+            early = None
+        if early:
+            self.memory.remember_episode(user_text, early, importance=0.5)
+            response = early
+        else:
+            response = self._understand_and_respond(user_text)
+        try:
+            return mind.finish(user_text, response)
+        except Exception as e:
+            self.logger.error(f"[Разум] finish: {e}", exc_info=True)
+            mind.current = None
+            return response
+
+    def _note(self, mechanism: str, claims=None, detail: str = ""):
+        mind = getattr(self, "mind", None)
+        if mind is not None:
+            mind.note(mechanism, claims, detail)
+
+    def _understand_and_respond(self, user_text: str) -> str:
+        """Сначала понять (кто, о ком, что делает, как это оценить), потом отвечать.
+        Что понимание не разобрало, уходит в обычный конвейер (_respond)."""
+        u = getattr(self, "understanding", None)
+        if self._teaching_by_ai or u is None:
+            return self._respond(user_text)
+        self._current_user_text = user_text.strip()
+        text = u.resolve(user_text)
+        try:
+            reply, rest = u.handle(text)
+        except Exception as e:
+            self.logger.error(f"[Понимание] {e}", exc_info=True)
+            reply, rest = None, None
+        if reply and not rest:
+            self.memory.remember_episode(user_text, reply, importance=0.6)
+            self._safe_post(text, reply)
+            return reply
+        response = self._respond(rest or text)
+        try:
+            response = u.repair(rest or text, response)
+        except Exception as e:
+            self.logger.error(f"[Понимание] repair: {e}")
+        if reply:
+            body = response.split("]", 1)[1].strip() if response.startswith("[") and "]" in response[:16] else response
+            response = reply + " " + body
+        self._safe_post(text, response)
+        return response
+
+    def _safe_post(self, text: str, response: str):
+        try:
+            self.understanding.post(text, response)
+        except Exception as e:
+            self.logger.error(f"[Понимание] post: {e}")
+
+    def _respond(self, user_text: str) -> str:
         self._trace("generate_response", f"input: {user_text[:80]}")
+        self._current_user_text = user_text.strip()
 
         skill_name, skill_args = self.skills.parse_command(user_text)
         if skill_name:
-            return self.skills.execute(skill_name, skill_args)
+            return self.skills.execute(skill_name, skill_args, self.gui_callbacks)
 
         inp = user_text.strip().lower()
         self.reasoning_trace.append(f"Input: {inp}")
@@ -388,24 +760,34 @@ class EchoCore:
             return f"Граф экспортирован в {path}"
         if inp == 'внутренний монолог':
             return self.internal_monologue()
-        if inp == 'консолидация':
-            eps = self.episodic.get_all_episodes()
-            clusters = self.consolidation_engine.run(eps)
-            return f"Консолидация завершена. Кластеров: {clusters}"
-        if inp in ('концепты', 'концепт'):
-            result = self._try_concept_formation()
-            return result if result else "Я не нашла общих свойств для создания нового концепта."
+        if inp in ('консолидация', 'проверка памяти', 'проверь память'):
+            return "[ПАМЯТЬ] " + self.review.review()
+        if inp in ('концепты', 'концепт', 'обобщения', 'обобщение', 'обобщи'):
+            question = self.review.generalize()
+            return "[ВЫВОД] " + (question or "Пока не вижу закономерностей. Мне нужно хотя бы два примера "
+                                 "из одной категории с общим свойством и без исключений — например: "
+                                 "«Собака — млекопитающее», «Кошка — млекопитающее», «Собака теплокровная», "
+                                 "«Кошка теплокровная».")
+        if inp in ('сон', 'спи', 'поспи'):
+            return self.run_sleep_phase()
         if inp.startswith('научи:'):
-            parts = inp[6:].split('-')
+            parts = inp[6:].split('-', 1)
             if len(parts) == 2:
                 name, aff = parts[0].strip(), parts[1].strip()
-                self.causal.add_node(name, name)
+                self.dialogue_controller.pending_teach.cancel()
                 self.causal.add_edge(name, aff, relation='enables', confidence=0.7)
                 self.hypothesis_engine.add_observation(name, aff, 'enables')
-                self.episodic.record_episode(f"Обучение: {name} может {aff}", "", importance=0.8)
-                self._bridge_fact_to_belief_graph(name, aff, 'enables', 0.7,
-                                                  {"engine": "user_teach", "method": "command"})
-                return f"Хорошо, я запомнила, что {name} может {aff}."
+                fact = self._learn_fact(name, "CAN_DO", aff, method="command")
+                response = (f"Хорошо, я запомнила, что {fact['source']} может {fact['target']}."
+                            if fact else "Не получилось сохранить. Формат: научи: птица - летать")
+                self.memory.remember_episode(user_text, response, importance=0.9)
+                return response
+
+        # Имя собеседника — помним между сессиями
+        user_name_reply = self._handle_user_name(user_text)
+        if user_name_reply:
+            self.memory.remember_episode(user_text, user_name_reply, importance=0.9)
+            return user_name_reply
         if inp.startswith('почему'):
             target = inp[6:].strip()
             causes = self.causal.get_causes(target)
@@ -463,6 +845,16 @@ class EchoCore:
         # Режим обучения от ИИ — ПАКЕТНОЕ извлечение фактов
         # ═════════════════════════════════════════════════════════
         if self._teaching_by_ai:
+            causal = False
+            if getattr(self, "understanding", None) is not None and re.search(
+                    r"\b(от|из-за|при|потому что|если|когда|вызыва\w+|приводит|приводят|да[ёе]т|дают|помога\w+)\b",
+                    user_text.lower()):
+                try:
+                    causal = self.understanding.learn_causal(user_text, method="ai_teacher")
+                except Exception as e:
+                    self.logger.error(f"[Понимание] причина от учителя: {e}")
+            if causal:
+                return "ok"
             facts = self.knowledge_extractor.extract_all(user_text)
             if facts:
                 for fact in facts:
@@ -472,11 +864,18 @@ class EchoCore:
                             "target": fact["object"],
                             "relation": fact["relation"],
                         }
-                        self._add_to_graph(fact)
+                        # Тот же путь, что и обучение от человека (нормальные формы, журнал),
+                        # но с пониженным доверием и пометкой «ai_teacher»
+                        self._learn_fact(fact["subject"], fact["relation"], fact["object"],
+                                         method="ai_teacher", confidence=AI_TEACH_CONFIDENCE)
             return "ok" if facts else ""
 
         active_goals = self.goals_v2.get_active_goals()
         self.skill_layer.activate({"user_text": user_text, "goals": [g.description for g in active_goals]})
+
+        # Ожидание (например, подтверждение имени) нужно проверить ДО build():
+        # build() сам сбрасывает ожидание, получив «да»/«нет».
+        had_expectation = self.dialogue_controller.has_pending_expectation()
 
         episode = self.episode_builder.build(user_text)
         act = episode.get("speech_act", "UNKNOWN")
@@ -485,30 +884,80 @@ class EchoCore:
 
         frame = self._extract_and_link_frame(user_text, act)
 
-        if not self.dialogue_controller.pending_teach.is_active() and not self._teaching_by_ai:
-            feedback_response = self._handle_feedback(user_text)
-            if feedback_response:
-                self._trace("Feedback", f"processed: {user_text}")
-                return feedback_response
-
-        had_expectation = self.dialogue_controller.has_pending_expectation()
+        # Сначала диалоговый домен (ожидания и активное обучение слову),
+        # и только потом «да/нет» как отзыв о последнем факте.
         dialogue_response = self.dialogue_controller.handle_dialogue(
             user_text, episode, act, had_expectation
         )
         if dialogue_response is not None:
+            self._note("dialogue")
+            self._remember_episode(user_text, dialogue_response, frame, act)
             return dialogue_response
+
+        if not self._teaching_by_ai and self.review.pending:
+            answer = self.review.handle_answer(user_text, FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE)
+            if answer:
+                self._remember_episode(user_text, answer, frame, act)
+                return answer
+
+        if not self._teaching_by_ai:
+            feedback_response = self._handle_feedback(user_text)
+            if feedback_response:
+                self._note("feedback")
+                self._trace("Feedback", f"processed: {user_text}")
+                self._remember_episode(user_text, feedback_response, frame, act)
+                return feedback_response
+
+        # Пользователь даёт Эхо имя («Тебя зовут Лира») — просим подтвердить
+        if act == "TEACHING" and self.dialogue_controller.has_pending_expectation():
+            pending = self.dialogue_state.pending_belief or {}
+            if pending.get("concept") == "self_identity" and pending.get("value"):
+                response = f"[DUL] Правильно ли я поняла: меня зовут {pending['value']}? (да/нет)"
+                self._remember_episode(user_text, response, frame, act)
+                return response
+
+        # Приветствие — до поиска фактов, иначе «Доброе утро» уходит в граф к слову «добрый»
+        if self.is_greeting(user_text) and len(user_text.split()) <= 3:
+            self._note("social")
+            response = f"[{self.state.cognitive.mode.upper()}] {self.get_greeting_response()}"
+            self._remember_episode(user_text, response, frame, act)
+            return response
+
+        # Метапамять: что запомнила, откуда знаю, чего не знаю, сколько знаю
+        meta = self.awareness.handle(user_text)
+        if meta:
+            self._note("metamemory")
+            response = f"[ПАМЯТЬ] {meta}"
+            self._remember_episode(user_text, response, frame, act)
+            return response
 
         if not user_text.strip().endswith("?") and act != "QUESTION":
             if len(user_text.split()) <= 15 or re.search(r"это|значит|называется|имеет|является", user_text.lower()):
-                extracted = self.knowledge_extractor.extract(user_text)
-                if extracted and self._is_valid_fact(extracted["subject"], extracted["object"]):
-                    self._last_statement = {
-                        "source": extracted["subject"],
-                        "target": extracted["object"],
-                        "relation": extracted["relation"],
-                    }
-                    response = f"[DUL] Я запомнила: {extracted['subject']} {extracted['relation']} {extracted['object']}."
-                    self._remember_episode(user_text, response, frame, act)
+                saved = []
+                for extracted in self.knowledge_extractor.extract_all(user_text):
+                    fact = self._learn_fact(extracted["subject"], extracted["relation"],
+                                            extracted["object"], method="statement")
+                    if fact:
+                        saved.append(fact)
+                if saved:
+                    negatives = [f for f in saved if f["relation"].startswith("NOT_")]
+                    positives = [f for f in saved if not f["relation"].startswith("NOT_")]
+                    parts = []
+                    if positives:
+                        self._last_statement = dict(positives[0])
+                        parts.append("Я запомнила: " + "; ".join(self._fact_to_text(f) for f in positives) + ".")
+                        for f in positives:
+                            note = self.awareness.contradiction_note(f)
+                            if note:
+                                parts.append(note.strip())
+                    for f in negatives:
+                        if f.get("corrected"):
+                            parts.append(f"Поняла: {self._fact_to_text(f)}. Я исправила свою память.")
+                        else:
+                            parts.append(f"Поняла и запомнила: {self._fact_to_text(f)}.")
+                    response = "[DUL] " + " ".join(parts)
+                    self._note("learning")
+                    self._remember_episode(user_text, response, frame, "TEACHING")
                     return response
 
         identity_markers = ["зовут", "имя", "кто ты", "ты кто", "твоё имя", "твое имя",
@@ -540,6 +989,14 @@ class EchoCore:
                 return f"[DUL] Меня зовут {current_name}."
             self._trace("Router", "identity question, no name set")
 
+        # Вопросы с рассуждением: «Кто умеет плавать?», «Кит дышит воздухом?»
+        if user_text.strip().endswith("?") or act == "QUESTION":
+            reasoned = self.awareness.answer_reverse(user_text) or self.awareness.answer_yes_no(user_text)
+            if reasoned:
+                response = f"[ВЫВОД] {reasoned}"
+                self._remember_episode(user_text, response, frame, act)
+                return response
+
         # Поиск фактов с лемматизацией запроса
         content_words = self.pos_tagger.get_content_words(user_text.split())
         if content_words:
@@ -551,6 +1008,7 @@ class EchoCore:
                 lemma = self._lemmatize_word(word_clean)
                 answer = self._build_answer_from_facts(lemma)
                 if answer:
+                    self._note("fact_lookup", detail=lemma)
                     state_snap = self.get_state_snapshot()
                     answer = self.system2.style_engine.apply(answer, state_snap, "FACTUAL")
                     response = f"[{self.state.cognitive.mode.upper()}] {answer}"
@@ -568,6 +1026,7 @@ class EchoCore:
         if act == "QUESTION" or user_text.strip().endswith("?"):
             inference_result = self._try_inference(user_text)
             if inference_result:
+                self._note("induction")
                 self._trace("Inference", "logical conclusion reached")
                 response = inference_result
                 self._remember_episode(user_text, response, frame, act)
@@ -584,7 +1043,12 @@ class EchoCore:
             greeting = self.get_greeting_response()
             return f"[{self.state.cognitive.mode.upper()}] {greeting}"
         if "memory" in sources:
-            return f"[{self.state.cognitive.mode.upper()}] Я помню наш разговор, но пока не могу извлечь детали."
+            recalled = self._recall_episodes(user_text)
+            if recalled:
+                response = f"[{self.state.cognitive.mode.upper()}] {recalled}"
+                self._remember_episode(user_text, response, frame, act)
+                return response
+            return f"[{self.state.cognitive.mode.upper()}] Я помню наш разговор, но не нашла в нём ничего про это."
 
         # _semantic_search только для запросов с маркерами "почему/закон"
         search_result = None
@@ -597,12 +1061,19 @@ class EchoCore:
             unknown = self._find_unknown_word(user_text)
             if unknown:
                 question = self.curiosity_engine.compose_unknown_word_question(unknown)
+                self._note("ask_unknown", detail=unknown)
                 response = f"[{self.state.cognitive.mode.upper()}] {question}"
                 self._remember_episode(user_text, response, frame, act)
                 self.dialogue_controller.pending_teach.start_teaching(unknown)
                 return response
 
         if not search_result:
+            recalled = self._recall_episodes(user_text) if re.search(r"помнишь|вспомни|говорил", user_text.lower()) else None
+            if recalled:
+                response = f"[{self.state.cognitive.mode.upper()}] {recalled}"
+                self._remember_episode(user_text, response, frame, act)
+                return response
+            self._note("admit")
             response = f"Я не нашла фактов про это. Расскажи подробнее — я запомню."
             response = f"[{self.state.cognitive.mode.upper()}] {response}"
             self._remember_episode(user_text, response, frame, act)
@@ -618,6 +1089,45 @@ class EchoCore:
         self._trace("generate_response", f"output: {response[:80]}")
         self.reasoning_trace.append(f"Output: {response[:100]}")
         return response
+
+    # ─── Имя собеседника и воспоминания ──────────────────────────
+    _USER_NAME_SET = re.compile(r"^\s*(?:меня зовут|моё имя|мое имя|я\s+—|зови меня)\s+([A-Za-zА-Яа-яЁё\-]+)", re.IGNORECASE)
+    _USER_NAME_ASK = re.compile(r"(как меня зовут|ты помнишь,? как меня зовут|кто я\??$|моё имя\?|мое имя\?)", re.IGNORECASE)
+
+    def _handle_user_name(self, user_text: str) -> Optional[str]:
+        m = self._USER_NAME_SET.match(user_text)
+        if m and not user_text.strip().endswith("?"):
+            name = m.group(1).strip().capitalize()
+            self.db.execute(
+                "INSERT OR REPLACE INTO persistent_state (key, value) VALUES ('user_name', ?)", (name,)
+            )
+            return f"[DUL] Приятно познакомиться, {name}. Я запомню."
+        if self._USER_NAME_ASK.search(user_text.lower()):
+            row = self.db.fetchone("SELECT value FROM persistent_state WHERE key='user_name'")
+            if row and row[0]:
+                return f"[DUL] Тебя зовут {row[0]}."
+            return "[DUL] Ты ещё не говорил мне своё имя. Скажи: «Меня зовут …»"
+        return None
+
+    def _recall_episodes(self, user_text: str, limit: int = 3) -> Optional[str]:
+        """Ищет в эпизодической памяти прошлые реплики пользователя по теме."""
+        words = [w for w in re.findall(r"[а-яёa-z0-9]+", user_text.lower())
+                 if len(w) >= 3 and w not in STOP_WORDS]
+        if not words:
+            return None
+        seen, lines = set(), []
+        for w in words:
+            for ep in self.episodic.search(stem(w) or w, limit=limit + 3):
+                txt = (ep.get("user_text") or "").strip()
+                if not txt or txt.lower() == user_text.lower().strip() or txt in seen or txt.endswith("?"):
+                    continue
+                seen.add(txt)
+                lines.append(f"«{txt}»")
+                if len(lines) >= limit:
+                    break
+        if not lines:
+            return None
+        return "Я помню, ты говорил: " + "; ".join(lines) + "."
 
     # ─── Фреймы и память ──────────────────────────────────────────
     def _extract_and_link_frame(self, user_text: str, act: str = "") -> Optional[dict]:
@@ -678,8 +1188,7 @@ class EchoCore:
         if normalize(word1) == normalize(word2):
             return True
         try:
-            from pymorphy3 import MorphAnalyzer
-            morph = MorphAnalyzer()
+            morph = _get_morph()
             lemma1 = morph.parse(word1)[0].normal_form
             lemma2 = morph.parse(word2)[0].normal_form
             return normalize(lemma1) == normalize(lemma2)
@@ -718,8 +1227,19 @@ class EchoCore:
             status = result.get("status", "")
             new_conf = result.get("confidence", 0.5)
             if status == "confirmed":
+                from_ai = self.db.fetchone(
+                    "SELECT 1 FROM learning_journal WHERE subject=? AND relation=? AND object=? "
+                    "AND method='ai_teacher' AND status='active'", (normalize(source), relation, normalize(target)))
+                if from_ai:  # человек подтвердил слова ИИ-учителя — факт становится проверенным
+                    self.db.execute(
+                        "UPDATE learning_journal SET status='confirmed', updated=? WHERE subject=? AND relation=? "
+                        "AND object=? AND method='ai_teacher' AND status='active'",
+                        (time.time(), normalize(source), relation, normalize(target)))
+                    self._learn_fact(source, relation, target, method="confirmed_ai")
+                    return "[DUL] Спасибо! Теперь это не просто слова ИИ-учителя — ты подтвердил(а), я уверена."
                 return f"[DUL] Отлично, я пометила этот факт как верный (уверенность: {new_conf:.1f})."
             elif status == "rejected":
+                self.awareness.mark(normalize(source), relation, normalize(target), "rejected")
                 return f"[DUL] Поняла, я понизила уверенность этого факта до {new_conf:.1f}. Расскажешь, как правильно?"
             elif status == "exception":
                 return f"[DUL] Поняла, у этого факта есть исключения. Я понизила уверенность до {new_conf:.1f}."
@@ -737,26 +1257,9 @@ class EchoCore:
             self.logger.info(f"Служебное слово '{concept_lower}' не сохранено в граф.")
             return True
         definition = explanation.strip().rstrip(".!,;:")[:500]
-        payload = {"value": concept_lower, "definition": definition, "taught_at": str(time.time())}
-        try:
-            self.db.execute(
-                "INSERT OR IGNORE INTO graph_nodes (node_id, node_type, payload, provenance_source, lamport_tick, physical_time) "
-                "VALUES (?, 'concept', ?, 'user_teaching', 0, 0)",
-                (concept_lower, json.dumps(payload, ensure_ascii=False))
-            )
-        except Exception as e:
-            self.logger.error(f"OBJECT-teaching: не сохранён узел '{concept_lower}': {e}")
-            return False
-        status = self.belief_manager.receive({
-            "source": concept_lower,
-            "target": definition,
-            "relation": "HAS_DEFINITION",
-            "confidence": 0.8,
-            "certainty_type": "inductive",
-            "provenance": {"engine": "active_learning", "method": "object_teaching"},
-        })
-        self.logger.info(f"OBJECT-teaching: '{concept_lower}' = '{definition[:60]}...', статус={status}")
-        return True
+        fact = self._learn_fact(concept_lower, "HAS_DEFINITION", definition, method="object_teaching")
+        self.logger.info(f"OBJECT-teaching: '{concept_lower}' = '{definition[:60]}...', сохранено={bool(fact)}")
+        return bool(fact)
 
     def _trigger_induction(self, frame: dict) -> None:
         action = (frame.get("action") or "").strip()
@@ -810,8 +1313,7 @@ class EchoCore:
                 continue
             # Проверка по лемме
             try:
-                from pymorphy3 import MorphAnalyzer
-                morph = MorphAnalyzer()
+                morph = _get_morph()
                 lemma = morph.parse(w)[0].normal_form
                 if lemma != w and self.db.fetchone("SELECT 1 FROM graph_nodes WHERE LOWER(node_id) = ? LIMIT 1", (normalize(lemma),)):
                     continue
@@ -830,6 +1332,8 @@ class EchoCore:
                 return None
             facts = result.get("facts", [])
             property_parts, definition_parts, action_parts, related_parts = [], [], [], []
+            negative_parts = []
+            from_ai_teacher = False
             class_like_targets = {
                 "фрукт", "плод", "еда", "пища", "напиток", "жидкость", "вещество",
                 "материал", "предмет", "объект", "инструмент", "устройство",
@@ -855,12 +1359,30 @@ class EchoCore:
                 if not fact_source or not fact_relation:
                     continue
                 # Точное совпадение или лемматическое
+                if fact_relation.startswith("NOT_"):
+                    if normalize(fact_source) == normalize(concept) and fact_confidence >= 0.85:
+                        add_unique(negative_parts, self._fact_to_text(
+                            {"source": concept, "relation": fact_relation, "target": fact_target}))
+                    continue
+                if self._same_lemma(fact_source, fact_target) or normalize(fact_source) == normalize(fact_target):
+                    continue  # «млекопитающее — это млекопитающее»
                 if normalize(fact_source) == normalize(concept) or self._same_lemma(fact_source, concept):
                     # Фильтр по уверенности: показываем только факты с высоким confidence,
                     # если они не из external_db (ConceptNet/Wikidata)
+                    # Внешние базы и то, чему научил пользователь, показываем;
+                    # прочее (LLM-учитель, догадки) — только при высокой уверенности.
                     is_external = "external_db" in str(fact_provenance)
-                    if not is_external and fact_confidence < 0.85:
+                    is_user = "user_teaching" in str(fact_provenance)
+                    is_ai = "local_llm_teacher" in str(fact_provenance)
+                    if is_ai and fact_confidence >= 0.3:
+                        from_ai_teacher = True
+                        is_external = True  # показываем, но с пометкой источника
+                    if fact_relation in ("PERSONAL_EXPERIENCE", "HAS_NAME"):
                         continue
+                    if not (is_external or is_user) and fact_confidence < 0.85:
+                        continue
+                    if fact_relation == "ENABLES":
+                        fact_relation = "CAN_DO"
                     if fact_relation == "IS_A":
                         add_unique(definition_parts, f"{concept} — это {fact_target}")
                     elif fact_relation == "HAS_DEFINITION":
@@ -869,13 +1391,16 @@ class EchoCore:
                         add_unique(property_parts, fact_target)
                     elif fact_relation == "CAN_DO":
                         add_unique(action_parts, f"{concept} может {fact_target}")
+                    elif fact_relation == "LOCATED_IN":
+                        add_unique(action_parts, f"{concept} находится в {fact_target}")
                     elif fact_relation == "RELATED_TO":
                         if normalize(fact_target) in class_like_targets:
                             add_unique(definition_parts, f"{concept} — это {fact_target}")
                         else:
                             add_unique(related_parts, fact_target)
-                    else:
+                    elif fact_relation in ("HAS_DEFINITION", "PART_OF", "MADE_OF", "USED_FOR"):
                         add_unique(property_parts, fact_target)
+                    # LIKES, HAS, CAUSES, HELPS, MEANS… — не «признаки»; о них отвечает понимание
                 elif normalize(fact_target) == normalize(concept) and fact_relation == "RELATED_TO":
                     # Обратные ConceptNet-связи часто являются словоформами или близкими
                     # ассоциациями. Они полезны, но не должны вытеснять прямые факты.
@@ -890,8 +1415,11 @@ class EchoCore:
                 parts.extend(action_parts[:4])
             if related_parts and not definition_parts:
                 parts.append(f"{concept} связано с: {', '.join(related_parts[:5])}")
+            if negative_parts:
+                parts.extend(negative_parts[:4])
             if parts:
-                return "Я знаю, что " + "; ".join(parts) + "."
+                tail = " Часть этого я знаю со слов ИИ-учителя." if from_ai_teacher else ""
+                return "Я знаю, что " + "; ".join(parts) + "." + tail
             return None
         except Exception as e:
             self.logger.error(f"Ошибка в _build_answer_from_facts: {e}")

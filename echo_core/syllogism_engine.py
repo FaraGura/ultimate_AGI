@@ -27,12 +27,14 @@ try:
     import pymorphy3
     _morph = pymorphy3.MorphAnalyzer()
     _lemmatizer_available = True
-    print("[ЛЕММАТИЗАЦИЯ] pymorphy3 успешно загружен, лемматизация активна")
-except Exception as e:
-    raise RuntimeError(
-        "pymorphy3 недоступен. Лемматизация обязательна для работы силлогизмов. "
+    logger.info("pymorphy3 загружен, лемматизация активна")
+except Exception:
+    _morph = None
+    _lemmatizer_available = False
+    logger.warning(
+        "pymorphy3 недоступен: силлогизмы работают без лемматизации. "
         "Установите: pip install pymorphy3 pymorphy3-dicts-ru"
-    ) from e
+    )
 
 
 def _canonical(word: str) -> str:
@@ -40,7 +42,7 @@ def _canonical(word: str) -> str:
     if not word:
         return word
     w = word.strip().lower().replace('ё', 'е')
-    if not w:
+    if not w or not _lemmatizer_available:
         return w
     return _morph.parse(w)[0].normal_form
 

@@ -1,5 +1,5 @@
 # echo_core/belief_manager.py
-
+"""
 v1.6: receive() получил необязательный параметр fast_path (по умолчанию False).
 Если True, Guardian.stage_a_filter вызывается с fast_path=True, пропуская
 тяжёлые проверки (_contradiction_check). Это используется FastImporter
@@ -134,6 +134,25 @@ class BeliefManager:
                     (normalize(node),)
                 )
 
+        # Повторное обучение тому же факту не плодит дубликаты:
+        # обновляем уверенность существующего ребра.
+        existing = self.db.fetchone(
+            """SELECT edge_id, confidence_score FROM graph_edges
+               WHERE source_node_id = ? AND target_node_id = ? AND relation_type = ?
+                 AND (status IS NULL OR status NOT IN ('rejected', 'outdated', 'superseded'))
+               LIMIT 1""",
+            (normalize(belief.source), normalize(belief.target), belief.relation)
+        )
+        if existing:
+            edge_id, old_conf = existing
+            self.db.execute(
+                "UPDATE graph_edges SET confidence_score = ?, provenance = ? WHERE edge_id = ?",
+                (max(float(old_conf or 0.0), float(belief.confidence)),
+                 json.dumps(belief.provenance, ensure_ascii=False), edge_id)
+            )
+            belief.id = edge_id
+            return
+
         edge_id = str(uuid.uuid4())
         self.db.execute(
             """INSERT INTO graph_edges
@@ -196,4 +215,4 @@ if __name__ == "__main__":
     assert status2 in ("active", "candidate"), f"fast_path должен работать, получен {status2}"
     print(f"✅ fast_path: {status2}")
 
-    print("\n🔥 BeliefManager v1.6 OK")
+    print("\n🔥 BeliefManager v1.6 OK")

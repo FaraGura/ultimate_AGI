@@ -27,6 +27,8 @@ class HomeostasisMonitor:
         self.tokens_per_sec = 0.0
         self.tps_history = []
         self._stop = False
+        self._thread = None
+        self._wake = threading.Event()          # прерываемое ожидание: stop() срабатывает сразу
 
         self.silence_threshold = 0.7
         self.last_efficiency_check = 0.0
@@ -47,7 +49,12 @@ class HomeostasisMonitor:
         self.causal_graph_ref = causal_graph
 
     def start(self):
-        threading.Thread(target=self._loop, daemon=True).start()
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop = False
+        self._wake.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="HomeostasisMonitor")
+        self._thread.start()
 
     def _loop(self):
         while not self._stop:
@@ -62,7 +69,7 @@ class HomeostasisMonitor:
                     self.logger.debug(f"VRAM: {mem.used/1024**2:.0f}MB, Temp: {temp}C")
             except Exception as e:
                 self.logger.error(f"Ошибка мониторинга: {e}")
-            time.sleep(5)
+            self._wake.wait(5)
 
     def update_tps(self, tps: float):
         self.tokens_per_sec = tps
@@ -108,6 +115,10 @@ class HomeostasisMonitor:
 
     def stop(self):
         self._stop = True
+        self._wake.set()
+        if self._thread and self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join(timeout=2.0)
+        self._thread = None
         if nvmlInit and self.gpu_handle:
             nvmlShutdown()
 

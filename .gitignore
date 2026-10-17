@@ -1,8 +1,33 @@
+# ── Память Эхо: личная, большая, в репозиторий не кладётся ──
+*.db
+*.db-shm
+*.db-wal
+*.db.tmp
+data/snapshots/
+_backups/
+_to_delete/
+
+# ── Окружения, модели, кэш ──
+.venv/
 echo_env/
 echo_core/libs/
 echo_core/models/
-unified_memory_v14.db
-logs/
-knowledge_input/
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# ── Большие производные данные (выгрузка ConceptNet ~70 МБ, делается tools/filter_conceptnet.py) ──
+echo_core/data/*.csv
+
+# ── Журналы и рабочие файлы ──
+logs/
+data/logs/
+knowledge_input/
+causal_graph_export.json
+echo_export_*.json
+architecture.txt
+tree.txt
+
+# ── Совет ИИ: ключи API и протоколы ──
+consilium/council_config.json
+consilium/logs/

@@ -6,6 +6,7 @@ StyleEngine v2.0 — двухуровневый пост-процессор от
 Уровень 2: EconomyOfExpression (фильтрация пустых высказываний).
 """
 import re
+import random
 import time
 from typing import Dict
 
@@ -60,11 +61,14 @@ class StyleEngine:
                 draft = f"Моя модель показывает, что {draft[0].lower()}{draft[1:]}" if draft else draft
 
         # 5. Учёт настроения
-        if mood == "curious" and "?" not in draft and intent in ("FACTUAL", "REASONING"):
-            draft += " Интересно, что ты думаешь об этом?"
+        # Встречный вопрос — изредка, иначе он превращается в навязчивый штамп
+        if mood == "curious" and "?" not in draft and intent in ("FACTUAL", "REASONING") \
+                and random.random() < 0.15:
+            draft += " А что ты об этом думаешь?"
 
         # 6. EconomyOfExpression: проверка на пустые высказывания
-        if not self._has_information_gain(draft):
+        # Факты из памяти несут информацию по определению: «кит — это рыба» короткое, но не пустое
+        if intent != "FACTUAL" and not self._has_information_gain(draft):
             if mood == "playful" and self._allow_playful_empty():
                 # Разрешаем одно пустое высказывание в 5 минут при игривом настроении
                 pass

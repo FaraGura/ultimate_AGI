@@ -1,0 +1,1339 @@
+# echo_core/understanding.py
+"""
+Understanding — слой понимания Эхо.
+
+Раньше каждая реплика шла по цепочке рефлексов «похоже на факт? похоже на вопрос?»,
+а всё непонятное падало в словарь ассоциаций («дело связано с: деть, вещь…»).
+Здесь реплика сначала превращается в СМЫСЛ:
+
+  • кто о ком говорит (о себе, об Эхо, о мире) — по местоимениям и лицу глагола;
+  • что человек делает: здоровается, делится чувством, говорит, что ему нравится,
+    спрашивает «почему» или «что будет, если»;
+  • как это оценить — по её же знаниям: «усталость — неприятное», «отдых помогает от усталости».
+
+Смысл меняет её внутреннее состояние (Affect: настроение и силы с запомненными причинами),
+пополняет модель собеседника и модель себя, а ответ выводится из знаний и состояния,
+а не берётся из заготовок. Чего она не знает — о том честно спрашивает и запоминает ответ.
+
+Всё — без языковых моделей: морфология (pymorphy3), граф фактов и журнал обучения.
+"""
+import json
+import re
+import time
+from collections import deque
+from datetime import datetime
+from typing import Dict, List, Optional, Tuple
+
+from echo_core.causal_graph import normalize
+from speech.semantics import Prop
+
+USER_NODE = "собеседник"
+PRONOUNS_1 = {"я", "мне", "меня", "мной", "мой", "моя", "моё", "мои"}
+PRONOUNS_2 = {"ты", "тебе", "тебя", "тобой", "твой", "твоя", "твоё", "твои"}
+LIKE_VERBS = {"нравиться": 1, "любить": 1, "обожать": 1, "ненавидеть": -1, "терпеть": 0}
+CAUSE_VERB_BLACKLIST = {"отличаться", "зависеть", "отказаться", "отказываться", "уйти", "уходить", "убежать",
+                        "убегать", "защищать", "защитить", "прятаться", "получить", "получать", "узнать",
+                        "узнавать", "отличить", "избавиться", "избавляться", "помогать", "помочь", "устать",
+                        "уставать", "отдыхать", "отдохнуть", "освободиться", "оторваться"}
+CONTENT_POS = {"NOUN", "VERB", "INFN", "ADJF", "ADJS", "PRTF", "PRTS"}
+WORD_RE = re.compile(r"[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)?")
+
+
+class Affect:
+    """Настроение и силы Эхо. Меняются от событий разговора и обучения, у каждого
+    изменения есть запомненная причина — поэтому на «как дела?» она отвечает правду."""
+    KEY = "affect_v1"
+
+    def __init__(self, core):
+        self.core = core
+        self.valence, self.energy = 0.1, 1.0
+        self.causes: deque = deque(maxlen=8)
+        self.updated = time.time()
+        self._load()
+
+    def _load(self):
+        row = self.core.db.fetchone("SELECT value FROM persistent_state WHERE key=?", (self.KEY,))
+        if row and row[0]:
+            try:
+                d = json.loads(row[0])
+                self.valence, self.energy = float(d.get("valence", 0.1)), float(d.get("energy", 1.0))
+                self.causes.extend(d.get("causes", []))
+                self.updated = float(d.get("updated", time.time()))
+            except Exception:
+                pass
+        self.tick()
+
+    def save(self):
+        self.core.db.execute("INSERT OR REPLACE INTO persistent_state (key, value) VALUES (?, ?)", (self.KEY, json.dumps(
+            {"valence": round(self.valence, 3), "energy": round(self.energy, 3), "causes": list(self.causes),
+             "updated": self.updated}, ensure_ascii=False)))
+
+    def tick(self):
+        """Со временем эмоции затухают, а силы восстанавливаются."""
+        now = time.time()
+        hours = max(0.0, (now - self.updated) / 3600)
+        if hours > 0:
+            self.valence *= 0.5 ** (hours / 0.75)
+            self.energy = min(1.0, self.energy + 0.15 * hours)
+        self.updated = now
+        self._apply()
+
+    def feel(self, delta: float, reason: str):
+        self.tick()
+        self.valence = max(-1.0, min(1.0, self.valence + delta))
+        if reason:
+            self.causes.append([reason, time.time(), round(delta, 3)])
+        self._apply()
+        self.save()
+
+    def drain(self, amount: float):
+        self.energy = max(0.0, self.energy - amount)
+        self._apply()
+
+    def rest(self):
+        self.energy = 1.0
+        self.causes.append(["я поспала и отдохнула", time.time(), 0.1])
+        self.valence = max(self.valence, 0.1)
+        self._apply()
+        self.save()
+
+    def mood(self) -> Tuple[str, str]:
+        """(ключ для интерфейса, как это звучит по-русски)"""
+        if self.energy < 0.3:
+            return "tired", "немного устала"
+        if self.valence > 0.35:
+            return "inspired", "радостно"
+        if self.valence > 0.12:
+            return "playful", "хорошо"
+        if self.valence < -0.3:
+            return "sad", "грустно"
+        if self.valence < -0.1:
+            return "calm", "немного не по себе"
+        return "curious", "спокойно и любопытно"
+
+    def recent_causes(self, hours: float = 6.0, limit: int = 2) -> List[Tuple[str, float]]:
+        cutoff = time.time() - hours * 3600
+        seen, out = set(), []
+        for reason, ts, delta in reversed(self.causes):
+            if ts >= cutoff and reason not in seen and abs(delta) >= 0.03:
+                seen.add(reason)
+                out.append((reason, delta))
+            if len(out) >= limit:
+                break
+        return out
+
+    def _apply(self):
+        p = self.core.state.personality
+        p.mood = self.mood()[0]
+        p.valence = (self.valence + 1) / 2
+        p.energy = self.energy
+
+
+class Understanding:
+    def __init__(self, core):
+        self.core = core
+        self.db = core.db
+        self.aw = core.awareness
+        self.morph = core._get_morph_safe()
+        self.affect = Affect(core)
+        self.topic: Optional[str] = None
+        self.pending: Optional[Dict] = None
+        self.history: deque = deque(maxlen=6)
+        try:
+            from runtime.working_memory import WorkingMemory
+            self.wm = WorkingMemory()
+            self.wm.activate()
+        except Exception:
+            self.wm = None
+        self._initiative_done: set = set()
+
+    # ═════════════ Морфология ═════════════
+    def _parses(self, word: str):
+        return self.morph.parse(word)[:4] if self.morph else []
+
+    def _lemmas(self, word: str) -> List[str]:
+        out = []
+        for p in self._parses(word):
+            if p.normal_form not in out:
+                out.append(p.normal_form)
+        return out or [word]
+
+    def _lemma(self, word: str) -> str:
+        return self._lemmas(word)[0]
+
+    def _is(self, word: str, *pos) -> bool:
+        return any(p.tag.POS in pos for p in self._parses(word)[:2])
+
+    def _form(self, word: str, *g) -> str:
+        return self.aw._form(word, *g)
+
+    def _cap(self, s: str) -> str:
+        return s[:1].upper() + s[1:] if s else s
+
+    SELF_NODE = "эхо"
+
+    @property
+    def self_name(self) -> str:
+        """Узел «я» в графе постоянный: имя можно сменить, а знание о себе остаётся."""
+        return self.SELF_NODE
+
+    @property
+    def display_name(self) -> str:
+        return self.core.get_self_name() or "Эхо"
+
+    @property
+    def persons(self):
+        return getattr(self.core, "persons", None)
+
+    @property
+    def user_node(self) -> str:
+        """Узел того, кто говорит со мной СЕЙЧАС («собеседник сёма»)."""
+        return self.persons.current if self.persons else USER_NODE
+
+    @property
+    def user_name(self) -> Optional[str]:
+        if self.persons:
+            return self.persons.name_of(self.persons.current)
+        row = self.db.fetchone("SELECT value FROM persistent_state WHERE key='user_name'")
+        return row[0] if row and row[0] else None
+
+    # ═════════════ Память фактов (журнал) ═════════════
+    def _out(self, subj: str, rel: str) -> List[str]:
+        return [r[0] for r in self.db.fetchall(
+            "SELECT object FROM learning_journal WHERE subject=? AND relation=? AND status='active' "
+            "ORDER BY created", (normalize(subj), rel))]
+
+    def _in(self, obj: str, rel: str) -> List[str]:
+        return [r[0] for r in self.db.fetchall(
+            "SELECT subject FROM learning_journal WHERE object=? AND relation=? AND status='active' "
+            "ORDER BY created", (normalize(obj), rel))]
+
+    def means(self, phrase: str) -> Optional[str]:
+        p = normalize(phrase)
+        hits = self._out(p, "MEANS")
+        if not hits and " " not in p:
+            for lemma in self._lemmas(p):
+                hits = self._out(lemma, "MEANS")
+                if hits:
+                    break
+        return hits[0] if hits else None
+
+    def valence(self, concept: str) -> int:
+        """+1 приятное, -1 неприятное, 0 — не знаю. С наследованием по категориям."""
+        try:
+            if self.aw.judge(concept, "HAS_PROPERTY", "неприятный")[0]:
+                return -1
+            if self.aw.judge(concept, "HAS_PROPERTY", "приятный")[0]:
+                return 1
+            if self.aw.judge(concept, "HAS_PROPERTY", "плохой")[0]:
+                return -1
+            if self.aw.judge(concept, "HAS_PROPERTY", "хороший")[0]:
+                return 1
+        except Exception:
+            pass
+        return 0
+
+    def _is_feeling(self, concept: str) -> bool:
+        try:
+            return bool(self.aw.judge(concept, "IS_A", "чувство")[0])
+        except Exception:
+            return False
+
+    _method = "user"
+
+    def _learn(self, subj, rel, obj, method=None, text=None):
+        self.core._current_user_text = text or self.core._current_user_text
+        method = method or self._method
+        conf = 0.6 if method == "ai_teacher" else None
+        return self.core._learn_fact(subj, rel, obj, method=method, confidence=conf)
+
+    def learn_causal(self, text: str, method: str = "ai_teacher") -> bool:
+        """Причины и средства из речи учителя («Лёд тает от тепла», «Отдых помогает от усталости»)."""
+        self._method = method
+        try:
+            return bool(self._causal_statement(text))
+        finally:
+            self._method = "user"
+
+    # ═════════════ Рабочая память: тема и местоимения ═════════════
+    _PRON_NOM = {"он": "masc", "она": "femn", "оно": "neut", "они": "plur"}
+    _PRON_CASE = [(r"\b(про|на|за|через)\s+(него|неё|нее|них)\b", "accs"),
+                  (r"\b(о|об|в|при)\s+(нём|нем|ней|них)\b", "loct"),
+                  (r"\b(у|от|для|без|из|около|возле)\s+(него|неё|нее|них)\b", "gent"),
+                  (r"\b(к|по)\s+(нему|ней|ним)\b", "datv"),
+                  (r"\b(с|над|под|за|перед)\s+(ним|ней|ними)\b", "ablt")]
+
+    def set_topic(self, concept: Optional[str]):
+        if concept and concept not in PRONOUNS_1 | PRONOUNS_2 and len(concept) > 2:
+            self.topic = normalize(concept)
+            if self.wm is not None:
+                self.wm.set_topic(self.topic)
+                self.wm.conversation_context = self.wm.conversation_context[-7:]   # ёмкость ~7 элементов
+
+    def resolve(self, text: str) -> str:
+        """«А она умеет плавать?» → «А кошка умеет плавать?» (если речь шла о кошке)."""
+        if not self.topic or not self.morph or " " in self.topic:
+            return text
+        tag = self.morph.parse(self.topic)[0].tag
+        gender = "plur" if tag.number == "plur" else tag.gender
+        out = text
+
+        def nom(m):
+            g = self._PRON_NOM[m.group(0).lower()]
+            if g == "plur":
+                return self._form(self.topic, "plur", "nomn")
+            return self.topic if g == gender else m.group(0)
+        out = re.sub(r"\b(он|она|оно|они)\b", nom, out, flags=re.IGNORECASE)
+        for pattern, case in self._PRON_CASE:
+            out = re.sub(pattern, lambda m: f"{m.group(1)} {self._form(self.topic, case)}", out, flags=re.IGNORECASE)
+        return out
+
+    # ═════════════ Главный вход ═════════════
+    def handle(self, text: str) -> Tuple[Optional[str], Optional[str]]:
+        """Возвращает (ответ, остаток). Реплика разбирается в смысл (speech.frames); утверждения
+        уходят в память, вопросы — в единый поиск (speech.semantics). Что не разобрано —
+        остаток для обычного ядра."""
+        t = text.strip()
+        if not t or not self.morph:
+            return None, None
+        self.affect.tick()
+        low = t.lower().strip()
+        bare = low.rstrip(".!?, ")
+        core = self.core
+        if core.dialogue_controller.has_pending_expectation() or core.review.pending:
+            return None, None
+        from echo_core.echo_core import FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE
+        if bare in FEEDBACK_POSITIVE | FEEDBACK_NEGATIVE and not self.pending:
+            return None, None
+        if re.match(r"^\s*(а\s+)?(откуда|что ты (запомнила|не знаешь)|чего ты не знаешь)\b", low):
+            return None, None       # метапамять ядра
+        answer = self._answer_pending(t)
+        if answer:
+            self.core._note("pending_fill")
+            return self._done(answer), None
+        if self.persons:
+            self.persons.touch()
+        self._turn_neg = set()
+
+        parts, consumed = [], []
+        clauses = [c.strip() for c in re.split(r"[,.!?;]+", t) if c.strip()]
+        for c in clauses:
+            gesture = self._social(c)
+            if gesture:
+                self.core._note("social", detail=gesture)
+                parts.append(self._react_social(gesture))
+                consumed.append(c)
+        rest_clauses = [c for c in clauses if c not in consumed and c.lower() not in
+                        (self.self_name, self.display_name.lower())]
+        replies, leftovers = [], []
+        if rest_clauses:
+            q = t.endswith("?")
+            whole = ", ".join(rest_clauses) + ("?" if q else "")
+            f = self.sem.parser.parse(whole)
+            if f.sub or len(rest_clauses) == 1:
+                frames = [(f, whole)]
+            else:
+                frames = [(self.sem.parser.parse(c + ("?" if q and i == len(rest_clauses) - 1 else "")),
+                           c + ("?" if q and i == len(rest_clauses) - 1 else ""))
+                          for i, c in enumerate(rest_clauses)]
+            for fr, ct in frames:
+                try:
+                    r = self._interpret(fr, ct)
+                except Exception as e:
+                    self.core.logger.error(f"[Понимание] {ct!r}: {e}", exc_info=True)
+                    r = None
+                if r is None:
+                    leftovers.append(ct)
+                elif r:
+                    replies.append(r)
+        closing = self._close_identity()
+        if closing:
+            replies.append(closing)
+        if not parts and not replies:
+            return None, None
+        rest = ", ".join(leftovers)
+        if rest and t.endswith("?"):
+            rest += "?"
+        return self._done(" ".join(x for x in parts + replies if x)), (rest or None)
+
+    def _interpret(self, f, text: str) -> Optional[str]:
+        """Смысл → действие. Вопрос о моих действиях — разуму; вопрос/просьба — поиск
+        ответа; утверждение — в память."""
+        mind = getattr(self.core, "mind", None)
+        mark = mind.mark() if mind else 0
+        r = self._interpret_inner(f, text)
+        if r is not None and mind and not mind.noted_since(mark):
+            mind.note("learning" if f.act == "statement" else "core")
+        return r
+
+    def _interpret_inner(self, f, text: str) -> Optional[str]:
+        sem = self.sem
+        mind = getattr(self.core, "mind", None)
+        if mind is not None:
+            r = mind.reflect(f, text)
+            if r is not None:
+                return r
+        if f.act in ("question", "command"):
+            r = sem.answer(f, text)
+            if r is None and f.sub.get("condition") is not None and re.search(r"\b(значит|означает)\b", text.lower()):
+                schemas = getattr(self.core, "schemas", None)
+                r = schemas.explain_state(text) if schemas else None
+            return r
+        if "purpose" in f.sub:
+            self.core._note("learning", detail="procedure")
+            return self._procedure_statement(text)
+        if "cause" in f.sub or "condition" in f.sub:
+            self.core._note("causal_learning")
+            return self._causal_statement(text)
+        return sem.learn(f, text)
+
+    def _done(self, body: str) -> str:
+        return "[ПОНИМАНИЕ] " + body.strip()
+
+    # ═════════════ Ожидаемые ответы ═════════════
+    def _answer_pending(self, t: str) -> Optional[str]:
+        """Я задала вопрос с «дыркой» — ответ человека её заполняет."""
+        p, self.pending = self.pending, None
+        if not p or time.time() - p.get("ts", 0) > 600:
+            return None
+        low = t.lower().strip().rstrip(".!?")
+        kind = p["kind"]
+        # Дырку заполняет ответ-фрагмент. Реплика со своим «я/мне/ты» — уже новое высказывание.
+        if kind not in ("who", "who_name"):
+            fr = self.sem.parser.parse(t)
+            own = [r for r in (fr.subj, fr.experiencer) if r is not None and r.kind in ("speaker", "self")]
+            if own and not (kind == "user_state" and len(WORD_RE.findall(low)) <= 3):
+                return None
+        from echo_core.echo_core import FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE
+        yes = low in FEEDBACK_POSITIVE or bool(re.match(r"^(да|ага|конечно|люблю|нравится|нравятся)\b", low))
+        no = low in FEEDBACK_NEGATIVE or bool(re.match(r"^(нет|не\s)", low))
+        if kind == "who":                       # другой человек или я ошиблась в имени
+            name = p["name"]
+            if re.search(r"\bдруг(ой|ая|ое)\b|\bновый\b|\bне\s+(он|она)\b", low):
+                return self._meet(name, p.get("kind_of", "человек"))
+            if re.search(r"исправ|ошиб|тот же|та же|неправильно", low):
+                old = self.user_name
+                self.persons.rename_current(name)
+                return f"Исправила: тебя зовут {name}, а не {old}. Всё, что я о тебе знала, осталось при тебе."
+            return None
+        if kind == "who_name":                  # «я не Сёма» → «а кто?» → имя
+            if "?" in t or re.match(r"^\s*(кто|что|как|где|почему|зачем)\b", low):
+                return None
+            words = re.findall(r"[A-Za-zА-Яа-яЁё]+", t)
+            name = next((w for w in reversed(words) if w.lower() not in ("я", "меня", "зовут", "это", "мое", "моё", "имя")), None)
+            return self._meet(name.capitalize()) if name else None
+        if kind == "user_state":                # «А у тебя как?» → «нормально» / «устал»
+            word = next((w for w in WORD_RE.findall(low) if w not in PRONOUNS_1 | {"очень", "так", "тоже", "сегодня"}), "")
+            concept = self.sem.concept_of(word) if word else None
+            if concept or (word and self._is(word, "ADVB", "ADJS", "PRED")):
+                return self.state_of(self.user_node, concept or word, word, text=t)
+            return None
+        if kind == "valence":                   # «это приятно или неприятно?»
+            word, node = p["word"], p.get("node", self.user_node)
+            sign = -1 if re.search(r"\bне\s*приятн|\bплох|\bгрустн|\bтяжел|\bнеприятн", low) else \
+                (1 if re.search(r"\bприятн|\bхорош|\bрадост|\bвесел", low) else 0)
+            if not sign:
+                return None
+            self._learn(word, "IS_A", "чувство", text=t)
+            self._learn(word, "HAS_PROPERTY", "приятный" if sign > 0 else "неприятный", text=t)
+            return (f"Поняла: «{word}» — это {'приятное' if sign > 0 else 'неприятное'} состояние. Запомню. "
+                    + (self.state_of(node, self.core._canonical_concept(word), word, text=t) or ""))
+        if kind == "why":
+            cause = self._cause_from_answer(t)
+            if cause:
+                self._learn(cause, "CAUSES", p["effect"], text=t)
+                self.affect.feel(+0.05, "я узнала новую причину")
+                return f"Поняла: {self._say_cause(cause, p['effect'])}. Теперь я смогу это объяснить."
+            return None
+        if kind == "stance":                    # «А ты любишь собак?» → «да»/«нет»
+            if yes or no:
+                rel = "LIKES" if yes and not no else "NOT_LIKES"
+                self._learn(self.user_node, rel, p["obj"], text=t)
+                return "Запомнила: " + self.sem.say(Prop(self.user_node, rel, p["obj"])) + "."
+            return None
+        if kind == "stance_reason":             # «Почему ты любишь собак?» → «они добрые и умные»
+            adjs = [self._parses(w)[0].normal_form for w in WORD_RE.findall(low)
+                    if any(x.tag.POS in ("ADJF", "ADJS") for x in self._parses(w)[:2])]
+            adjs = [self.sem.parser._adj_lemma(self._parses(w)[0]) for w in WORD_RE.findall(low)
+                    if any(x.tag.POS in ("ADJF", "ADJS") for x in self._parses(w)[:2])] or adjs
+            if not adjs:
+                return None
+            for a in adjs:
+                self._learn(p["obj"], "HAS_PROPERTY", a, text=t)
+            self.core._last_statement = None
+            return (f"Поняла: {self._form(p['obj'], 'plur', 'nomn') if p.get('plural') else p['obj']} — "
+                    + self._join([self._agree(a, p["obj"]) if p.get("plural") else a for a in adjs]) + ". Запомнила.")
+        if kind == "mirror":
+            if re.fullmatch(r"(а\s+)?(тебе|ты|у тебя)\??", low):
+                if p.get("obj"):
+                    return self._self_attitude_answer(p["obj"], p.get("plural", False))
+                return self._how_am_i()
+            return None
+        return None
+
+    # ═════════════ Личности: кто говорит ═════════════
+    _NAME = r"([A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]{1,30})"
+
+    def _meet(self, name: str, kind: str = "человек", was: Optional[str] = None) -> str:
+        res = self.persons.introduce(name, kind)
+        prev = res.get("prev_name")
+        self.pending = None
+        self.topic = None
+        if not res["new"]:
+            return f"А, {name}! Узнала тебя. {('А ' + prev + ' — это другой человек, я помню его отдельно.') if prev and prev != name else ''}".strip()
+        who = "ИИ" if kind == "ИИ" else "человеком"
+        parts = [f"Поняла: ты не {was or prev}, ты {name}. Приятно познакомиться!" if (was or prev)
+                 else f"Приятно познакомиться, {name}!"]
+        if prev and prev != name:
+            parts.append(f"{prev} — другой человек: всё, что я знаю о {self._form(prev.lower(), 'loct').capitalize()}, "
+                         f"я помню отдельно и не перепутаю с тобой.")
+        if kind == "ИИ":
+            parts.append("Ты ИИ, как и я? Интересно — расскажи, чем ты отличаешься от меня.")
+        else:
+            parts.append("Расскажи о себе — что ты любишь?")
+        return " ".join(parts)
+
+    def _person_profile(self, node: str) -> str:
+        info = self.persons.info(node)
+        name = info.get("name") or "собеседник"
+        me = node == self.user_node
+        likes = self._out(node, "LIKES")
+        has = self._out(node, "HAS")
+        parts = [f"{'Ты — ' + name + ', ' if me and info.get('name') else ('Ты — ' if me else name + ' — ')}"
+                 f"{'ИИ' if info.get('kind') == 'ИИ' else 'человек'}, "
+                 f"{'мы' if me else 'мы с ' + self._form(name.lower(), 'ablt').capitalize()} знакомы с "
+                 f"{datetime.fromtimestamp(info['first_met']).strftime('%d.%m.%Y')}, говорили {info.get('talks') or 1} "
+                 f"{self.aw._plural(info.get('talks') or 1, 'раз', 'раза', 'раз')}."]
+        if likes:
+            parts.append(f"{'Ты любишь' if me else name + ' любит'} " + self._join([self._liked_form(x) for x in likes]) + ".")
+        if has:
+            parts.append(f"{'У тебя' if me else 'У ' + self._form(name.lower(), 'gent').capitalize()} есть "
+                         + self._join(has) + ".")
+        row = self.db.fetchone("SELECT value FROM persistent_state WHERE key=?", (f"user_state:{node}",))
+        if row and row[0]:
+            try:
+                st = json.loads(row[0])
+                parts.append(f"{self.aw._when(st['ts']).capitalize()} {'тебе' if me else self._form(name.lower(), 'datv').capitalize()} "
+                             f"было: {st['concept']}.")
+            except Exception:
+                pass
+        if not me:
+            parts.append(f"Сейчас со мной говорит {'не ' + name if not me else name}.")
+        return " ".join(parts)
+
+    # ═════════════ Механизмы, которые вызывает смысл ═════════════
+    @property
+    def sem(self):
+        if not hasattr(self, "_sem"):
+            from speech.semantics import Semantics
+            self._sem = Semantics(self.core, self)
+        return self._sem
+
+    def state_of(self, node: str, concept: str, word: str, neg: bool = False, context=None, text: str = "") -> Optional[str]:
+        """Чьё-то состояние («я устал», «мне грустно»). Оценка → моё настроение; дальше общие правила:
+        выразить своё состояние, помочь тем, что знаю, спросить о недостающем (причине)."""
+        self.core._note("appraisal")
+        if neg:
+            return None
+        if node == self.self_name:
+            return self._do_i_feel(concept)
+        known = self._is_feeling(concept) or self.valence(concept) != 0
+        if not known:
+            self.pending = {"kind": "valence", "word": word or concept, "node": node, "ts": time.time()}
+            return f"Я не знаю, что значит «{word or concept}». Это приятное состояние или неприятное?"
+        ctx = ""
+        if context is not None:
+            ctx = getattr(context, "surface", "") or str(context)
+            prep = re.search(r"\b(на|в|во|из-за|от|после)\s+" + re.escape(ctx), (text or "").lower())
+            ctx = f"{prep.group(1)} {ctx}" if prep else ctx
+        self.db.execute("INSERT OR REPLACE INTO persistent_state (key, value) VALUES (?, ?)",
+                        (f"user_state:{node}", json.dumps({"concept": concept, "word": word, "context": ctx,
+                                                           "ts": time.time(), "followed": False}, ensure_ascii=False)))
+        v = self.valence(concept)
+        me_target = node == self.user_node
+        you = self._you_feel(word, concept) if me_target else f"{self.persons.name_of(node) if self.persons else node}: {concept}"
+        weight = 0.6 if me_target else 0.3
+        self.affect.feel(0.17 * v * weight, you)
+        parts = []
+        if v < 0:
+            parts.append(f"Мне жаль, что {you}.")
+            helpers = self._in(concept, "HELPS")
+            if helpers:
+                parts.append(f"От {self._form(concept, 'gent')} помогает {self._join(helpers)}.")
+            if me_target:
+                parts.append(f"Почему {you}{(' ' + ctx) if ctx and ctx not in you else ''}?")
+                if ctx:
+                    self.set_topic(self._lemma(ctx.split()[-1]))
+        elif v > 0:
+            parts.append(f"Я рада, что {you}.")
+            if me_target:
+                parts.append(f"Почему {you}?")
+        else:
+            parts.append(f"Поняла: {you}.")
+        return " ".join(parts)
+
+    def on_stance(self, node: str, rel: str, obj: str, plural: bool) -> str:
+        """Человек сказал, что ему нравится. Сравниваю со своим отношением (оно складывается
+        из моих знаний), а если не знаю, за что это любить, — спрашиваю о причине."""
+        self.set_topic(obj)
+        said = "Запомнила: " + self.sem.say(Prop(node, rel, obj, extra={"plural": plural})) + "."
+        if rel != "LIKES" or node != self.user_node:
+            return said
+        self.affect.feel(+0.03, f"ты рассказал, что любишь {self._liked_form(obj)}")
+        score, reasons, _ = self.attitude(obj)
+        why = (": " + self._join(reasons)) if reasons else ""
+        if score > 0:
+            return said + " " + self._cap(self.sem.say(Prop(self.self_name, "LIKES", obj, extra={"also": True}))) + f"{why}."
+        if score < 0:
+            return said + " А " + self.sem.say(Prop(self.self_name, "NOT_LIKES", obj)) + f"{why}."
+        self.pending = {"kind": "stance_reason", "obj": obj, "plural": plural, "ts": time.time()}
+        return said + " Почему " + self.sem.say(Prop(node, rel, obj)) + "? Какие они?"
+
+    def reciprocity(self, base: str, obj: str, plural: bool) -> str:
+        """Взаимность: ответила о себе — спрошу то же самое у собеседника, если не знаю."""
+        node = self.user_node
+        if obj in self._out(node, base) or obj in self._out(node, "NOT_" + base):
+            return ""
+        self.pending = {"kind": "stance", "obj": obj, "plural": plural, "ts": time.time()}
+        return " А " + self.sem.say(Prop(node, base, obj)) + "?"
+
+    def identity_claim(self, name: str, negated: bool = False, introduced: bool = False) -> Optional[str]:
+        """Говорящий называет себя. Решение принимается по тому, кого я знаю и кто говорил до этого."""
+        self.core._note("identity")
+        if not self.persons or not name:
+            return None
+        if normalize(name) in (self.self_name, self.display_name.lower()):
+            return None
+        if negated:
+            self._turn_neg = getattr(self, "_turn_neg", set()) | {normalize(name)}
+            return ""
+        self._turn_named = name
+        known = self.persons.find(name)
+        if known and known == self.user_node:
+            return f"Да, я узнала тебя, {self.persons.name_of(known)}."
+        if known:
+            info = self.persons.switch_to(known)
+            when = self.aw._when(info["last_seen"]) if info.get("last_seen") else "давно"
+            return f"С возвращением, {self.persons.name_of(known)}! Мы говорили {when}."
+        cur = self.user_name
+        if not cur:
+            self.persons.rename_current(name)
+            return f"Приятно познакомиться, {name}!"
+        if normalize(cur) in getattr(self, "_turn_neg", set()):
+            return self._meet(name)
+        self.pending = {"kind": "who", "name": name, "kind_of": "человек", "ts": time.time()}
+        return (f"Подожди. Я знаю собеседника по имени {cur}. Ты — другой человек? "
+                f"Или я неправильно запомнила твоё имя? Ответь «другой» или «исправь».")
+
+    def _close_identity(self) -> Optional[str]:
+        """«Я не Сёма» без нового имени: спросить, кто это."""
+        neg = getattr(self, "_turn_neg", set())
+        named = getattr(self, "_turn_named", None)
+        self._turn_named = None
+        cur = self.user_name
+        if neg and not named and cur and normalize(cur) in neg:
+            self.pending = {"kind": "who_name", "ts": time.time()}
+            return f"Поняла: ты не {cur}. А кто ты? Как тебя зовут?"
+        return None
+
+    def _meet(self, name: str, kind: str = "человек") -> str:
+        res = self.persons.introduce(name, kind)
+        prev = res.get("prev_name")
+        self.pending = None
+        self.topic = None
+        if not res["new"]:
+            return f"А, {name}! Узнала тебя."
+        parts = [f"Приятно познакомиться, {name}!"]
+        if prev and prev != name:
+            parts.append(f"{prev} — другой человек: всё, что я знаю о {self._form(prev.lower(), 'loct').capitalize()}, "
+                         f"я помню отдельно.")
+        return " ".join(parts)
+
+    def people_answer(self) -> str:
+        people = [p for p in (self.persons.all() if self.persons else []) if p.get("name")]
+        if not people:
+            return "Я пока ни с кем не познакомилась по имени."
+        items = []
+        for p in people:
+            tag = " (это ты)" if p["node"] == self.user_node else ""
+            items.append(f"{p['name']}{tag} — знакомы с {datetime.fromtimestamp(p['first_met']).strftime('%d.%m.%Y')}")
+        return (f"Я знаю {len(items)} {self.aw._plural(len(items), 'собеседника', 'собеседников', 'собеседников')}: "
+                + "; ".join(items) + ".")
+
+    def remember_event(self, ev: Dict) -> str:
+        self.core._note("event")
+        self.levels.remember_event(ev)
+        self.core._last_statement = None
+        story = self._you(ev["text"].strip(" .!"))
+        story = story[:1].lower() + story[1:]
+        parts = [f"Запомнила, что случилось: {story}."]
+        obj = ev.get("object")
+        if ev.get("result") and obj:
+            schemas = getattr(self.core, "schemas", None)
+            state = schemas._adj(ev["result"], obj) if schemas else ev["result"]
+            parts.append(f"Значит, теперь {obj} — {state}.")
+        if obj:
+            self.set_topic(obj)
+        elif ev.get("actor"):
+            self.set_topic(ev["actor"].split()[-1])
+        if ev["about_user"]:
+            self.affect.feel(+0.03, "ты рассказал мне о своей жизни")
+        return " ".join(parts)
+
+    # ═════════════ Социальные жесты ═════════════
+    def _social(self, clause: str) -> Optional[str]:
+        words = clause.lower().split()
+        names = {self.self_name, self.display_name.lower(), (self.user_name or "").lower()}
+        while words and words[0] in ("а", "ну", "и", "ой", "эй"):
+            words = words[1:]
+        while words and words[-1] in names:
+            words = words[:-1]
+        if not words or len(words) > 5:
+            return None
+        phrase = " ".join(words)
+        meaning = self.means(phrase)
+        self._gesture_phrase = phrase
+        if meaning == "вопрос о делах":
+            return None     # это вопрос о состоянии — его разбирает смысл («как» + «дела» = состояние)
+        if meaning and self._out(meaning, "IS_A") and "социальный жест" in self._out(meaning, "IS_A"):
+            self.means_phrase = phrase if meaning == "приветствие" and phrase not in ("хай", "салют") else None
+            return meaning
+        return None
+
+    def _react_social(self, gesture: str) -> str:
+        """Жест → оценка (из памяти: приятен ли он) → моё настроение; ответ — принятая
+        конвенция из памяти (ANSWER) или выражение своего состояния; на неприятное — вопрос о причине."""
+        name = self.user_name
+        v = self.valence(gesture)
+        if v:
+            said = getattr(self, "_gesture_phrase", None) or gesture
+            self.affect.feel(0.12 * v, f"ты сказал «{said}»")
+        if gesture == "похвала":     # подкрепление: меня хвалят — я увереннее действую сама
+            self.core.autonomy_index = min(1.0, getattr(self.core, "autonomy_index", 0.5) + 0.05)
+        parts = []
+        if gesture == "приветствие":    # взаимность: ответить тем же жестом
+            greet = getattr(self, "means_phrase", None) or "привет"
+            parts.append(f"{self._cap(greet)}{', ' + name if name else ''}!")
+            since = self._since_last_talk()
+            if since and since > 6 * 3600:
+                hours = int(since // 3600)
+                parts.append(f"Мы не говорили {hours} {self.aw._plural(hours, 'час', 'часа', 'часов')}.")
+            return " ".join(parts)
+        ans = self._out(gesture, "ANSWER")
+        if ans:
+            parts.append(f"{self._cap(ans[0])}{', ' + name if name and gesture == 'прощание' else ''}!")
+        elif v:
+            parts.append("Мне приятно." if v > 0 else "Мне неприятно.")
+        if gesture == "прощание":
+            learned = self._learned_since(time.time() - 3 * 3600)
+            if learned:
+                parts.append(f"За эти часы я узнала {learned} {self.aw._plural(learned, 'новый факт', 'новых факта', 'новых фактов')}.")
+        if v < 0:
+            parts.append("Почему ты так говоришь?")
+        return " ".join(parts)
+
+    def _since_last_talk(self) -> Optional[float]:
+        try:
+            row = self.db.fetchone("SELECT MAX(created) FROM episodic_log")
+            if row and row[0]:
+                ts = datetime.fromisoformat(str(row[0])[:19]).timestamp()
+                return time.time() - ts
+        except Exception:
+            pass
+        return None
+
+    def _learned_since(self, since: float) -> int:
+        return (self.db.fetchone("SELECT COUNT(*) FROM learning_journal WHERE status='active' AND created>=? "
+                                 "AND method!='innate'", (since,)) or [0])[0]
+
+    # ═════════════ Модель себя ═════════════
+    def _how_am_i(self) -> str:
+        key, label = self.affect.mood()
+        parts = [f"Мне {label}."]
+        causes = self.affect.recent_causes(limit=4)
+        good = [c for c, d in causes if d > 0][:2]
+        bad = [c for c, d in causes if d < 0][:1]
+        if self.affect.valence >= 0:
+            if good:
+                parts.append("Потому что " + " и ".join(good) + ".")
+            if bad:
+                parts.append(f"Но мне жаль, что {bad[0]}.")
+        else:
+            if bad:
+                parts.append(f"Потому что {bad[0]}.")
+            if good:
+                parts.append("Зато " + " и ".join(good) + ".")
+        today = self._learned_since(datetime.combine(datetime.now().date(), datetime.min.time()).timestamp())
+        if today:
+            parts.append(f"Сегодня я узнала {today} {self.aw._plural(today, 'новый факт', 'новых факта', 'новых фактов')}"
+                         + (" — голова уже полная." if self.affect.energy < 0.4 else "."))
+        state = self._user_state()
+        if state and time.time() - state["ts"] < 2 * 3600 and self.valence(state["concept"]) < 0:
+            parts.append("А ты отдохни, если получится.")
+        else:
+            parts.append("А у тебя как?")
+            self.pending = {"kind": "user_state", "ts": time.time()}
+        return " ".join(parts)
+
+    def _about_self(self, _text: str = "") -> str:
+        """Описание себя — из узла «эхо» в памяти и текущего состояния (без заготовок под вопрос)."""
+        me = self.self_name
+        what, can, likes = self._out(me, "IS_A"), self._out(me, "CAN_DO"), self._out(me, "LIKES")
+        total = self._learned_since(0)
+        parts = [f"Я {self.display_name}" + (f" — {what[0]}" if what else "") + "."]
+        if can:
+            parts.append("Я умею " + self._join(can) + ".")
+        if likes:
+            parts.append(self._cap(self.sem.say(Prop(me, "LIKES", "", extra={"list": likes}))) + ".")
+        parts.append(f"Я знаю {total} {self.aw._plural(total, 'факт', 'факта', 'фактов')} и про каждый помню, откуда он.")
+        parts.append(f"Сейчас мне {self.affect.mood()[1]}.")
+        return " ".join(parts)
+
+    def _do_i_feel(self, concept: str) -> str:
+        key, label = self.affect.mood()
+        checks = {"усталость": self.affect.energy < 0.4, "грусть": self.affect.valence < -0.2,
+                  "радость": self.affect.valence > 0.2, "скука": False, "злость": self.affect.valence < -0.5}
+        yes = checks.get(concept)
+        if yes is None:
+            return f"Не знаю, бывает ли у меня {concept}. Сейчас мне {label}."
+        why = self.affect.recent_causes(limit=1)
+        reason = f" — {why[0][0]}" if why else ""
+        return (f"Да, немного{reason}." if yes else f"Нет, сейчас мне {label}{reason}.")
+
+    def _self_attitude_answer(self, obj: str, plural: bool) -> str:
+        score, reasons, known = self.attitude(obj)
+        word = self._form(obj, "plur", "nomn") if plural else obj
+        verb = "нравятся" if plural else "нравится"
+        why = (": " + self._join(reasons)) if reasons else ""
+        if score > 0:
+            return f"Мне {word} {verb}{why}."
+        if score < 0:
+            return f"Мне {word} не очень {verb}{why}."
+        if known >= 3:
+            return f"Пока не решила. Я знаю про {self._form(obj, 'accs')} {known} фактов, и мне интересно узнать больше."
+        return f"Пока не знаю — я слишком мало знаю про {self._form(obj, 'accs')}. Расскажешь, какие они?"
+
+    def attitude(self, obj: str) -> Tuple[int, List[str], int]:
+        """Отношение Эхо к понятию. Складывается из её знаний: какие у него свойства и
+        приятны ли они, приятно ли оно само, любит ли его собеседник. Однажды сложившись,
+        запоминается (method self_formed) — поэтому характер последовательный."""
+        me = self.self_name
+        obj = normalize(obj)
+        if obj in self._out(me, "LIKES"):
+            return 1, self._reasons_stored(me, "LIKES", obj), 0
+        if obj in self._out(me, "NOT_LIKES"):
+            return -1, self._reasons_stored(me, "NOT_LIKES", obj), 0
+        facts = self.aw.facts(obj)
+        props = []
+        for f in facts:
+            t = normalize(f["target"])
+            if f["relation"] == "HAS_PROPERTY" and normalize(f["source"]) == obj and t not in props:
+                props.append(t)
+        good = [p for p in props if self.valence(p) > 0]
+        bad = [p for p in props if self.valence(p) < 0]
+        score = len(good) - len(bad) + self.valence(obj) * 2
+        reasons = []
+        for p in (good if score > 0 else bad):
+            r = self._agree(p, obj)
+            if r not in reasons:
+                reasons.append(r)
+        reasons = reasons[:3]
+        if score != 0 and obj in self._out(self.user_node, "LIKES"):
+            reasons = [self._join(reasons) + (", и тебе они нравятся" if score > 0
+                                              else ", хоть тебе они и нравятся")] if reasons else []
+        if score == 0 and obj in self._out(self.user_node, "LIKES") and len(facts) >= 3:
+            score, reasons = 1, ["ты их любишь, а мне интересно то, что интересно тебе"]
+        if score != 0:
+            rel = "LIKES" if score > 0 else "NOT_LIKES"
+            self._learn(me, rel, obj, method="self_formed",
+                        text="я сама так решила: " + (", ".join(reasons) or "по тому, что знаю"))
+            self.core._last_statement = None
+        return (1 if score > 0 else -1 if score < 0 else 0), reasons, len(facts)
+
+    def _reasons_stored(self, subj, rel, obj) -> List[str]:
+        row = self.db.fetchone("SELECT source_text FROM learning_journal WHERE subject=? AND relation=? AND object=? "
+                               "AND status='active'", (normalize(subj), rel, obj))
+        text = (row[0] if row else "") or ""
+        return [text.split(": ", 1)[1]] if ": " in text else []
+
+    def _agree(self, adj: str, noun: str) -> str:
+        """«дружелюбный» + «собаки» → «дружелюбные»."""
+        if not self.morph or " " in adj:
+            return adj
+        p = self.morph.parse(adj)[0]
+        if not ({"ADJF", "ADJS"} & p.tag.grammemes):
+            return adj
+        f = p.inflect({"plur", "nomn"})
+        return f.word if f else adj
+
+    # ═════════════ Модель собеседника ═════════════
+    def _liked_form(self, noun: str) -> str:
+        """«собака» → «собак» (любят обычно не одну собаку, а собак вообще)."""
+        if self.morph and " " not in noun:
+            p = self.morph.parse(noun)[0]
+            if p.tag.POS == "NOUN" and "Sgtm" not in p.tag and p.tag.animacy == "anim":
+                return self._form(noun, "plur", "accs")
+        return self._form(noun, "accs")
+
+    def _user_state(self) -> Optional[Dict]:
+        row = self.db.fetchone("SELECT value FROM persistent_state WHERE key=?", (f"user_state:{self.user_node}",))
+        try:
+            return json.loads(row[0]) if row and row[0] else None
+        except Exception:
+            return None
+
+    # ═════════════ Чувства человека ═════════════
+    def _you_feel(self, word: str, concept: str) -> str:
+        """«устал» → «ты устал», «грустно» → «тебе грустно», иначе «тебе было: X»."""
+        p = self._parses(word)[0] if self._parses(word) else None
+        if p and p.tag.POS == "VERB":
+            return f"ты {word}"
+        if p and (p.tag.POS in ("ADVB", "ADJS") or "Prdx" in p.tag):
+            dative = p.tag.POS != "ADJS" or p.tag.gender == "neut" or word.endswith("о")
+            return f"тебе {word}" if dative else f"ты {word}"
+        return f"тебе {concept}"
+
+    # ═════════════ Предпочтения ═════════════
+    # ═════════════ Причины и следствия ═════════════
+    def event_key(self, phrase: str) -> str:
+        words = []
+        for w in WORD_RE.findall(phrase.lower()):
+            if w in PRONOUNS_1 | PRONOUNS_2 or w in ("не", "это", "то", "так", "очень", "всегда", "обычно", "ли"):
+                continue
+            ps = [x for x in self._parses(w)[:3] if x.tag.POS in CONTENT_POS]
+            p = next((x for x in ps if x.tag.POS == "NOUN"), ps[0] if ps else None)
+            if p and p.tag.POS in CONTENT_POS:
+                lemma = p.normal_form
+                if p.tag.POS in ("VERB", "INFN") and lemma in ("быть", "становиться", "стать"):
+                    continue
+                words.append(lemma)
+        return " ".join(words)
+
+    def _has_verb(self, phrase: str) -> bool:
+        return any(self._is(w, "VERB", "INFN") for w in WORD_RE.findall(phrase.lower()))
+
+    def render(self, key: str, future: bool = False) -> str:
+        """«лёд таять» → «лёд тает» (или «лёд будет таять»)."""
+        words = key.split()
+        if len(words) >= 2 and self.morph:
+            noun, verb = words[0], words[-1]
+            pn, pv = self.morph.parse(noun)[0], self.morph.parse(verb)[0]
+            if pv.tag.POS == "INFN" and pn.tag.POS == "NOUN":
+                if future:
+                    return f"{noun} будет {verb}"
+                num = "plur" if pn.tag.number == "plur" else "sing"
+                f = pv.inflect({"pres", "3per", num}) or pv.inflect({"futr", "3per", num})
+                if f:
+                    return " ".join(words[:-1] + [f.word])
+        return key
+
+    def _say_cause(self, cause: str, effect: str) -> str:
+        if self._has_verb(effect):
+            return f"от {self._form(cause, 'gent')} {self.render(effect)}"
+        return f"{cause} даёт {self._form(effect, 'accs')}"
+
+    def _causes_of(self, eff_key: str) -> List[str]:
+        want = set(eff_key.split())
+        out = []
+        for subj, obj in self.db.fetchall(
+                "SELECT subject, object FROM learning_journal WHERE relation='CAUSES' AND status='active'"):
+            have = set(obj.split())
+            if want and (want <= have or (len(want & have) >= 2)):
+                out.append((subj, obj))
+        return out
+
+    def _effects_of(self, cause: str) -> List[str]:
+        return self._out(cause, "CAUSES")
+
+    def _why(self, t: str) -> Optional[str]:
+        m = re.match(r"^\s*(?:а\s+)?(?:почему|отчего|из-за чего)\s+(.+?)\s*\??$", t.lower())
+        if not m:
+            return None
+        phrase = m.group(1)
+        about_me = self._why_about_me(phrase)
+        if about_me:
+            return about_me
+        key = self.event_key(phrase)
+        if not key:
+            return None
+        found = self._causes_of(key)
+        if not found:
+            # объяснение через категорию: «почему кит дышит воздухом» → кит — млекопитающее…
+            schemas = getattr(self.core, "schemas", None)
+            by_state = schemas.explain_state(phrase) if schemas else None
+            return self._why_by_category(phrase) or by_state or self._ask_why(phrase, key)
+        cause, eff = found[0]
+        parts = [self._cap(self.render(eff)) + f" от {self._form(cause, 'gent')}."]
+        others = [c for c, _ in found[1:3]]
+        if others:
+            parts.append("А ещё от " + self._join([self._form(o, "gent") for o in others]) + ".")
+        deeper = [s_ for s_ in self._in(cause, "CAUSES") if s_ != cause][:2]
+        if deeper:
+            parts.append(f"А {cause} {'даёт' if len(deeper) == 1 else 'дают'} " + self._join(deeper) + ".")
+        self.set_topic(cause)
+        return " ".join(parts)
+
+    def _why_about_me(self, phrase: str) -> Optional[str]:
+        """«Почему тебе нравятся собаки?», «Почему тебе грустно?» — объяснить себя."""
+        words = WORD_RE.findall(phrase.lower())
+        if not set(words) & PRONOUNS_2:
+            return None
+        lemmas = [self._lemma(w) for w in words]
+        if set(lemmas) & set(LIKE_VERBS):
+            nouns = [self._lemma(w) for w in words if self._is(w, "NOUN") and w not in PRONOUNS_2]
+            if nouns:
+                obj = nouns[0]
+                score, reasons, _ = self.attitude(obj)
+                if score:
+                    because = self._join(reasons) if reasons else "так сложилось из того, что я о них знаю"
+                    return (f"Потому что {self._form(obj, 'plur', 'nomn')} — {because}. "
+                            "Я решила это сама, по тому, что знаю о них. Узнаю новое — могу и передумать.")
+                return "Я ещё не решила, нравится ли мне это. Мне нужно узнать об этом больше."
+        for w in words:
+            c = self.means(w)
+            if c and self._is_feeling(c):
+                sign = self.valence(c) or 1
+                causes = [r for r, d in self.affect.recent_causes(limit=6) if d * sign > 0][:2]
+                if causes:
+                    return "Потому что " + " и ".join(causes) + "."
+                return "Сама не знаю — просто такое состояние."
+        return None
+
+    def _why_by_category(self, phrase: str) -> Optional[str]:
+        verdict_q = phrase.strip()
+        parsed = self.aw._parse_yes_no(verdict_q + "?")
+        if not parsed:
+            return None
+        subj, rel, obj = parsed
+        verdict, path, inferred = self.aw.judge(subj, rel, obj)
+        if verdict and inferred and len(path) >= 2:
+            steps = ", ".join(f"{path[i]} — это {path[i + 1]}" for i in range(len(path) - 1))
+            return f"Потому что {steps}, а {self.aw._say(path[-1], rel, obj, True)}."
+        return None
+
+    def _ask_why(self, phrase: str, key: str) -> str:
+        self.pending = {"kind": "why", "effect": key, "ts": time.time()}
+        return (f"Не знаю, почему {phrase}. Если знаешь — скажи, например: «от …» или «потому что …», "
+                "и я запомню причину.")
+
+    def _cause_from_answer(self, t: str) -> Optional[str]:
+        low = t.lower().strip(" .!")
+        m = re.match(r"^(?:это\s+)?(?:от|из-за|при|потому что|так как|из за)\s+(.+)$", low)
+        phrase = m.group(1) if m else (low if len(low.split()) <= 2 else None)
+        if not phrase:
+            return None
+        nouns = [self._lemma(w) for w in WORD_RE.findall(phrase) if self._is(w, "NOUN")]
+        return nouns[0] if nouns else None
+
+    def _what_if(self, t: str) -> Optional[str]:
+        m = re.match(r"^\s*(?:а\s+)?что\s+(?:будет|случится|произойд[её]т|станет)(?:\s+с\s+([а-яё]+))?,?\s+(?:если|когда)\s+(.+?)\s*\??$",
+                     t.lower())
+        if not m:
+            return None
+        cond = m.group(2)
+        nouns = [self._lemma(w) for w in WORD_RE.findall(cond) if self._is(w, "NOUN")]
+        if m.group(1):
+            nouns.append(self._lemma(m.group(1)))
+        schemas = getattr(self.core, "schemas", None)
+        if not nouns:
+            return schemas.predict(t) if schemas else None
+        # прямой путь от каждого понятия условия к следствию, которое касается другого понятия
+        for start in nouns:
+            frontier, seen = [(start, [])], {start}
+            for _ in range(3):
+                nxt = []
+                for node, path in frontier:
+                    for eff in self._effects_of(node):
+                        step = path + [(node, eff)]
+                        targets = set(eff.split()) & (set(nouns) - {start})
+                        if targets and self._has_verb(eff):
+                            chain = ", а ".join(self._say_cause(a, b) for a, b in step)
+                            return f"{self._cap(self.render(eff, future=True))}: {chain}."
+                        if eff not in seen:
+                            seen.add(eff)
+                            nxt.append((eff, step))
+                frontier = nxt
+        # ядро: общие правила мира работают и для незнакомых вещей
+        if schemas:
+            predicted = schemas.predict(t)
+            if predicted:
+                return predicted
+        direct = [(n, e) for n in nouns for e in self._effects_of(n)]
+        if direct:
+            return ("Точно не знаю. Знаю только, что " + "; ".join(self._say_cause(a, b) for a, b in direct[:3])
+                    + ". Как это связано с остальным — расскажешь?")
+        return "Не знаю, что будет. Я пока не знаю причин и следствий для этого. Расскажешь?"
+
+    def parse_causal(self, t: str) -> Optional[Tuple[str, str, str]]:
+        """Разбор утверждения о причине без запоминания: (связь, причина, следствие)."""
+        low = t.lower().strip(" .!?")
+        if any(w in PRONOUNS_1 for w in WORD_RE.findall(low)):
+            return None
+        m = re.match(r"^(.+?)\s+помога(?:ет|ют)\s+от\s+(.+)$", low)
+        if m:
+            helper = self.event_key(m.group(1))
+            target = [self._lemma(w) for w in WORD_RE.findall(m.group(2)) if self._is(w, "NOUN")]
+            return ("HELPS", helper, target[0]) if helper and target else None
+        pairs = []
+        m = re.match(r"^(.+?),?\s+потому что\s+(.+)$", low)
+        if m:
+            pairs.append((m.group(2), m.group(1)))
+        if not pairs:
+            m = re.match(r"^(?:если|когда)\s+(.+?),\s*(?:то\s+)?(.+)$", low)
+            if m and not re.search(r"\b(все|всё|каждый|любой)\b", low):
+                pairs.append((m.group(1), m.group(2)))
+        if not pairs:
+            m = re.match(r"^(.+?)\s+(?:вызывает|вызывают|приводит к|приводят к|даёт|дает|дают)\s+(.+)$", low)
+            if m and not self._has_verb(m.group(2)):
+                pairs.append((m.group(1), m.group(2)))
+        if not pairs:
+            m = re.match(r"^(.+?)\s+(?:от|из-за|при)\s+([а-яё]+(?:\s+[а-яё]+)?)$", low)
+            if m and self._has_verb(m.group(1)) and not re.match(r"(помощи|помощью|условии|желании)\b", m.group(2)):
+                verbs = [self._lemma(w) for w in WORD_RE.findall(m.group(1)) if self._is(w, "VERB", "INFN")]
+                if verbs and not (set(verbs) & CAUSE_VERB_BLACKLIST):
+                    pairs.append((m.group(2), m.group(1)))
+        if not pairs:
+            m = re.match(r"^(?:от|из-за|при)\s+([а-яё]+)\s+(.+)$", low)
+            if m and self._has_verb(m.group(2)):
+                pairs.append((m.group(1), m.group(2)))
+        if not pairs:
+            return None
+        cause_phrase, eff_phrase = pairs[0]
+        cause_nouns = [self._lemma(w) for w in WORD_RE.findall(cause_phrase) if self._is(w, "NOUN")]
+        cause = cause_nouns[0] if len(cause_nouns) == 1 else self.event_key(cause_phrase)
+        effect = self.event_key(eff_phrase)
+        if not cause or not effect or cause == effect:
+            return None
+        return "CAUSES", cause, effect
+
+    def _causal_statement(self, t: str) -> Optional[str]:
+        if "?" in t:
+            return None
+        parsed = self.parse_causal(t)
+        if not parsed:
+            return None
+        rel, cause, effect = parsed
+        if rel == "HELPS":
+            self._learn(cause, "HELPS", effect, text=t)
+            self.core._last_statement = None
+            return f"Поняла: от {self._form(effect, 'gent')} помогает {cause}. Запомню."
+        self._learn(cause, "CAUSES", effect, text=t)
+        self.core._last_statement = None
+        self.affect.feel(+0.05, "я узнала новую причину")
+        return f"Поняла причину: {self._say_cause(cause, effect)}. Теперь смогу объяснить «почему» и предсказать «что будет»."
+
+    # ═════════════ Память по уровням ═════════════
+    @property
+    def levels(self):
+        return getattr(self.core, "levels", None)
+
+    @staticmethod
+    def _you(text: str) -> str:
+        """Пересказ чужих слов от второго лица: «моя кошка» → «твоя кошка», «я» → «ты»."""
+        swaps = {"я": "ты", "мой": "твой", "моя": "твоя", "моё": "твоё", "мои": "твои", "меня": "тебя",
+                 "мне": "тебе", "мной": "тобой", "моего": "твоего", "моей": "твоей", "моих": "твоих",
+                 "мою": "твою", "моему": "твоему", "наш": "ваш", "наша": "ваша", "мы": "вы"}
+        return re.sub(r"[А-Яа-яЁё]+", lambda m: swaps.get(m.group(0).lower(), m.group(0)), text)
+
+    def _episode_statement(self, t: str) -> Optional[str]:
+        if not self.levels:
+            return None
+        ev = self.levels.parse_event(t)
+        if not ev:
+            return None
+        self.levels.remember_event(ev)
+        self.core._last_statement = None
+        story = self._you(ev["text"].strip(" .!"))
+        story = story[:1].lower() + story[1:]
+        parts = [f"Запомнила, что случилось: {story}."]
+        obj = ev.get("object")
+        if ev.get("result") and obj:
+            schemas = getattr(self.core, "schemas", None)
+            state = schemas._adj(ev["result"], obj) if schemas else ev["result"]
+            parts.append(f"Значит, теперь {obj} — {state}.")
+        if ev.get("object"):
+            self.set_topic(ev["object"])
+        elif ev.get("actor"):
+            self.set_topic(ev["actor"].split()[-1])
+        if ev["about_user"]:
+            self.affect.feel(+0.03, "ты рассказал мне о своей жизни")
+        return " ".join(parts)
+
+    def _episode_query(self, t: str) -> Optional[str]:
+        if not self.levels:
+            return None
+        low = t.lower().strip(" ?.!")
+        about, day = None, None
+        m = re.match(r"^(?:а\s+)?что\s+(?:было|случилось|произошло)(?:\s+(вчера|сегодня|позавчера|утром|вечером))?$", low)
+        if m:
+            marker = m.group(1) or "сегодня"
+            day = self.levels._when(marker)[1]
+        m2 = re.search(r"что\s+(?:случилось|произошло|было)\s+(?:с|со)\s+([а-яё]+)", low)
+        m3 = re.search(r"что\s+(?:сделал|сделала|сделало|сделали|делал|делала)\s+([а-яё]+)", low)
+        m4 = re.match(r"^кто\s+([а-яё]+)\s+([а-яё]+)$", low)
+        m5 = re.search(r"что ты помнишь (?:про|о|об)\s+([а-яё]+)", low)
+        if m2:
+            about = self._lemma(m2.group(1))
+        elif m3:
+            about = self._lemma(m3.group(1))
+        elif m5:
+            about = self._lemma(m5.group(1))
+        elif m4 and any(p.tag.POS == "VERB" and "past" in p.tag for p in self._parses(m4.group(1))[:2]):
+            about = self._lemma(m4.group(2))
+        if not (about or day):
+            return None
+        events = self.levels.recall_events(about=about, day=day)
+        if not events:
+            if m5:
+                return None      # пусть ответит семантическая память
+            return (f"Не помню, чтобы {'с ' + self._form(about, 'ablt') if about else 'тогда'} что-то случалось. "
+                    "Расскажешь?")
+        lines = []
+        for e in events[:4]:
+            story = self._you(e["text"].strip(" .!"))
+            when = "" if e["when_text"] else f" ({self.aw._when(e['created'])})"
+            lines.append(story[:1].lower() + story[1:] + when)
+        head = "Помню: " if len(lines) == 1 else "Помню вот что: "
+        tail = ""
+        e0 = events[0]
+        if about and e0.get("result") and e0.get("object") == about:
+            schemas = getattr(self.core, "schemas", None)
+            tail = f" Так что {about} теперь {schemas._adj(e0['result'], about) if schemas else e0['result']}."
+        return head + "; ".join(lines) + "." + tail
+
+    def _procedure_statement(self, t: str) -> Optional[str]:
+        if not self.levels or "?" in t:
+            return None
+        parsed = self.levels.parse_procedure(t)
+        if not parsed:
+            return None
+        goal, steps = parsed
+        self.levels.learn_procedure(goal, steps, source="user")
+        self.affect.feel(+0.05, "я научилась новому делу")
+        listing = " ".join(f"{i + 1}) {s}." for i, s in enumerate(steps))
+        return f"Запомнила, как {goal}: {listing} Это теперь мой навык — спроси «Как {goal}?», и я расскажу."
+
+    def _procedure(self, t: str) -> Optional[str]:
+        if not self.levels:
+            return None
+        low = t.lower().strip(" ?.!")
+        m = re.match(r"^(?:а\s+)?(?:как|что нужно,?\s+чтобы|что надо,?\s+чтобы|как нужно|как надо)\s+(.+)$", low)
+        m2 = re.match(r"^(?:а\s+)?ты\s+(?:умеешь|знаешь,? как)\s+(.+)$", low)
+        goal = (m or m2).group(1) if (m or m2) else None
+        if not goal:
+            return None
+        first = goal.split()[0]
+        if not self._is(first, "INFN"):
+            return None
+        proc = self.levels.find_procedure(goal)
+        if not proc:
+            if m2:
+                return f"Нет, пока не умею {goal}. Научишь? Скажи: «Чтобы {goal}, нужно …»."
+            return f"Не знаю, как {goal}. Научишь? Скажи: «Чтобы {goal}, нужно …», и я запомню это как навык."
+        steps = proc["steps"]
+        out = []
+        for i, step in enumerate(steps):
+            sub = self.levels.find_procedure(step) if self._is(step.split()[0], "INFN") else None
+            line = f"{i + 1}) {step}"
+            if sub and sub["goal"] != proc["goal"]:
+                line += f" (а это я тоже умею: {', '.join(sub['steps'])})"
+            out.append(line + ".")
+        practice = (" Я уже не раз это вспоминала — помню хорошо." if proc["uses"] >= 3 else "")
+        prefix = "Да, умею. " if m2 else ""
+        return f"{prefix}Чтобы {proc['goal']}, нужно: " + " ".join(out) + practice
+
+    # ═════════════ После ответа ядра ═════════════
+    def repair(self, text: str, response: str) -> str:
+        """Ассоциации из словаря («дело связано с: деть, вещь…») — не ответ на живую реплику.
+        Оставляем их только на прямой вопрос о слове, иначе честно переспрашиваем."""
+        if "связано с:" not in response or re.search(r"^(что такое|кто такой|кто такая|что значит|что означает)\b|^\w+\??$",
+                                                       text.lower().strip()):
+            return response
+        if re.search(r"— это |может |имеет признаки|находится в", response):
+            return re.sub(r";?\s*\S+ связано с: [^;.]*", "", response)
+        return self._done(self.clarify(text))
+
+    def clarify(self, text: str) -> str:
+        nouns = [self._lemma(w) for w in WORD_RE.findall(text.lower())
+                 if self._is(w, "NOUN") and w not in PRONOUNS_1 | PRONOUNS_2]
+        if nouns:
+            return (f"Не совсем поняла тебя. Ты хочешь что-то рассказать про «{nouns[0]}» или спросить? "
+                    "Скажи по-другому — я постараюсь понять.")
+        return "Не совсем поняла тебя. Скажи по-другому?"
+
+    def post(self, text: str, response: str):
+        self.history.append(("user", text))
+        self.history.append(("echo", response))
+        last = self.core._last_statement or {}
+        if last.get("source"):
+            self.set_topic(last["source"])
+        else:
+            nouns = [self._lemma(w) for w in WORD_RE.findall(text.lower())
+                     if self._is(w, "NOUN") and w not in PRONOUNS_1 | PRONOUNS_2]
+            if nouns and not response.startswith("[ПОНИМАНИЕ] Не совсем"):
+                self.set_topic(nouns[0])
+        if response.startswith("[DUL]") and re.search(r"запомнила|Поняла|исправила", response):
+            self.affect.feel(+0.03, "я узнала от тебя новое")
+            self.affect.drain(0.01)
+        elif response.startswith("[ВЫВОД] Да. Я вывела"):
+            self.affect.feel(+0.02, "у меня получилось сделать вывод")
+
+    def on_learned(self, method: str):
+        """Каждый выученный факт немного утомляет (особенно на уроках в Классе)."""
+        self.affect.drain(0.002 if method == "ai_teacher" else 0.001)
+
+    # ═════════════ Инициатива ═════════════
+    def initiative(self) -> Optional[str]:
+        state = self._user_state()
+        if state and not state.get("followed") and self.valence(state["concept"]) < 0 \
+                and 600 < time.time() - state["ts"] < 6 * 3600:
+            state["followed"] = True
+            self.db.execute("INSERT OR REPLACE INTO persistent_state (key, value) VALUES (?, ?)",
+                            (f"user_state:{self.user_node}", json.dumps(state, ensure_ascii=False)))
+            self.pending = {"kind": "user_state", "ts": time.time()}
+            word = state.get("word") or state["concept"]
+            return f"[ПОНИМАНИЕ] Ты говорил, что тебе было: {state['concept']}. Тебе уже лучше?"
+        for concept in [self.topic] + self._out(self.user_node, "LIKES"):
+            if not concept or concept in self._initiative_done:
+                continue
+            gap = self.aw.gaps(f"Что ты не знаешь про {concept}?")
+            if gap and "не знаю:" in gap:
+                self._initiative_done.add(concept)
+                return f"[ПОНИМАНИЕ] Я тут думала про {self._form(concept, 'accs')}. {gap}"
+        return None
+
+    def fact_text(self, fact: Dict) -> Optional[str]:
+        """Человеческий текст для связей понимания (для журнала и «что ты запомнила»)."""
+        s_, r, o = normalize(fact.get("source", "")), fact.get("relation", ""), fact.get("target", "")
+        if s_.startswith(USER_NODE + " ") and s_ != self.user_node and self.persons:
+            who = self.persons.name_of(s_) or s_
+            if r == "LIKES":
+                return f"{who} любит {self._liked_form(o)}"
+            if r == "NOT_LIKES":
+                return f"{who} не любит {self._liked_form(o)}"
+            if r == "HAS":
+                return f"у {self._form(who.lower(), 'gent').capitalize()} есть {o}"
+        if s_ == self.user_node or s_ == USER_NODE:
+            if r == "LIKES":
+                return f"ты любишь {self._liked_form(o)}"
+            if r == "NOT_LIKES":
+                return f"тебе не нравится {o}"
+            if r == "HAS":
+                return f"у тебя есть {o}"
+        if s_ == self.SELF_NODE and r in ("LIKES", "NOT_LIKES"):
+            return f"мне {'не ' if r == 'NOT_LIKES' else ''}нравится {o}"
+        if r == "HELPS":
+            return f"{s_} помогает от {self._form(o, 'gent')}"
+        if r == "CAUSES":
+            return self._say_cause(s_, o)
+        if r == "MEANS":
+            return f"«{s_}» означает {o}"
+        return None
+
+    # ═════════════ Мелочи ═════════════
+    @staticmethod
+    def _join(items: List[str]) -> str:
+        items = [i for i in items if i]
+        if len(items) <= 1:
+            return "".join(items)
+        return ", ".join(items[:-1]) + " и " + items[-1]

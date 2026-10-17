@@ -72,36 +72,41 @@ class PendingTeach:
         ):
             return "[DUL] Это слишком длинное объяснение. Попробуй короче, например 'X — это Y'."
 
-        extracted = self.knowledge_extractor.extract(user_text)
-        if extracted and self.core._is_valid_fact(extracted["subject"], extracted["object"]):
-            self.core._last_statement = {
-                "source": extracted["subject"],
-                "target": extracted["object"],
-                "relation": extracted["relation"],
-            }
+        saved = []
+        for extracted in self.knowledge_extractor.extract_all(user_text):
+            fact = self.core._learn_fact(extracted["subject"], extracted["relation"],
+                                         extracted["object"], method="active_learning")
+            if fact:
+                saved.append(fact)
+        if saved:
+            self.core._last_statement = dict(saved[0])
+            text = "; ".join(self.core._fact_to_text(f) for f in saved)
             return self._continue_or_finish(
-                user_text,
-                f"[DUL] Я запомнила: {extracted['subject']} "
-                f"{extracted['relation']} {extracted['object']}."
+                user_text, f"[DUL] Я запомнила: {text}.",
+                taught={concept} | {f["source"] for f in saved}
             )
 
         captured = self.core._capture_object_teaching(concept, user_text)
         if captured:
             return self._continue_or_finish(
                 user_text,
-                f"[DUL] Спасибо, я запомнила: «{concept}» — это {user_text.strip()}."
+                f"[DUL] Спасибо, я запомнила: «{concept}» — это {user_text.strip()}.",
+                taught={concept}
             )
 
         return f"[DUL] Я не смогла сохранить объяснение «{concept}». Попробуй иначе?"
 
-    def _continue_or_finish(self, user_text: str, base_response: str) -> str:
+    def _continue_or_finish(self, user_text: str, base_response: str, taught=None) -> str:
         """Проверяет глубину цепочки уточняющих вопросов и либо продолжает
         (спрашивая про следующее незнакомое слово), либо завершает."""
         if self._question_depth >= MAX_QUESTION_DEPTH:
             self._question_depth = 0
             return base_response
 
-        new_unknown = self.core._extract_unknown_words(user_text)
+        taught_norm = {str(t).lower() for t in (taught or set())}
+        new_unknown = [w for w in self.core._extract_unknown_words(user_text)
+                       if w.lower() not in taught_norm
+                       and self.core._canonical_concept(w) not in taught_norm]
         if new_unknown:
             next_concept = new_unknown[0]
             self._pending_concept = {"concept": next_concept, "asked_at": time.time()}

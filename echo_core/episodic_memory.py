@@ -30,7 +30,7 @@ class EpisodicMemory:
     DECAY_INTERVAL_SEC = 3600     # перерасчёт весов — раз в час
 
     # --- Параметры буфера записи ---
-    BUFFER_FLUSH_INTERVAL_SEC = 600   # 10 минут
+    BUFFER_FLUSH_INTERVAL_SEC = 30    # было 10 мин: при закрытии окна раньше эпизоды терялись
     BUFFER_FLUSH_THRESHOLD = 50       # сброс при накоплении 50 эпизодов
     BUFFER_HARD_LIMIT = 500           # при превышении — принудительная sync-запись
 
@@ -114,14 +114,23 @@ class EpisodicMemory:
             return []
         self.flush()
 
-        if self.db.fts5_available():
-            rows = self.db.fetchall(
-                "SELECT e.id, e.user_text, e.echo_response, e.importance, e.weight "
-                "FROM episodic_fts f JOIN episodic_log e ON e.id = f.rowid "
-                "WHERE episodic_fts MATCH ? ORDER BY bm25(episodic_fts) LIMIT ?",
-                (query, limit)
-            )
-        else:
+        import re as _re
+        tokens = [t for t in _re.findall(r"\w+", query.lower()) if len(t) >= 2]
+        rows = None
+        if self.db.fts5_available() and tokens:
+            # Сырой текст ломает синтаксис MATCH («?», «-», кавычки) — экранируем
+            fts_query = " OR ".join(f'"{t}"*' for t in tokens)
+            try:
+                rows = self.db.fetchall(
+                    "SELECT e.id, e.user_text, e.echo_response, e.importance, e.weight "
+                    "FROM episodic_fts f JOIN episodic_log e ON e.id = f.rowid "
+                    "WHERE episodic_fts MATCH ? ORDER BY bm25(episodic_fts) LIMIT ?",
+                    (fts_query, limit)
+                )
+            except Exception as e:
+                self.logger.warning(f"FTS-поиск не удался ({e}), использую LIKE.")
+                rows = None
+        if rows is None:
             like = f"%{query}%"
             rows = self.db.fetchall(
                 "SELECT id, user_text, echo_response, importance, weight "
@@ -204,6 +213,11 @@ class EpisodicMemory:
     def stop(self) -> None:
         """Останавливает фоновые потоки и сбрасывает буфер."""
         self._stop_event.set()
+        for t in (self._writer_thread, self._decay_thread):
+            if t and t.is_alive() and t is not threading.current_thread():
+                t.join(timeout=2.0)
+        self._writer_thread = None
+        self._decay_thread = None
         self.flush()
         self.logger.info("EpisodicMemory остановлена.")
 
