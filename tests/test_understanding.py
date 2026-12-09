@@ -106,6 +106,14 @@ def test_pending_teaching_does_not_consume_unrelated_turn():
     assert not core.dialogue_controller.pending_teach.is_active()
     core.shutdown()
 
+    # Короткий ответ-фрагмент должен связываться с вопросом через указательное местоимение.
+    core = EchoCore()
+    core.generate_response("Что такое ксенофит?")
+    fragment = core.generate_response("Это растение")
+    assert "ксенофит" in fragment.lower(), fragment
+    assert not core.dialogue_controller.pending_teach.is_active()
+    core.shutdown()
+
 
 if __name__ == "__main__":
     for t in (test_social_and_self, test_feelings_and_user_model, test_preferences_form_character,
