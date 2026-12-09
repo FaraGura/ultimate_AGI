@@ -91,9 +91,26 @@ def test_does_not_hijack_facts():
     core.shutdown()
 
 
+
+def test_pending_teaching_does_not_consume_unrelated_turn():
+    core = EchoCore()
+    core.generate_response("Что такое ксенофит?")
+    assert core.dialogue_controller.pending_teach.is_active()
+
+    unrelated = core.generate_response("Вчера я купил новый чайник")
+    assert "ксенофит" not in unrelated.lower(), unrelated
+    assert core.dialogue_controller.pending_teach.is_active(), "Посторонняя реплика не должна закрывать ожидание"
+
+    explanation = core.generate_response("Ксенофит — это растение")
+    assert "ксенофит" in explanation.lower(), explanation
+    assert not core.dialogue_controller.pending_teach.is_active()
+    core.shutdown()
+
+
 if __name__ == "__main__":
     for t in (test_social_and_self, test_feelings_and_user_model, test_preferences_form_character,
-              test_causes_and_predictions, test_context_and_honest_fallback, test_does_not_hijack_facts):
+              test_causes_and_predictions, test_context_and_honest_fallback, test_does_not_hijack_facts,
+              test_pending_teaching_does_not_consume_unrelated_turn):
         t()
         print(f"✅ {t.__name__}")
     print("\n=== Эхо понимает, а не ищет слова ===")
