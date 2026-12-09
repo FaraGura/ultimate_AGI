@@ -43,6 +43,11 @@ class PendingTeach:
         if not self._pending_concept:
             return None
 
+        # Явная просьба не обучать/не сохранять прерывает активный урок.
+        if act == "META_COMMAND":
+            self.cancel()
+            return "[DUL] Хорошо, не буду превращать эту реплику в урок."
+
         # Вопрос прерывает цепочку обучения — пусть обрабатывается обычным путём
         if act == "QUESTION" or user_text.strip().endswith("?"):
             self._pending_concept = None
