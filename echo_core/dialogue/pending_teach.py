@@ -101,8 +101,13 @@ class PendingTeach:
         # Связываем указательное "это" с ожидаемым понятием через Frame, а не шаблон фразы.
         try:
             frame = self.core.understanding.sem.parser.parse(user_text)
-            if frame.deictic and frame.nominal is not None:
-                definition = frame.nominal.lemma
+            if frame.deictic:
+                # В коротком фрагменте «Это растение» парсер может поместить
+                # существительное в subj, а не в nominal.
+                referent = frame.nominal or frame.subj
+                definition = referent.lemma if referent is not None else None
+                if not definition:
+                    return None
                 self._pending_concept = None
                 if self.core._capture_object_teaching(concept, definition):
                     return self._continue_or_finish(
