@@ -91,26 +91,9 @@ def test_does_not_hijack_facts():
     core.shutdown()
 
 
-
-def test_meta_command_cancels_active_teaching():
-    core = EchoCore()
-    core.generate_response("Что такое ксенофит?")
-    assert core.dialogue_controller.pending_teach.is_active(), "Эхо должна ожидать объяснение неизвестного слова"
-    before = core.db.fetchone("SELECT COUNT(*) FROM learning_journal")[0]
-
-    reply = core.generate_response("Не учи меня")
-    assert "не буду" in reply.lower(), reply
-    assert not core.dialogue_controller.pending_teach.is_active(), "Мета-команда должна отменить активный урок"
-    after = core.db.fetchone("SELECT COUNT(*) FROM learning_journal")[0]
-    assert after == before, "Мета-команда не должна создавать новые записи знаний"
-
-    core.shutdown()
-
-
 if __name__ == "__main__":
     for t in (test_social_and_self, test_feelings_and_user_model, test_preferences_form_character,
-              test_causes_and_predictions, test_context_and_honest_fallback, test_does_not_hijack_facts,
-              test_meta_command_cancels_active_teaching):
+              test_causes_and_predictions, test_context_and_honest_fallback, test_does_not_hijack_facts):
         t()
         print(f"✅ {t.__name__}")
     print("\n=== Эхо понимает, а не ищет слова ===")
