@@ -48,53 +48,75 @@ class PendingTeach:
             self._pending_concept = None
             return None
 
+        # Ожидание объяснения — это контекст, а не право перехватывать любую следующую реплику.
+        # Принимаем только утверждения, семантически относящиеся к ожидаемому понятию.
         return self._process_teaching(user_text)
 
-    def _process_teaching(self, user_text: str) -> str:
+    def _matches_concept(self, candidate: str, concept: str) -> bool:
+        if not candidate or not concept:
+            return False
+        left = self.core._canonical_concept(candidate)
+        right = self.core._canonical_concept(concept)
+        return left == right or self.core._same_lemma(left, right)
+
+    def _process_teaching(self, user_text: str) -> Optional[str]:
         concept = self._pending_concept.get("concept")
         reply_lower = user_text.lower().strip()
         is_refusal = reply_lower in REFUSAL_REPLIES
         is_confirmation_only = reply_lower in CONFIRMATION_ONLY_REPLIES
-        self._pending_concept = None
 
         if is_refusal:
-            self._question_depth = 0
+            self.cancel()
             return "[DUL] Хорошо, не буду настаивать. Расскажешь, когда будешь готов."
 
         if is_confirmation_only:
             return "[DUL] Я ждала объяснение, а не подтверждение. Можешь описать словами?"
 
         if not concept:
-            return "[DUL] Я ждала объяснение, а не подтверждение. Можешь описать словами?"
+            return None
 
-        if len(user_text.split()) > 15 and not re.search(
-            r"это|значит|называется|имеет|является", user_text.lower()
-        ):
-            return "[DUL] Это слишком длинное объяснение. Попробуй короче, например 'X — это Y'."
+        matched = [
+            item for item in self.knowledge_extractor.extract_all(user_text)
+            if self._matches_concept(item.get("subject", ""), concept)
+        ]
 
-        saved = []
-        for extracted in self.knowledge_extractor.extract_all(user_text):
-            fact = self.core._learn_fact(extracted["subject"], extracted["relation"],
-                                         extracted["object"], method="active_learning")
-            if fact:
-                saved.append(fact)
-        if saved:
-            self.core._last_statement = dict(saved[0])
-            text = "; ".join(self.core._fact_to_text(f) for f in saved)
-            return self._continue_or_finish(
-                user_text, f"[DUL] Я запомнила: {text}.",
-                taught={concept} | {f["source"] for f in saved}
-            )
+        if matched:
+            self.cancel()
+            saved = []
+            for extracted in matched:
+                fact = self.core._learn_fact(extracted["subject"], extracted["relation"],
+                                             extracted["object"], method="active_learning")
+                if fact:
+                    saved.append(fact)
+            if saved:
+                self.core._last_statement = dict(saved[0])
+                text = "; ".join(self.core._fact_to_text(f) for f in saved)
+                return self._continue_or_finish(
+                    user_text, f"[DUL] Я запомнила: {text}.",
+                    taught={concept} | {f["source"] for f in saved}
+                )
+            return f"[DUL] Не получилось сохранить объяснение «{concept}»."
 
-        captured = self.core._capture_object_teaching(concept, user_text)
-        if captured:
-            return self._continue_or_finish(
-                user_text,
-                f"[DUL] Спасибо, я запомнила: «{concept}» — это {user_text.strip()}.",
-                taught={concept}
-            )
+        # «Это растение» может быть ответом-фрагментом на только что заданный вопрос.
+        # Связываем указательное "это" с ожидаемым понятием через Frame, а не шаблон фразы.
+        try:
+            frame = self.core.understanding.sem.parser.parse(user_text)
+            if frame.deictic and frame.nominal is not None:
+                definition = frame.nominal.lemma
+                self.cancel()
+                if self.core._capture_object_teaching(concept, definition):
+                    return self._continue_or_finish(
+                        user_text,
+                        f"[DUL] Спасибо, я поняла: «{concept}» — это {definition}.",
+                        taught={concept}
+                    )
+                return f"[DUL] Не получилось сохранить объяснение «{concept}»."
+        except Exception as e:
+            self.core.logger.debug(f"[DUL] Не удалось связать ответ с ожидаемым понятием: {e}")
 
-        return f"[DUL] Я не смогла сохранить объяснение «{concept}». Попробуй иначе?"
+        # Не совпало с ожидаемым понятием: не присваиваем реплику уроку.
+        # Оставляем ожидание доступным для последующего ответа по теме.
+        return None
 
     def _continue_or_finish(self, user_text: str, base_response: str, taught=None) -> str:
         """Проверяет глубину цепочки уточняющих вопросов и либо продолжает
