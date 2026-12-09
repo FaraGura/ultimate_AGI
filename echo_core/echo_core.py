@@ -894,6 +894,14 @@ class EchoCore:
             self._remember_episode(user_text, dialogue_response, frame, act)
             return dialogue_response
 
+        # Мета-команда о границах обучения должна быть обработана до извлечения фактов.
+        if act == "META_COMMAND":
+            self.dialogue_controller.pending_teach.cancel()
+            response = "[DUL] Хорошо, не буду превращать эту реплику в урок."
+            self._note("dialogue")
+            self._remember_episode(user_text, response, frame, act)
+            return response
+
         if not self._teaching_by_ai and self.review.pending:
             answer = self.review.handle_answer(user_text, FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE)
             if answer:
