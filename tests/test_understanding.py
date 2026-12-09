@@ -96,16 +96,14 @@ def test_meta_command_cancels_active_teaching():
     core = EchoCore()
     core.generate_response("Что такое ксенофит?")
     assert core.dialogue_controller.pending_teach.is_active(), "Эхо должна ожидать объяснение неизвестного слова"
+    before = core.db.fetchone("SELECT COUNT(*) FROM learning_journal")[0]
 
     reply = core.generate_response("Не учи меня")
     assert "не буду" in reply.lower(), reply
     assert not core.dialogue_controller.pending_teach.is_active(), "Мета-команда должна отменить активный урок"
+    after = core.db.fetchone("SELECT COUNT(*) FROM learning_journal")[0]
+    assert after == before, "Мета-команда не должна создавать новые записи знаний"
 
-    rows = core.db.fetchall(
-        "SELECT subject, relation, object FROM learning_journal WHERE source_text LIKE ?",
-        ("%Не учи меня%",)
-    )
-    assert not rows, rows
     core.shutdown()
 
 
