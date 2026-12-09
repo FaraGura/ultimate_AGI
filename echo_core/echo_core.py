@@ -687,7 +687,10 @@ class EchoCore:
             return self._understand_and_respond(user_text)
         try:
             mind.begin(user_text)
-            early = mind.perceive(user_text)
+            # Команда, ограничивающая обучение, не является оценкой предыдущего ответа.
+            from echo_core.dialogue_layer.speech_act import SpeechActClassifier
+            act = SpeechActClassifier().classify(user_text)
+            early = None if act == "META_COMMAND" else mind.perceive(user_text)
         except Exception as e:
             self.logger.error(f"[Разум] perceive: {e}", exc_info=True)
             early = None
