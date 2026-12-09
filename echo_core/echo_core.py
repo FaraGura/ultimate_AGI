@@ -687,10 +687,7 @@ class EchoCore:
             return self._understand_and_respond(user_text)
         try:
             mind.begin(user_text)
-            # Команда, ограничивающая обучение, не является оценкой предыдущего ответа.
-            from echo_core.dialogue_layer.speech_act import SpeechActClassifier
-            act = SpeechActClassifier().classify(user_text)
-            early = None if act == "META_COMMAND" else mind.perceive(user_text)
+            early = mind.perceive(user_text)
         except Exception as e:
             self.logger.error(f"[Разум] perceive: {e}", exc_info=True)
             early = None
@@ -896,14 +893,6 @@ class EchoCore:
             self._note("dialogue")
             self._remember_episode(user_text, dialogue_response, frame, act)
             return dialogue_response
-
-        # Мета-команда о границах обучения должна быть обработана до извлечения фактов.
-        if act == "META_COMMAND":
-            self.dialogue_controller.pending_teach.cancel()
-            response = "[DUL] Хорошо, не буду превращать эту реплику в урок."
-            self._note("dialogue")
-            self._remember_episode(user_text, response, frame, act)
-            return response
 
         if not self._teaching_by_ai and self.review.pending:
             answer = self.review.handle_answer(user_text, FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE)
