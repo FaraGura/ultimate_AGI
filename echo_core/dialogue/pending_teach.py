@@ -81,7 +81,7 @@ class PendingTeach:
         ]
 
         if matched:
-            self.cancel()
+            self._pending_concept = None
             saved = []
             for extracted in matched:
                 fact = self.core._learn_fact(extracted["subject"], extracted["relation"],
@@ -103,7 +103,7 @@ class PendingTeach:
             frame = self.core.understanding.sem.parser.parse(user_text)
             if frame.deictic and frame.nominal is not None:
                 definition = frame.nominal.lemma
-                self.cancel()
+                self._pending_concept = None
                 if self.core._capture_object_teaching(concept, definition):
                     return self._continue_or_finish(
                         user_text,
