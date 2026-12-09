@@ -300,6 +300,10 @@ class Understanding:
         low = t.lower().strip()
         bare = low.rstrip(".!?, ")
         core = self.core
+        # Мета-команда о границах обучения не является ни фактом, ни материалом урока.
+        from echo_core.dialogue_layer.speech_act import SpeechActClassifier
+        if SpeechActClassifier().classify(t) == "META_COMMAND":
+            return None, None
         if core.dialogue_controller.has_pending_expectation() or core.review.pending:
             return None, None
         from echo_core.echo_core import FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE
