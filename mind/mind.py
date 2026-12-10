@@ -125,8 +125,10 @@ class Mind:
         if verdict is None:
             if self._confused(words, neg) and len(words) <= 4:
                 return self._explain_by_steps(last)
-            self.rel.update(last.mechanism, last.mode, True, IMPLICIT_OK)   # прошло без возражений
-            last.outcome = "ok"
+            # Отсутствие возражения не является подтверждением.
+            # Собеседник мог сменить тему, сообщить новый факт или просто продолжить разговор.
+            # Не повышаем надёжность механизма и не закрываем оценку как успешную.
+            last.outcome = "unresolved"
             self.log.save(last)
             return None
 
