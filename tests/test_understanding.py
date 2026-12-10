@@ -101,6 +101,22 @@ def test_reflection_is_not_promoted_to_fact():
         "WHERE subject='кит' AND relation='IS_A' AND object='рыба' AND status='active'"
     )
     assert row[0] == 0, "Предположение не должно становиться подтверждённым фактом"
+
+    # Но само мнение должно остаться в эпизодической памяти.
+    core.episodic.flush()
+    episode = core.db.fetchone(
+        "SELECT COUNT(*) FROM episodic_log WHERE user_text LIKE ?",
+        ("%По-моему, кит — рыба%",)
+    )
+    assert episode[0] > 0, "Мнение нельзя терять: оно остаётся опытом диалога"
+
+    # И оно не должно маскироваться под наблюдение о реальном личном опыте.
+    observation = core.db.fetchone(
+        "SELECT COUNT(*) FROM observations WHERE relation_type='personal_experience' "
+        "AND context LIKE ?",
+        ("%По-моему, кит — рыба%",)
+    )
+    assert observation[0] == 0, "Мнение не должно попадать в индукцию как личный опыт"
     core.shutdown()
 
 def test_pending_teaching_does_not_consume_unrelated_turn():
