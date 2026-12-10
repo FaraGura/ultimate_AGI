@@ -931,7 +931,10 @@ class EchoCore:
             self._remember_episode(user_text, response, frame, act)
             return response
 
-        if not user_text.strip().endswith("?") and act != "QUESTION":
+        # Мнение/гипотеза не становится фактом только потому, что парсер
+        # смог выделить из неё субъект и отношение. Сохраняем сам ход беседы,
+        # но не повышаем его до знания без отдельной проверки.
+        if not user_text.strip().endswith("?") and act not in ("QUESTION", "REFLECTION"):
             if len(user_text.split()) <= 15 or re.search(r"это|значит|называется|имеет|является", user_text.lower()):
                 saved = []
                 for extracted in self.knowledge_extractor.extract_all(user_text):
