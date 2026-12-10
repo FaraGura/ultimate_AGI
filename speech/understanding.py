@@ -146,6 +146,7 @@ class Understanding:
         except Exception:
             self.wm = None
         self._initiative_done: set = set()
+        self._current_turn_act = "UNKNOWN"
 
     # ═════════════ Морфология ═════════════
     def _parses(self, word: str):
@@ -298,6 +299,12 @@ class Understanding:
             return None, None
         self.affect.tick()
         low = t.lower().strip()
+        # Классифицируем всю реплику до разбиения на предложения/части:
+        # вводное «по-моему» должно влиять и на следующую за ним часть.
+        try:
+            self._current_turn_act = self.core.episode_builder.speech_act.classify(t)
+        except Exception:
+            self._current_turn_act = "UNKNOWN"
         bare = low.rstrip(".!?, ")
         core = self.core
         if core.dialogue_controller.has_pending_expectation() or core.review.pending:
@@ -371,10 +378,7 @@ class Understanding:
         # а не утверждение, которое можно сразу записать как установленный факт.
         # Реплика останется в эпизодической памяти; прямое обучение из неё
         # должно пройти отдельную проверку гипотезы.
-        try:
-            act = self.core.episode_builder.speech_act.classify(text)
-        except Exception:
-            act = "UNKNOWN"
+        act = getattr(self, "_current_turn_act", "UNKNOWN")
         if act == "REFLECTION":
             return None
 
