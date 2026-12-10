@@ -76,7 +76,7 @@ class Action:
     confidence: float = 1.0
     decision: Dict = field(default_factory=dict)
     thoughts: List[str] = field(default_factory=list)
-    outcome: str = "pending"           # pending / ok / confirmed / corrected
+    outcome: str = "pending"           # pending / unresolved / ok / confirmed / corrected
     id: Optional[int] = None
     ts: float = field(default_factory=time.time)
 
