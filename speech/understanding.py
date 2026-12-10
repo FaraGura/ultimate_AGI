@@ -403,7 +403,8 @@ class Understanding:
 
         # Конкретные события сохраняются в эпизодической памяти отдельно
         # от общих знаний. Мнения сюда не попадают: REFLECTION остановлен выше.
-        if f.act == "statement" and act != "REFLECTION":
+        if (f.act == "statement" and act != "REFLECTION"
+                and not any(k in f.sub for k in ("condition", "purpose"))):
             event_reply = self._episode_statement(text)
             if event_reply is not None:
                 return event_reply
