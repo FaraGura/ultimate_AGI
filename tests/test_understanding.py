@@ -119,6 +119,24 @@ def test_reflection_is_not_promoted_to_fact():
     assert observation[0] == 0, "Мнение не должно попадать в индукцию как личный опыт"
     core.shutdown()
 
+def test_concrete_events_are_recorded_but_reflections_are_not_events():
+    core = EchoCore()
+    core.generate_response("Вчера моя кошка разбила чашку")
+    event_count = core.db.fetchone(
+        "SELECT COUNT(*) FROM events WHERE source_text=?",
+        ("Вчера моя кошка разбила чашку",)
+    )[0]
+    assert event_count == 1, "Конкретное событие должно попасть в событийную память"
+
+    core.generate_response("По-моему, вчера моя кошка разбила чашку")
+    reflection_count = core.db.fetchone(
+        "SELECT COUNT(*) FROM events WHERE source_text=?",
+        ("По-моему, вчера моя кошка разбила чашку",)
+    )[0]
+    assert reflection_count == 0, "Предположение не должно записываться как пережитое событие"
+    core.shutdown()
+
+
 def test_pending_teaching_does_not_consume_unrelated_turn():
     core = EchoCore()
     core.generate_response("Что такое ксенофит?")
@@ -144,7 +162,9 @@ def test_pending_teaching_does_not_consume_unrelated_turn():
 
 if __name__ == "__main__":
     for t in (test_social_and_self, test_feelings_and_user_model, test_preferences_form_character,
-              test_causes_and_predictions, test_context_and_honest_fallback, test_does_not_hijack_facts, test_reflection_is_not_promoted_to_fact,
+              test_causes_and_predictions, test_context_and_honest_fallback, test_does_not_hijack_facts,
+              test_reflection_is_not_promoted_to_fact,
+              test_concrete_events_are_recorded_but_reflections_are_not_events,
               test_pending_teaching_does_not_consume_unrelated_turn):
         t()
         print(f"✅ {t.__name__}")
