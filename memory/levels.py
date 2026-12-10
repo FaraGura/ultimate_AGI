@@ -195,6 +195,10 @@ class MemoryLevels:
         if verb is None:
             return None
         past = "past" in verb.tag
+        # Будущее и условные сценарии — не произошедшие события.
+        # Для них позже нужен отдельный слой планов/прогнозов.
+        if "futr" in verb.tag:
+            return None
         if not past and not when:
             return None          # «кошка ловит мышей» — общее знание, не эпизод
         if verb.normal_form in ("быть", "являться", "называться", "звать", "мочь", "уметь"):
