@@ -85,7 +85,7 @@ def test_context_and_honest_fallback():
 def test_does_not_hijack_facts():
     core = EchoCore()
     a = talk(core, "Кит это млекопитающее", "Птица летает при помощи крыльев", "Кит млекопитающее?")
-    assert a[0].startswith("[DUL] Я запомнила"), a[0]
+    assert a[0].startswith("[DUL] Поняла."), a[0]
     assert "причин" not in a[1], a[1]
     assert a[2].startswith("[ВЫВОД] Да"), a[2]
     core.shutdown()
