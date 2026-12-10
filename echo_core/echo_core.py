@@ -1140,7 +1140,9 @@ class EchoCore:
             return None
         if not frame or not frame.get("action"):
             return frame
-        if act == "QUESTION" or user_text.strip().endswith("?"):
+        # Вопросы и мнения остаются частью эпизода, но не должны
+        # автоматически становиться наблюдениями о мире/личном опыте.
+        if act in ("QUESTION", "REFLECTION") or user_text.strip().endswith("?"):
             return frame
         actor = (frame.get("actor") or "user").strip()
         target = (frame.get("object") or frame.get("action")).strip()
@@ -1159,7 +1161,9 @@ class EchoCore:
     def _remember_episode(self, user_text: str, response: str, frame: Optional[dict], act: str) -> None:
         importance = self._episode_importance(frame, act)
         self.memory.remember_episode(user_text, response, importance=importance)
-        if frame and frame.get("action"):
+        # Сохраняем сам эпизод независимо от речевого акта.
+        # Но из одного высказанного мнения нельзя выводить закономерность мира.
+        if frame and frame.get("action") and act != "REFLECTION":
             try:
                 self._trigger_induction(frame)
             except Exception as e:
