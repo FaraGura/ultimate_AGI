@@ -945,17 +945,16 @@ class EchoCore:
                     parts = []
                     if positives:
                         self._last_statement = dict(positives[0])
-                        parts.append("Я запомнила: " + "; ".join(self._fact_to_text(f) for f in positives) + ".")
+                        # Знание сохраняется в фоне. Не превращаем каждое утверждение
+                        # собеседника в объявление «я запомнила» — это ломает естественный диалог.
                         for f in positives:
                             note = self.awareness.contradiction_note(f)
                             if note:
                                 parts.append(note.strip())
                     for f in negatives:
                         if f.get("corrected"):
-                            parts.append(f"Поняла: {self._fact_to_text(f)}. Я исправила свою память.")
-                        else:
-                            parts.append(f"Поняла и запомнила: {self._fact_to_text(f)}.")
-                    response = "[DUL] " + " ".join(parts)
+                            parts.append(f"Поняла: {self._fact_to_text(f)}. Я поправила прежнее представление.")
+                    response = "[DUL] " + (" ".join(parts) if parts else "Поняла.")
                     self._note("learning")
                     self._remember_episode(user_text, response, frame, "TEACHING")
                     return response
