@@ -367,6 +367,17 @@ class Understanding:
         return r
 
     def _interpret_inner(self, f, text: str) -> Optional[str]:
+        # «Я думаю / по-моему / мне кажется» — это обозначение позиции,
+        # а не утверждение, которое можно сразу записать как установленный факт.
+        # Реплика останется в эпизодической памяти; прямое обучение из неё
+        # должно пройти отдельную проверку гипотезы.
+        try:
+            act = self.core.episode_builder.speech_act.classify(text)
+        except Exception:
+            act = "UNKNOWN"
+        if act == "REFLECTION":
+            return None
+
         sem = self.sem
         mind = getattr(self.core, "mind", None)
         if mind is not None:
