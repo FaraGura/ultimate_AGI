@@ -134,6 +134,20 @@ def test_concrete_events_are_recorded_but_reflections_are_not_events():
         ("По-моему, вчера моя кошка разбила чашку",)
     )[0]
     assert reflection_count == 0, "Предположение не должно записываться как пережитое событие"
+
+    core.generate_response("Завтра моя кошка разобьёт чашку")
+    future_count = core.db.fetchone(
+        "SELECT COUNT(*) FROM events WHERE source_text=?",
+        ("Завтра моя кошка разобьёт чашку",)
+    )[0]
+    assert future_count == 0, "Будущее событие не должно записываться как уже произошедшее"
+
+    core.generate_response("Если кошка разобьёт чашку, я расстроюсь")
+    conditional_count = core.db.fetchone(
+        "SELECT COUNT(*) FROM events WHERE source_text=?",
+        ("Если кошка разобьёт чашку, я расстроюсь",)
+    )[0]
+    assert conditional_count == 0, "Условный сценарий не должен попадать в память пережитых событий"
     core.shutdown()
 
 
