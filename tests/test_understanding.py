@@ -92,6 +92,17 @@ def test_does_not_hijack_facts():
 
 
 
+
+def test_reflection_is_not_promoted_to_fact():
+    core = EchoCore()
+    core.generate_response("По-моему, кит — рыба")
+    row = core.db.fetchone(
+        "SELECT COUNT(*) FROM learning_journal "
+        "WHERE subject='кит' AND relation='IS_A' AND object='рыба' AND status='active'"
+    )
+    assert row[0] == 0, "Предположение не должно становиться подтверждённым фактом"
+    core.shutdown()
+
 def test_pending_teaching_does_not_consume_unrelated_turn():
     core = EchoCore()
     core.generate_response("Что такое ксенофит?")
@@ -117,7 +128,7 @@ def test_pending_teaching_does_not_consume_unrelated_turn():
 
 if __name__ == "__main__":
     for t in (test_social_and_self, test_feelings_and_user_model, test_preferences_form_character,
-              test_causes_and_predictions, test_context_and_honest_fallback, test_does_not_hijack_facts,
+              test_causes_and_predictions, test_context_and_honest_fallback, test_does_not_hijack_facts, test_reflection_is_not_promoted_to_fact,
               test_pending_teaching_does_not_consume_unrelated_turn):
         t()
         print(f"✅ {t.__name__}")
