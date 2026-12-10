@@ -22,7 +22,7 @@ from typing import Dict, List, Optional
 from echo_core.causal_graph import normalize
 
 from mind.actions import INTENTS, MECHANISMS, Action, ActionLog, Step
-from mind.consequences import IMPLICIT_OK, Reliability, classify_feedback, decide, percent
+from mind.consequences import Reliability, classify_feedback, decide, percent
 from mind.deliberation import Deliberation
 from mind.lexicon import Lexicon
 from mind.planner import Planner
