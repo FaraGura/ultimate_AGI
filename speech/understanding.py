@@ -275,6 +275,15 @@ class Understanding:
         """«А она умеет плавать?» → «А кошка умеет плавать?» (если речь шла о кошке)."""
         if not self.topic or not self.morph or " " in self.topic:
             return text
+        # Один текущий topic может разрешить только одну однозначную ссылку.
+        # Если в реплике несколько местоимений третьего лица, они могут
+        # обозначать разных участников — не подменяем их одним и тем же объектом.
+        third_person_refs = re.findall(
+            r"\\b(он|она|оно|они|его|её|ее|ему|ей|им|него|неё|нее|них|нему|ней|ним|ними)\\b",
+            text.lower(),
+        )
+        if len(third_person_refs) != 1:
+            return text
         tag = self.morph.parse(self.topic)[0].tag
         gender = "plur" if tag.number == "plur" else tag.gender
         out = text
