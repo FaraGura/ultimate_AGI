@@ -304,17 +304,16 @@ class Understanding:
         # ошибочно подавляет обучение из следующих самостоятельных предложений.
         classifier = self.core.episode_builder.speech_act
         sentences = [s.strip() for s in re.split(r"(?<=[.!?;])\s+", t) if s.strip()]
-        clause_entries = []
+        sentence_entries = []
         for sentence in sentences:
             try:
                 sentence_act = classifier.classify(sentence)
             except Exception:
                 sentence_act = "UNKNOWN"
-            clause_entries.extend(
-                (c.strip(), sentence_act)
-                for c in re.split(r"[,!?;]+", sentence)
-                if c.strip()
-            )
+            suffix = sentence[-1] if sentence[-1:] in ".!?;" else ""
+            body = sentence[:-1] if suffix else sentence
+            clauses = [c.strip() for c in re.split(r"[,!?;]+", body) if c.strip()]
+            sentence_entries.append((clauses, suffix, sentence_act))
         self._current_turn_act = "UNKNOWN"
         bare = low.rstrip(".!?, ")
         core = self.core
@@ -333,53 +332,46 @@ class Understanding:
             self.persons.touch()
         self._turn_neg = set()
 
-        parts, consumed = [], []
-        for c, _sentence_act in clause_entries:
-            gesture = self._social(c)
-            if gesture:
-                self.core._note("social", detail=gesture)
-                parts.append(self._react_social(gesture))
-                consumed.append(c)
-        rest_entries = [
-            (c, act) for c, act in clause_entries
-            if c not in consumed and c.lower() not in
-            (self.self_name, self.display_name.lower())
-        ]
-        rest_clauses = [c for c, _act in rest_entries]
+        parts, consumed = [], set()
+        for sentence_index, (clauses, _suffix, _sentence_act) in enumerate(sentence_entries):
+            for clause_index, clause in enumerate(clauses):
+                gesture = self._social(clause)
+                if gesture:
+                    self.core._note("social", detail=gesture)
+                    parts.append(self._react_social(gesture))
+                    consumed.add((sentence_index, clause_index))
+
+        # Каждое самостоятельное предложение получает собственный Frame.
+        # Иначе два простых предложения с одинаковым речевым актом склеиваются
+        # в один текст, а Parser видит только одну из пропозиций.
+        frames = []
+        for sentence_index, (clauses, suffix, sentence_act) in enumerate(sentence_entries):
+            remaining = [
+                clause for clause_index, clause in enumerate(clauses)
+                if (sentence_index, clause_index) not in consumed
+                and clause.lower() not in (self.self_name, self.display_name.lower())
+            ]
+            if not remaining:
+                continue
+            clause_text = ", ".join(remaining)
+            clause_text = clause_text.rstrip()
+            if suffix:
+                clause_text += suffix
+            frames.append((self.sem.parser.parse(clause_text), clause_text, sentence_act))
+
         replies, leftovers = [], []
-        if rest_clauses:
-            q = t.endswith("?")
-            whole = ", ".join(rest_clauses) + ("?" if q else "")
-            f = self.sem.parser.parse(whole)
-            acts = {act for _clause, act in rest_entries}
-            if len(acts) > 1:
-                # При разных речевых актах нельзя объединять предложения в один
-                # Frame: у каждого предложения собственная модальность/намерение.
-                frames = [
-                    (self.sem.parser.parse(c + ("?" if q and i == len(rest_entries) - 1 else "")),
-                     c + ("?" if q and i == len(rest_entries) - 1 else ""), act)
-                    for i, (c, act) in enumerate(rest_entries)
-                ]
-            elif f.sub or len(rest_clauses) == 1:
-                frames = [(f, whole, rest_entries[0][1])]
-            else:
-                frames = [
-                    (self.sem.parser.parse(c + ("?" if q and i == len(rest_entries) - 1 else "")),
-                     c + ("?" if q and i == len(rest_entries) - 1 else ""), act)
-                    for i, (c, act) in enumerate(rest_entries)
-                ]
-            for fr, ct, frame_act in frames:
-                self._current_turn_act = frame_act
-                try:
-                    r = self._interpret(fr, ct)
-                except Exception as e:
-                    self.core.logger.error(f"[Понимание] {ct!r}: {e}", exc_info=True)
-                    r = None
-                if r is None:
-                    leftovers.append(ct)
-                elif r:
-                    replies.append(r)
-            self._current_turn_act = "UNKNOWN"
+        for fr, ct, frame_act in frames:
+            self._current_turn_act = frame_act
+            try:
+                r = self._interpret(fr, ct)
+            except Exception as e:
+                self.core.logger.error(f"[Понимание] {ct!r}: {e}", exc_info=True)
+                r = None
+            if r is None:
+                leftovers.append(ct)
+            elif r:
+                replies.append(r)
+        self._current_turn_act = "UNKNOWN"
         closing = self._close_identity()
         if closing:
             replies.append(closing)
