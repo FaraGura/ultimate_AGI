@@ -1165,23 +1165,9 @@ class Understanding:
         ev = self.levels.parse_event(t)
         if not ev:
             return None
-        self.levels.remember_event(ev)
-        self.core._last_statement = None
-        story = self._you(ev["text"].strip(" .!"))
-        story = story[:1].lower() + story[1:]
-        parts = [f"Запомнила, что случилось: {story}."]
-        obj = ev.get("object")
-        if ev.get("result") and obj:
-            schemas = getattr(self.core, "schemas", None)
-            state = schemas._adj(ev["result"], obj) if schemas else ev["result"]
-            parts.append(f"Значит, теперь {obj} — {state}.")
-        if ev.get("object"):
-            self.set_topic(ev["object"])
-        elif ev.get("actor"):
-            self.set_topic(ev["actor"].split()[-1])
-        if ev["about_user"]:
-            self.affect.feel(+0.03, "ты рассказал мне о своей жизни")
-        return " ".join(parts)
+        # Единая точка обработки события: тот же путь используют и другие
+        # семантические механизмы. Не дублируем запись, реакцию и обновление темы.
+        return self.remember_event(ev)
 
     def _episode_query(self, t: str) -> Optional[str]:
         if not self.levels:
