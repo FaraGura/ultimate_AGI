@@ -708,6 +708,13 @@ class EchoCore:
             self.logger.error(f"[Разум] perceive: {e}", exc_info=True)
             early = None
         if early:
+            # Mind может ответить до основного речевого конвейера; участники
+            # этой реплики всё равно должны попасть в краткий контекст диалога.
+            try:
+                if self.understanding is not None:
+                    self.understanding.observe_dialogue_context(user_text)
+            except Exception as e:
+                self.logger.debug(f"[Контекст диалога] ранний ответ Mind: {e}")
             self.memory.remember_episode(user_text, early, importance=0.5)
             response = early
         else:
