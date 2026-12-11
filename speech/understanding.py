@@ -294,7 +294,7 @@ class Understanding:
             try:
                 tag = self.morph.parse(lemma)[0].tag if self.morph else None
                 gender = getattr(tag, "gender", "") if tag else ""
-                number = "plur" if getattr(tag, "number", "") == "plur" else "sing"
+                number = ref.number or ("plur" if getattr(tag, "number", "") == "plur" else "sing")
             except Exception:
                 gender, number = ref.gender or "", ref.number or "sing"
             self._referents.append({
@@ -311,7 +311,7 @@ class Understanding:
             try:
                 tag = self.morph.parse(lemma)[0].tag if self.morph else None
                 gender = getattr(tag, "gender", "") if tag else ""
-                number = "plur" if getattr(tag, "number", "") == "plur" else "sing"
+                number = ref.number or ("plur" if getattr(tag, "number", "") == "plur" else "sing")
             except Exception:
                 gender, number = ref.gender or "", ref.number or "sing"
             self._referents.append({
