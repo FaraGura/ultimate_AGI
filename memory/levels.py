@@ -334,16 +334,22 @@ class MemoryLevels:
         это закономерность, а не случай. Старые неважные эпизоды угасают."""
         made, faded = 0, 0
         rows = self.db.fetchall(
-            "SELECT actor, action, COALESCE(object,''), COUNT(*) n FROM events WHERE consolidated=0 "
-            "AND actor IS NOT NULL AND actor NOT IN ('ты','вы') GROUP BY actor, action, object HAVING n >= 3")
+            "SELECT actor, action, COALESCE(object,''), COUNT(DISTINCT day) n "
+            "FROM events WHERE consolidated=0 AND about_user=1 "
+            "AND actor IS NOT NULL AND actor NOT IN ('ты','вы') AND day IS NOT NULL AND day!='' "
+            "GROUP BY actor, action, object HAVING n >= 3")
         for actor, action, obj, n in rows:
-            kind = actor.split()[-1]      # «твоя кошка» → «кошка»
+            # Не стираем индивидуальность участника: «твоя кошка» не превращается
+            # автоматически в общее утверждение обо всех кошках.
             what = action + (" " + self.core.awareness._form(obj, "accs") if obj else "")
-            self.core._current_user_text = f"обобщила {n} похожих случаев: {kind} — {what}"
-            if self.core._learn_fact(kind, "CAN_DO", what, method="consolidated", confidence=0.7):
+            self.core._current_user_text = f"обобщила {n} похожих случаев: {actor} — {what}"
+            if self.core._learn_fact(actor, "CAN_DO", what, method="consolidated", confidence=0.7):
                 made += 1
-                self.db.execute("UPDATE events SET consolidated=1 WHERE actor=? AND action=? AND COALESCE(object,'')=?",
-                                (actor, action, obj))
+                self.db.execute(
+                    "UPDATE events SET consolidated=1 WHERE actor=? AND action=? "
+                    "AND COALESCE(object,'')=? AND about_user=1",
+                    (actor, action, obj)
+                )
         self.core._last_statement = None
         # угасание: каждый сон ослабляет эпизоды, кроме недавно вспоминавшихся
         self.db.execute("UPDATE events SET strength = strength * 0.9 WHERE consolidated=0")
