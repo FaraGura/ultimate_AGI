@@ -573,6 +573,14 @@ class EchoCore:
             self.memory.consolidate()
         except Exception as e:
             self.logger.error(f"Консолидация эпизодов во сне: {e}")
+        try:
+            event_result = self.levels.consolidate()
+            self.logger.info(
+                f"Консолидация событий: обобщено {event_result['generalized']}, "
+                f"угасло {event_result['faded']}"
+            )
+        except Exception as e:
+            self.logger.error(f"Консолидация событийной памяти во сне: {e}")
         report = self.review.sleep()
         try:
             self.understanding.affect.rest()
