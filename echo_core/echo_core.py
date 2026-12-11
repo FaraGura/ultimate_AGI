@@ -695,6 +695,9 @@ class EchoCore:
         # Стабильный ID на весь входящий ход: если один обработчик вызовется
         # повторно, событие не будет записано второй раз.
         self._current_turn_id = uuid.uuid4().hex
+        # Снимок нужен, чтобы post() отличал факт текущего хода от
+        # _last_statement, оставшегося после предыдущего вопроса/обучения.
+        self._turn_last_statement_before = self._last_statement
         mind = getattr(self, "mind", None)
         if mind is None or self._teaching_by_ai:
             return self._understand_and_respond(user_text)
