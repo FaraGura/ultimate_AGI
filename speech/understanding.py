@@ -1327,7 +1327,10 @@ class Understanding:
         self.history.append(("user", text))
         self.history.append(("echo", response))
         last = self.core._last_statement or {}
-        if last.get("source"):
+        previous = getattr(self.core, "_turn_last_statement_before", None)
+        # Последний факт относится к этой реплике только если ядро заменило
+        # его во время текущего хода. Иначе не переносим старую тему в новый диалог.
+        if last and last is not previous and last.get("source"):
             self.set_topic(last["source"])
         else:
             nouns = [self._lemma(w) for w in WORD_RE.findall(text.lower())
