@@ -299,12 +299,23 @@ class Understanding:
             return None, None
         self.affect.tick()
         low = t.lower().strip()
-        # Классифицируем всю реплику до разбиения на предложения/части:
-        # вводное «по-моему» должно влиять и на следующую за ним часть.
-        try:
-            self._current_turn_act = self.core.episode_builder.speech_act.classify(t)
-        except Exception:
-            self._current_turn_act = "UNKNOWN"
+        # Речевой акт имеет область действия внутри предложения, а не всей
+        # пользовательской реплики. Иначе одно «по-моему» в начале сообщения
+        # ошибочно подавляет обучение из следующих самостоятельных предложений.
+        classifier = self.core.episode_builder.speech_act
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?;])\\s+", t) if s.strip()]
+        clause_entries = []
+        for sentence in sentences:
+            try:
+                sentence_act = classifier.classify(sentence)
+            except Exception:
+                sentence_act = "UNKNOWN"
+            clause_entries.extend(
+                (c.strip(), sentence_act)
+                for c in re.split(r"[,!?;]+", sentence)
+                if c.strip()
+            )
+        self._current_turn_act = "UNKNOWN"
         bare = low.rstrip(".!?, ")
         core = self.core
         if core.dialogue_controller.has_pending_expectation() or core.review.pending:
@@ -323,27 +334,42 @@ class Understanding:
         self._turn_neg = set()
 
         parts, consumed = [], []
-        clauses = [c.strip() for c in re.split(r"[,.!?;]+", t) if c.strip()]
-        for c in clauses:
+        for c, _sentence_act in clause_entries:
             gesture = self._social(c)
             if gesture:
                 self.core._note("social", detail=gesture)
                 parts.append(self._react_social(gesture))
                 consumed.append(c)
-        rest_clauses = [c for c in clauses if c not in consumed and c.lower() not in
-                        (self.self_name, self.display_name.lower())]
+        rest_entries = [
+            (c, act) for c, act in clause_entries
+            if c not in consumed and c.lower() not in
+            (self.self_name, self.display_name.lower())
+        ]
+        rest_clauses = [c for c, _act in rest_entries]
         replies, leftovers = [], []
         if rest_clauses:
             q = t.endswith("?")
             whole = ", ".join(rest_clauses) + ("?" if q else "")
             f = self.sem.parser.parse(whole)
-            if f.sub or len(rest_clauses) == 1:
-                frames = [(f, whole)]
+            acts = {act for _clause, act in rest_entries}
+            if len(acts) > 1:
+                # При разных речевых актах нельзя объединять предложения в один
+                # Frame: у каждого предложения собственная модальность/намерение.
+                frames = [
+                    (self.sem.parser.parse(c + ("?" if q and i == len(rest_entries) - 1 else "")),
+                     c + ("?" if q and i == len(rest_entries) - 1 else ""), act)
+                    for i, (c, act) in enumerate(rest_entries)
+                ]
+            elif f.sub or len(rest_clauses) == 1:
+                frames = [(f, whole, rest_entries[0][1])]
             else:
-                frames = [(self.sem.parser.parse(c + ("?" if q and i == len(rest_clauses) - 1 else "")),
-                           c + ("?" if q and i == len(rest_clauses) - 1 else ""))
-                          for i, c in enumerate(rest_clauses)]
-            for fr, ct in frames:
+                frames = [
+                    (self.sem.parser.parse(c + ("?" if q and i == len(rest_entries) - 1 else "")),
+                     c + ("?" if q and i == len(rest_entries) - 1 else ""), act)
+                    for i, (c, act) in enumerate(rest_entries)
+                ]
+            for fr, ct, frame_act in frames:
+                self._current_turn_act = frame_act
                 try:
                     r = self._interpret(fr, ct)
                 except Exception as e:
@@ -353,6 +379,7 @@ class Understanding:
                     leftovers.append(ct)
                 elif r:
                     replies.append(r)
+            self._current_turn_act = "UNKNOWN"
         closing = self._close_identity()
         if closing:
             replies.append(closing)
