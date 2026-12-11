@@ -94,6 +94,17 @@ def test_does_not_hijack_facts():
 
 
 
+def test_reflection_requires_epistemic_clause_not_just_thinking_verb():
+    from echo_core.dialogue_layer.speech_act import SpeechActClassifier
+
+    classifier = SpeechActClassifier()
+    assert classifier.classify("Я думаю, что собака — животное") == "REFLECTION"
+    assert classifier.classify("По-моему, собака — животное") == "REFLECTION"
+    assert classifier.classify("Я думаю о собаке") == "UNKNOWN"
+    assert classifier.classify("Я считаю деньги") == "UNKNOWN"
+    assert classifier.classify("Мне кажется, это важно") == "REFLECTION"
+
+
 def test_reflection_scope_does_not_suppress_later_sentences():
     core = EchoCore()
     core.generate_response("По-моему, кит — рыба. Собака — животное")
