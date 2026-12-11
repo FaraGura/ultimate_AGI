@@ -358,7 +358,9 @@ class MemoryLevels:
                 made += 1
                 self.db.execute(
                     "UPDATE events SET consolidated=1 WHERE actor=? AND action=? "
-                    "AND COALESCE(object,'')=? AND about_user=1",
+                    "AND COALESCE(object,'')=? AND about_user=1 "
+                    "AND perspective='associated' AND day IS NOT NULL AND day!='' "
+                    "AND consolidated=0",
                     (actor, action, obj)
                 )
         self.core._last_statement = None
