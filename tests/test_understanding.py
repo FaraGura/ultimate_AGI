@@ -230,6 +230,25 @@ def test_event_consolidation_uses_independent_user_days_and_keeps_actor():
     core.shutdown()
 
 
+def test_event_time_and_perspective_are_not_conflated():
+    core = EchoCore()
+    direct = core.levels.parse_event("Я купил новый чайник")
+    assert direct is not None, "Прошедшее событие от первого лица должно распознаваться"
+    assert direct["day"] == "", "Неизвестная дата события не должна подменяться сегодняшней"
+    assert direct["perspective"] == "first_person", direct
+
+    associated = core.levels.parse_event("Вчера моя кошка разбила чашку")
+    assert associated is not None
+    assert associated["perspective"] == "associated", associated
+    assert associated["about_user"] == 1
+
+    third_party = core.levels.parse_event("Вчера кошка разбила чашку")
+    assert third_party is not None
+    assert third_party["perspective"] == "third_person", third_party
+    assert third_party["about_user"] == 0
+    core.shutdown()
+
+
 def test_sleep_phase_invokes_event_consolidation():
     core = EchoCore()
     calls = []
@@ -246,7 +265,8 @@ if __name__ == "__main__":
               test_concrete_events_are_recorded_but_reflections_are_not_events,
               test_pending_teaching_does_not_consume_unrelated_turn,
               test_event_consolidation_uses_independent_user_days_and_keeps_actor,
-              test_sleep_phase_invokes_event_consolidation):
+              test_sleep_phase_invokes_event_consolidation,
+              test_event_time_and_perspective_are_not_conflated):
         t()
         print(f"✅ {t.__name__}")
     print("\n=== Эхо понимает, а не ищет слова ===")
