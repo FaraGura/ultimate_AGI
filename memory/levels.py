@@ -54,9 +54,13 @@ USER_NODE = "собеседник"
 SELF_NODE = "эхо"
 
 TIME_MARKERS = {
-    "вчера": -1, "сегодня": 0, "позавчера": -2, "утром": 0, "вечером": 0, "днём": 0, "днем": 0,
-    "ночью": 0, "недавно": 0, "только что": 0, "сейчас": 0, "давно": None, "раньше": None,
-    "на прошлой неделе": -7, "в прошлом году": -365, "завтра": 1,
+    # Точные относительные дни можно привязать к календарной дате рассказа.
+    "позавчера": -2, "вчера": -1, "сегодня": 0, "только что": 0, "сейчас": 0,
+    # Времена суток и широкие интервалы не задают конкретный день.
+    # Не превращаем их в фиктивные даты для подсчёта независимых событий.
+    "утром": None, "вечером": None, "днём": None, "днем": None, "ночью": None,
+    "недавно": None, "давно": None, "раньше": None,
+    "на прошлой неделе": None, "в прошлом году": None, "завтра": 1,
 }
 STEP_SPLIT = re.compile(r",\s*(?:а\s+)?(?:потом|затем|после этого|и потом|и затем)\s+|\s+(?:потом|затем|после этого)\s+|,\s*|\s+и\s+")
 
@@ -79,8 +83,64 @@ class MemoryLevels:
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
                    actor TEXT, action TEXT, object TEXT, place TEXT, result TEXT,
                    when_text TEXT, day TEXT, source_text TEXT,
-                   about_user INTEGER DEFAULT 0, strength REAL DEFAULT 1.0, recalled INTEGER DEFAULT 0,
+                   about_user INTEGER DEFAULT 0, perspective TEXT DEFAULT 'unknown',
+                   strength REAL DEFAULT 1.0, recalled INTEGER DEFAULT 0,
                    consolidated INTEGER DEFAULT 0, created REAL NOT NULL)""")
+        event_cols = [r[1] for r in self.db.fetchall("PRAGMA table_info(events)")]
+        if "perspective" not in event_cols:
+            self.db.execute("ALTER TABLE events ADD COLUMN perspective TEXT DEFAULT 'unknown'")
+        # Один ход диалога может повторно пройти через обработчик при повторной
+        # маршрутизации. ID хода делает такую запись идемпотентной; старые строки
+        # остаются без ID и не требуют разрушительной миграции.
+        if "source_turn_id" not in event_cols:
+            self.db.execute("ALTER TABLE events ADD COLUMN source_turn_id TEXT")
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_events_source_turn "
+            "ON events(source_turn_id) WHERE source_turn_id IS NOT NULL"
+        )
+        # Отдельно храним каждое сообщение о событии. Строка events пока остаётся
+        # отдельной кандидатной записью; совпадение двух рассказов не доказывает,
+        # что речь об одном происшествии. candidate_event_id — связь с разбором
+        # именно этого упоминания, а не результат дедупликации.
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS event_mentions (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   candidate_event_id INTEGER,
+                   source_turn_id TEXT,
+                   source_text TEXT NOT NULL,
+                   reported_at REAL NOT NULL,
+                   event_day TEXT,
+                   when_text TEXT,
+                   actor TEXT, action TEXT, object TEXT, place TEXT, result TEXT,
+                   about_user INTEGER DEFAULT 0,
+                   perspective TEXT DEFAULT 'unknown',
+                   interpretation_confidence REAL,
+                   resolution_status TEXT DEFAULT 'unresolved')"""
+        )
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_event_mentions_source_turn "
+            "ON event_mentions(source_turn_id) WHERE source_turn_id IS NOT NULL"
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_event_mentions_candidate "
+            "ON event_mentions(candidate_event_id)"
+        )
+        # Переносим старые записи событий в журнал упоминаний без удаления
+        # и изменения исходных строк. created — историческое время записи.
+        self.db.execute(
+            """INSERT OR IGNORE INTO event_mentions
+               (candidate_event_id, source_turn_id, source_text, reported_at, event_day,
+                when_text, actor, action, object, place, result, about_user, perspective,
+                interpretation_confidence, resolution_status)
+               SELECT e.id, e.source_turn_id, e.source_text, e.created, COALESCE(e.day,''),
+                      COALESCE(e.when_text,''), e.actor, e.action, e.object, e.place, e.result,
+                      COALESCE(e.about_user,0), COALESCE(e.perspective,'unknown'), NULL, 'unresolved'
+               FROM events e
+               WHERE e.source_text IS NOT NULL AND e.source_text != ''
+                 AND NOT EXISTS (
+                     SELECT 1 FROM event_mentions m WHERE m.candidate_event_id=e.id
+                 )"""
+        )
         self.db.execute(
             """CREATE TABLE IF NOT EXISTS procedures (
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -173,7 +233,8 @@ class MemoryLevels:
                 shift = TIME_MARKERS[marker]
                 day = (datetime.now() + timedelta(days=shift)).date().isoformat() if shift is not None else ""
                 return marker, day
-        return None, datetime.now().date().isoformat()
+        # Неизвестная дата события не равна дате, когда о нём рассказали.
+        return None, ""
 
     # ═════════════ Эпизоды: события ═════════════
     def parse_event(self, text: str) -> Optional[Dict]:
@@ -195,14 +256,15 @@ class MemoryLevels:
         if verb is None:
             return None
         past = "past" in verb.tag
+        # Будущее и условные сценарии — не произошедшие события.
+        # Для них позже нужен отдельный слой планов/прогнозов.
+        if "futr" in verb.tag:
+            return None
         if not past and not when:
             return None          # «кошка ловит мышей» — общее знание, не эпизод
         if verb.normal_form in ("быть", "являться", "называться", "звать", "мочь", "уметь"):
             return None
-        if "1per" in verb.tag or words[0] in ("я", "мы"):
-            about_user = True
-        else:
-            about_user = any(w in ("я", "мы", "мой", "моя", "моё", "мои", "наш", "наша", "мне", "меня") for w in words)
+        first_person = "1per" in verb.tag or words[0] in ("я", "мы")
         actor, obj, place = None, None, None
         poss = ""
         for i, w in enumerate(words):
@@ -238,20 +300,71 @@ class MemoryLevels:
             result = TARGETS.get(verb.normal_form)
         except Exception:
             pass
+        associated_actor = bool(actor and actor.startswith(("твой ", "твоя ", "твоё ", "твои ", "ваш ", "ваша ")))
+        perspective = "first_person" if first_person else "associated" if associated_actor else "third_person" if actor else "unknown"
+        about_user = first_person or associated_actor
         return {"actor": actor, "action": verb.normal_form, "action_word": words[verb_i], "object": obj,
                 "place": place, "result": result, "when_text": when or "", "day": day,
-                "about_user": int(about_user), "text": text.strip()}
+                "about_user": int(about_user), "perspective": perspective, "text": text.strip()}
 
     def remember_event(self, ev: Dict) -> int:
-        self.db.execute(
-            "INSERT INTO events (actor, action, object, place, result, when_text, day, source_text, about_user, created) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (ev["actor"], ev["action"], ev["object"], ev["place"], ev["result"], ev["when_text"], ev["day"],
-             ev["text"], ev["about_user"], time.time()))
-        return (self.db.fetchone("SELECT MAX(id) FROM events") or [0])[0]
+        """Сохраняет кандидат события и отдельное упоминание о нём.
+
+        Повторная обработка одного хода идемпотентна. Новый рассказ в другом
+        ходе создаёт новое упоминание; связывать рассказы в одно происшествие
+        будет отдельный механизм идентификации событий.
+        """
+        turn_id = getattr(self.core, "_current_turn_id", None)
+        values = (ev["actor"], ev["action"], ev["object"], ev["place"], ev["result"], ev["when_text"], ev["day"],
+                  ev["text"], ev["about_user"], ev.get("perspective", "unknown"), time.time())
+        if turn_id:
+            self.db.execute(
+                "INSERT OR IGNORE INTO events "
+                "(actor, action, object, place, result, when_text, day, source_text, about_user, perspective, created, source_turn_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                values + (turn_id,))
+            row = self.db.fetchone("SELECT id FROM events WHERE source_turn_id=?", (turn_id,))
+            if row:
+                event_id = int(row[0])
+            else:
+                cur = self.db.execute(
+                    "INSERT INTO events (actor, action, object, place, result, when_text, day, source_text, about_user, perspective, created) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)", values)
+                event_id = int(cur.lastrowid)
+        else:
+            cur = self.db.execute(
+                "INSERT INTO events (actor, action, object, place, result, when_text, day, source_text, about_user, perspective, created) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)", values)
+            event_id = int(cur.lastrowid)
+
+        # Неизвестная интерпретация не отбрасывается: сохраняем исходный текст,
+        # время рассказа и извлечённые поля отдельно от времени самого события.
+        mention_values = (
+            event_id, turn_id, ev["text"], time.time(), ev.get("day") or "",
+            ev.get("when_text") or "", ev.get("actor"), ev.get("action"),
+            ev.get("object"), ev.get("place"), ev.get("result"),
+            int(ev.get("about_user", 0)), ev.get("perspective", "unknown"), None, "unresolved"
+        )
+        if turn_id:
+            self.db.execute(
+                "INSERT OR IGNORE INTO event_mentions "
+                "(candidate_event_id, source_turn_id, source_text, reported_at, event_day, when_text, "
+                "actor, action, object, place, result, about_user, perspective, interpretation_confidence, resolution_status) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                mention_values
+            )
+        else:
+            self.db.execute(
+                "INSERT INTO event_mentions "
+                "(candidate_event_id, source_turn_id, source_text, reported_at, event_day, when_text, "
+                "actor, action, object, place, result, about_user, perspective, interpretation_confidence, resolution_status) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                mention_values
+            )
+        return event_id
 
     def recall_events(self, about: Optional[str] = None, day: Optional[str] = None, limit: int = 5) -> List[Dict]:
-        q = "SELECT id, actor, action, object, place, result, when_text, day, source_text, created FROM events WHERE 1=1"
+        q = "SELECT id, actor, action, object, place, result, when_text, day, source_text, perspective, created FROM events WHERE 1=1"
         args: list = []
         if about:
             a = normalize(about)
@@ -266,7 +379,7 @@ class MemoryLevels:
         out = []
         for r in rows:
             out.append(dict(zip(("id", "actor", "action", "object", "place", "result", "when_text", "day",
-                                 "text", "created"), r)))
+                                 "text", "perspective", "created"), r)))
             self.db.execute("UPDATE events SET recalled=recalled+1, strength=MIN(1.5, strength+0.1) WHERE id=?", (r[0],))
         return out
 
@@ -326,20 +439,30 @@ class MemoryLevels:
 
     # ═════════════ Консолидация (во сне) ═════════════
     def consolidate(self) -> Dict[str, int]:
-        """Эпизоды → знания: если одно и то же (кто + что сделал) повторилось 3+ раз,
-        это закономерность, а не случай. Старые неважные эпизоды угасают."""
+        """Осторожно обобщает повторяющиеся личные события.
+        Нужны три разных дня и три разных исходных сообщения; чужие истории
+        и повторы одной реплики не становятся личным знанием. Старые эпизоды угасают."""
         made, faded = 0, 0
         rows = self.db.fetchall(
-            "SELECT actor, action, COALESCE(object,''), COUNT(*) n FROM events WHERE consolidated=0 "
-            "AND actor IS NOT NULL AND actor NOT IN ('ты','вы') GROUP BY actor, action, object HAVING n >= 3")
+            "SELECT actor, action, COALESCE(object,''), COUNT(DISTINCT day) n "
+            "FROM events WHERE consolidated=0 AND about_user=1 AND perspective='associated' "
+            "AND actor IS NOT NULL AND actor NOT IN ('ты','вы') AND day IS NOT NULL AND day!='' "
+            "GROUP BY actor, action, object HAVING n >= 3 "
+            "AND COUNT(DISTINCT source_text) >= 3")
         for actor, action, obj, n in rows:
-            kind = actor.split()[-1]      # «твоя кошка» → «кошка»
+            # Не стираем индивидуальность участника: «твоя кошка» не превращается
+            # автоматически в общее утверждение обо всех кошках.
             what = action + (" " + self.core.awareness._form(obj, "accs") if obj else "")
-            self.core._current_user_text = f"обобщила {n} похожих случаев: {kind} — {what}"
-            if self.core._learn_fact(kind, "CAN_DO", what, method="consolidated", confidence=0.7):
+            self.core._current_user_text = f"обобщила {n} похожих случаев: {actor} — {what}"
+            if self.core._learn_fact(actor, "CAN_DO", what, method="consolidated", confidence=0.7):
                 made += 1
-                self.db.execute("UPDATE events SET consolidated=1 WHERE actor=? AND action=? AND COALESCE(object,'')=?",
-                                (actor, action, obj))
+                self.db.execute(
+                    "UPDATE events SET consolidated=1 WHERE actor=? AND action=? "
+                    "AND COALESCE(object,'')=? AND about_user=1 "
+                    "AND perspective='associated' AND day IS NOT NULL AND day!='' "
+                    "AND consolidated=0",
+                    (actor, action, obj)
+                )
         self.core._last_statement = None
         # угасание: каждый сон ослабляет эпизоды, кроме недавно вспоминавшихся
         self.db.execute("UPDATE events SET strength = strength * 0.9 WHERE consolidated=0")

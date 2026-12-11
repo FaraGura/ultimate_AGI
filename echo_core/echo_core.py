@@ -2,6 +2,7 @@ import random
 import sqlite3
 import re
 import time
+import uuid
 import os
 import json
 import sys
@@ -195,6 +196,7 @@ class EchoCore:
         # Метапамять: журнал обучения, «что/откуда/чего не знаю», вывод по категориям
         self.awareness = MemoryAwareness(self)
         self._current_user_text = ""
+        self._current_turn_id = None
         self.gui_callbacks = {}
 
         # Защита памяти: снимок выученного при выключении, полная копия базы раз в сутки (в фоне)
@@ -573,6 +575,14 @@ class EchoCore:
             self.memory.consolidate()
         except Exception as e:
             self.logger.error(f"Консолидация эпизодов во сне: {e}")
+        try:
+            event_result = self.levels.consolidate()
+            self.logger.info(
+                f"Консолидация событий: обобщено {event_result['generalized']}, "
+                f"угасло {event_result['faded']}"
+            )
+        except Exception as e:
+            self.logger.error(f"Консолидация событийной памяти во сне: {e}")
         report = self.review.sleep()
         try:
             self.understanding.affect.rest()
@@ -682,6 +692,12 @@ class EchoCore:
         """Ход разговора целиком: разум отмечает реакцию на прошлое действие, потом
         понимание и ядро строят ответ, потом разум оценивает последствия, при
         необходимости обдумывает ответ и записывает действие в журнал."""
+        # Стабильный ID на весь входящий ход: если один обработчик вызовется
+        # повторно, событие не будет записано второй раз.
+        self._current_turn_id = uuid.uuid4().hex
+        # Снимок нужен, чтобы post() отличал факт текущего хода от
+        # _last_statement, оставшегося после предыдущего вопроса/обучения.
+        self._turn_last_statement_before = self._last_statement
         mind = getattr(self, "mind", None)
         if mind is None or self._teaching_by_ai:
             return self._understand_and_respond(user_text)
@@ -725,14 +741,25 @@ class EchoCore:
             self.memory.remember_episode(user_text, reply, importance=0.6)
             self._safe_post(text, reply)
             return reply
-        response = self._respond(rest or text)
-        try:
-            response = u.repair(rest or text, response)
-        except Exception as e:
-            self.logger.error(f"[Понимание] repair: {e}")
+        # Не склеиваем необработанные предложения обратно в одну реплику:
+        # иначе речевой акт первого предложения может изменить обработку второго
+        # (например, мнение в начале блокирует факт в конце).
+        fallback_texts = [
+            part.strip() for part in re.split(r"(?<=[.!?;])\s+", rest or text)
+            if part.strip()
+        ]
+        fallback_replies = []
+        for fallback_text in fallback_texts:
+            fallback_response = self._respond(fallback_text)
+            try:
+                fallback_response = u.repair(fallback_text, fallback_response)
+            except Exception as e:
+                self.logger.error(f"[Понимание] repair: {e}")
+            fallback_replies.append(fallback_response)
+        response = " ".join(fallback_replies)
         if reply:
             body = response.split("]", 1)[1].strip() if response.startswith("[") and "]" in response[:16] else response
-            response = reply + " " + body
+            response = reply + (" " + body if body else "")
         self._safe_post(text, response)
         return response
 
@@ -931,7 +958,10 @@ class EchoCore:
             self._remember_episode(user_text, response, frame, act)
             return response
 
-        if not user_text.strip().endswith("?") and act != "QUESTION":
+        # Мнение/гипотеза не становится фактом только потому, что парсер
+        # смог выделить из неё субъект и отношение. Сохраняем сам ход беседы,
+        # но не повышаем его до знания без отдельной проверки.
+        if not user_text.strip().endswith("?") and act not in ("QUESTION", "REFLECTION"):
             if len(user_text.split()) <= 15 or re.search(r"это|значит|называется|имеет|является", user_text.lower()):
                 saved = []
                 for extracted in self.knowledge_extractor.extract_all(user_text):
@@ -945,17 +975,16 @@ class EchoCore:
                     parts = []
                     if positives:
                         self._last_statement = dict(positives[0])
-                        parts.append("Я запомнила: " + "; ".join(self._fact_to_text(f) for f in positives) + ".")
+                        # Знание сохраняется в фоне. Не превращаем каждое утверждение
+                        # собеседника в объявление «я запомнила» — это ломает естественный диалог.
                         for f in positives:
                             note = self.awareness.contradiction_note(f)
                             if note:
                                 parts.append(note.strip())
                     for f in negatives:
                         if f.get("corrected"):
-                            parts.append(f"Поняла: {self._fact_to_text(f)}. Я исправила свою память.")
-                        else:
-                            parts.append(f"Поняла и запомнила: {self._fact_to_text(f)}.")
-                    response = "[DUL] " + " ".join(parts)
+                            parts.append(f"Поняла: {self._fact_to_text(f)}. Я поправила прежнее представление.")
+                    response = "[DUL] " + (" ".join(parts) if parts else "Поняла.")
                     self._note("learning")
                     self._remember_episode(user_text, response, frame, "TEACHING")
                     return response
@@ -1138,7 +1167,9 @@ class EchoCore:
             return None
         if not frame or not frame.get("action"):
             return frame
-        if act == "QUESTION" or user_text.strip().endswith("?"):
+        # Вопросы и мнения остаются частью эпизода, но не должны
+        # автоматически становиться наблюдениями о мире/личном опыте.
+        if act in ("QUESTION", "REFLECTION") or user_text.strip().endswith("?"):
             return frame
         actor = (frame.get("actor") or "user").strip()
         target = (frame.get("object") or frame.get("action")).strip()
@@ -1157,7 +1188,9 @@ class EchoCore:
     def _remember_episode(self, user_text: str, response: str, frame: Optional[dict], act: str) -> None:
         importance = self._episode_importance(frame, act)
         self.memory.remember_episode(user_text, response, importance=importance)
-        if frame and frame.get("action"):
+        # Сохраняем сам эпизод независимо от речевого акта.
+        # Но из одного высказанного мнения нельзя выводить закономерность мира.
+        if frame and frame.get("action") and act != "REFLECTION":
             try:
                 self._trigger_induction(frame)
             except Exception as e:

@@ -274,7 +274,8 @@ class Semantics:
             return None
         if p.s.startswith("собеседник") and p.rel in ("LIKES", "NOT_LIKES"):
             return u.on_stance(p.s, p.rel, p.o, p.extra.get("plural", False))
-        return "Запомнила: " + self.say(Prop(p.s, rel, p.o, extra=p.extra)) + "."
+        # Сохранение — фоновая внутренняя операция, а не тема каждого ответа.
+        return "Поняла."
 
     # ═════════════ Вопрос → поиск → ответ ═════════════
     def answer(self, f: Frame, text: str) -> Optional[str]:

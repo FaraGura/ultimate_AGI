@@ -146,6 +146,7 @@ class Understanding:
         except Exception:
             self.wm = None
         self._initiative_done: set = set()
+        self._current_turn_act = "UNKNOWN"
 
     # ═════════════ Морфология ═════════════
     def _parses(self, word: str):
@@ -274,6 +275,15 @@ class Understanding:
         """«А она умеет плавать?» → «А кошка умеет плавать?» (если речь шла о кошке)."""
         if not self.topic or not self.morph or " " in self.topic:
             return text
+        # Один текущий topic может разрешить только одну однозначную ссылку.
+        # Если в реплике несколько местоимений третьего лица, они могут
+        # обозначать разных участников — не подменяем их одним и тем же объектом.
+        third_person_refs = re.findall(
+            r"\b(он|она|оно|они|его|её|ее|ему|ей|им|него|неё|нее|них|нему|ней|ним|ними)\b",
+            text.lower(),
+        )
+        if len(third_person_refs) != 1:
+            return text
         tag = self.morph.parse(self.topic)[0].tag
         gender = "plur" if tag.number == "plur" else tag.gender
         out = text
@@ -298,6 +308,22 @@ class Understanding:
             return None, None
         self.affect.tick()
         low = t.lower().strip()
+        # Речевой акт имеет область действия внутри предложения, а не всей
+        # пользовательской реплики. Иначе одно «по-моему» в начале сообщения
+        # ошибочно подавляет обучение из следующих самостоятельных предложений.
+        classifier = self.core.episode_builder.speech_act
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?;])\s+", t) if s.strip()]
+        sentence_entries = []
+        for sentence in sentences:
+            try:
+                sentence_act = classifier.classify(sentence)
+            except Exception:
+                sentence_act = "UNKNOWN"
+            suffix = sentence[-1] if sentence[-1:] in ".!?;" else ""
+            body = sentence[:-1] if suffix else sentence
+            clauses = [c.strip() for c in re.split(r"[,!?;]+", body) if c.strip()]
+            sentence_entries.append((clauses, suffix, sentence_act))
+        self._current_turn_act = "UNKNOWN"
         bare = low.rstrip(".!?, ")
         core = self.core
         if core.dialogue_controller.has_pending_expectation() or core.review.pending:
@@ -315,45 +341,55 @@ class Understanding:
             self.persons.touch()
         self._turn_neg = set()
 
-        parts, consumed = [], []
-        clauses = [c.strip() for c in re.split(r"[,.!?;]+", t) if c.strip()]
-        for c in clauses:
-            gesture = self._social(c)
-            if gesture:
-                self.core._note("social", detail=gesture)
-                parts.append(self._react_social(gesture))
-                consumed.append(c)
-        rest_clauses = [c for c in clauses if c not in consumed and c.lower() not in
-                        (self.self_name, self.display_name.lower())]
+        parts, consumed = [], set()
+        for sentence_index, (clauses, _suffix, _sentence_act) in enumerate(sentence_entries):
+            for clause_index, clause in enumerate(clauses):
+                gesture = self._social(clause)
+                if gesture:
+                    self.core._note("social", detail=gesture)
+                    parts.append(self._react_social(gesture))
+                    consumed.add((sentence_index, clause_index))
+
+        # Каждое самостоятельное предложение получает собственный Frame.
+        # Иначе два простых предложения с одинаковым речевым актом склеиваются
+        # в один текст, а Parser видит только одну из пропозиций.
+        frames = []
+        for sentence_index, (clauses, suffix, sentence_act) in enumerate(sentence_entries):
+            remaining = [
+                clause for clause_index, clause in enumerate(clauses)
+                if (sentence_index, clause_index) not in consumed
+                and clause.lower() not in (self.self_name, self.display_name.lower())
+            ]
+            if not remaining:
+                continue
+            clause_text = ", ".join(remaining)
+            clause_text = clause_text.rstrip()
+            if suffix:
+                clause_text += suffix
+            frames.append((self.sem.parser.parse(clause_text), clause_text, sentence_act))
+
         replies, leftovers = [], []
-        if rest_clauses:
-            q = t.endswith("?")
-            whole = ", ".join(rest_clauses) + ("?" if q else "")
-            f = self.sem.parser.parse(whole)
-            if f.sub or len(rest_clauses) == 1:
-                frames = [(f, whole)]
-            else:
-                frames = [(self.sem.parser.parse(c + ("?" if q and i == len(rest_clauses) - 1 else "")),
-                           c + ("?" if q and i == len(rest_clauses) - 1 else ""))
-                          for i, c in enumerate(rest_clauses)]
-            for fr, ct in frames:
-                try:
-                    r = self._interpret(fr, ct)
-                except Exception as e:
-                    self.core.logger.error(f"[Понимание] {ct!r}: {e}", exc_info=True)
-                    r = None
-                if r is None:
-                    leftovers.append(ct)
-                elif r:
-                    replies.append(r)
+        for fr, ct, frame_act in frames:
+            self._current_turn_act = frame_act
+            try:
+                r = self._interpret(fr, ct)
+            except Exception as e:
+                self.core.logger.error(f"[Понимание] {ct!r}: {e}", exc_info=True)
+                r = None
+            if r is None:
+                leftovers.append(ct)
+            elif r:
+                replies.append(r)
+        self._current_turn_act = "UNKNOWN"
         closing = self._close_identity()
         if closing:
             replies.append(closing)
         if not parts and not replies:
             return None, None
-        rest = ", ".join(leftovers)
-        if rest and t.endswith("?"):
-            rest += "?"
+        # Пунктуация уже сохранена в тексте каждого предложения.
+        # Повторно добавлять общий '?' нельзя: у многофразовой реплики он
+        # иначе дублируется или переносится на чужое предложение.
+        rest = " ".join(leftovers)
         return self._done(" ".join(x for x in parts + replies if x)), (rest or None)
 
     def _interpret(self, f, text: str) -> Optional[str]:
@@ -367,6 +403,14 @@ class Understanding:
         return r
 
     def _interpret_inner(self, f, text: str) -> Optional[str]:
+        # «Я думаю / по-моему / мне кажется» — это обозначение позиции,
+        # а не утверждение, которое можно сразу записать как установленный факт.
+        # Реплика останется в эпизодической памяти; прямое обучение из неё
+        # должно пройти отдельную проверку гипотезы.
+        act = getattr(self, "_current_turn_act", "UNKNOWN")
+        if act == "REFLECTION":
+            return None
+
         sem = self.sem
         mind = getattr(self.core, "mind", None)
         if mind is not None:
@@ -385,6 +429,15 @@ class Understanding:
         if "cause" in f.sub or "condition" in f.sub:
             self.core._note("causal_learning")
             return self._causal_statement(text)
+
+        # Конкретные события сохраняются в эпизодической памяти отдельно
+        # от общих знаний. Мнения сюда не попадают: REFLECTION остановлен выше.
+        if (f.act == "statement" and act != "REFLECTION"
+                and not any(k in f.sub for k in ("condition", "purpose"))):
+            event_reply = self._episode_statement(text)
+            if event_reply is not None:
+                return event_reply
+
         return sem.learn(f, text)
 
     def _done(self, body: str) -> str:
@@ -392,17 +445,30 @@ class Understanding:
 
     # ═════════════ Ожидаемые ответы ═════════════
     def _answer_pending(self, t: str) -> Optional[str]:
-        """Я задала вопрос с «дыркой» — ответ человека её заполняет."""
-        p, self.pending = self.pending, None
-        if not p or time.time() - p.get("ts", 0) > 600:
+        """Заполняет ожидание, не уничтожая его до распознавания подходящего ответа."""
+        p = self.pending
+        if not p:
             return None
+        if time.time() - p.get("ts", 0) > 600:
+            self.pending = None
+            return None
+        result = self._answer_pending_inner(t, p)
+        # Обработчик мог открыть новое ожидание (например, уточнить незнакомое
+        # чувство). Сбрасываем только ту ветку, которую действительно закрыли.
+        if result is not None and self.pending is p:
+            self.pending = None
+        return result
+
+    def _answer_pending_inner(self, t: str, p: Dict) -> Optional[str]:
         low = t.lower().strip().rstrip(".!?")
         kind = p["kind"]
-        # Дырку заполняет ответ-фрагмент. Реплика со своим «я/мне/ты» — уже новое высказывание.
-        if kind not in ("who", "who_name"):
+        # Ожидание состояния пользователя как раз допускает «я/мне/у меня».
+        # Для остальных ожиданий явное новое высказывание прерывает старую ветку.
+        if kind not in ("who", "who_name", "user_state"):
             fr = self.sem.parser.parse(t)
             own = [r for r in (fr.subj, fr.experiencer) if r is not None and r.kind in ("speaker", "self")]
-            if own and not (kind == "user_state" and len(WORD_RE.findall(low)) <= 3):
+            if own:
+                self.pending = None
                 return None
         from echo_core.echo_core import FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE
         yes = low in FEEDBACK_POSITIVE or bool(re.match(r"^(да|ага|конечно|люблю|нравится|нравятся)\b", low))
@@ -422,11 +488,21 @@ class Understanding:
             words = re.findall(r"[A-Za-zА-Яа-яЁё]+", t)
             name = next((w for w in reversed(words) if w.lower() not in ("я", "меня", "зовут", "это", "мое", "моё", "имя")), None)
             return self._meet(name.capitalize()) if name else None
-        if kind == "user_state":                # «А у тебя как?» → «нормально» / «устал»
-            word = next((w for w in WORD_RE.findall(low) if w not in PRONOUNS_1 | {"очень", "так", "тоже", "сегодня"}), "")
+        if kind == "user_state":                # «А у тебя как?» → «нормально» / «я тоже устал»
+            ignored = PRONOUNS_1 | PRONOUNS_2 | {
+                "у", "в", "во", "на", "и", "а", "но", "же", "ли", "это", "всё", "все",
+                "очень", "так", "тоже", "сейчас", "сегодня", "вчера", "завтра",
+                "уже", "ещё", "еще", "пока", "быть", "стать", "чувствовать",
+            }
+            words = [w for w in WORD_RE.findall(low) if w not in ignored]
+            # Сначала ищем слово состояния, а не первое попавшееся слово
+            # («у», «сейчас», «тоже» не должны становиться содержанием ответа).
+            word = next((w for w in words if self._is(w, "ADJS", "ADVB", "PRED", "PRTS", "VERB")), "")
+            if not word:
+                word = next((w for w in words if self.sem.concept_of(w)), "")
             concept = self.sem.concept_of(word) if word else None
-            if concept or (word and self._is(word, "ADVB", "ADJS", "PRED")):
-                return self.state_of(self.user_node, concept or word, word, text=t)
+            if concept or (word and self._is(word, "ADVB", "ADJS", "PRED", "PRTS", "VERB")):
+                return self.state_of(self.user_node, concept or self.core._canonical_concept(word), word, text=t)
             return None
         if kind == "valence":                   # «это приятно или неприятно?»
             word, node = p["word"], p.get("node", self.user_node)
@@ -1141,23 +1217,9 @@ class Understanding:
         ev = self.levels.parse_event(t)
         if not ev:
             return None
-        self.levels.remember_event(ev)
-        self.core._last_statement = None
-        story = self._you(ev["text"].strip(" .!"))
-        story = story[:1].lower() + story[1:]
-        parts = [f"Запомнила, что случилось: {story}."]
-        obj = ev.get("object")
-        if ev.get("result") and obj:
-            schemas = getattr(self.core, "schemas", None)
-            state = schemas._adj(ev["result"], obj) if schemas else ev["result"]
-            parts.append(f"Значит, теперь {obj} — {state}.")
-        if ev.get("object"):
-            self.set_topic(ev["object"])
-        elif ev.get("actor"):
-            self.set_topic(ev["actor"].split()[-1])
-        if ev["about_user"]:
-            self.affect.feel(+0.03, "ты рассказал мне о своей жизни")
-        return " ".join(parts)
+        # Единая точка обработки события: тот же путь используют и другие
+        # семантические механизмы. Не дублируем запись, реакцию и обновление темы.
+        return self.remember_event(ev)
 
     def _episode_query(self, t: str) -> Optional[str]:
         if not self.levels:
@@ -1265,7 +1327,10 @@ class Understanding:
         self.history.append(("user", text))
         self.history.append(("echo", response))
         last = self.core._last_statement or {}
-        if last.get("source"):
+        previous = getattr(self.core, "_turn_last_statement_before", None)
+        # Последний факт относится к этой реплике только если ядро заменило
+        # его во время текущего хода. Иначе не переносим старую тему в новый диалог.
+        if last and last is not previous and last.get("source"):
             self.set_topic(last["source"])
         else:
             nouns = [self._lemma(w) for w in WORD_RE.findall(text.lower())
