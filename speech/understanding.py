@@ -444,7 +444,9 @@ class Understanding:
             self.pending = None
             return None
         result = self._answer_pending_inner(t, p)
-        if result is not None:
+        # Обработчик мог открыть новое ожидание (например, уточнить незнакомое
+        # чувство). Сбрасываем только ту ветку, которую действительно закрыли.
+        if result is not None and self.pending is p:
             self.pending = None
         return result
 
