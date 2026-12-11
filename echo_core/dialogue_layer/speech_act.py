@@ -40,8 +40,22 @@ class SpeechActClassifier:
     def classify(self, text: str) -> str:
         lower = text.lower().strip()
 
-        # Приоритет 1: явные маркеры действий
+        # Эпистемическая позиция — оператор над высказыванием, а не
+        # характеристика каждого предложения, в котором случайно встречается
+        # глагол «думать» или «считать». Отличаем вводную позицию от действия:
+        # «Я думаю, что ...» / «По-моему, ...» — stance;
+        # «Я думаю о собаке» / «Я считаю деньги» — обычное сообщение.
+        reflection_patterns = (
+            r"^(?:я\\s+думаю|мне\\s+кажется|я\\s+считаю)\\s*(?:,|что\\b)",
+            r"^(?:по-моему|по\\s+моему|моё\\s+мнение|мое\\s+мнение)\\b",
+        )
+        if any(re.search(pattern, lower) for pattern in reflection_patterns):
+            return "REFLECTION"
+
+        # Остальные явные акты пока сохраняют прежний классификатор.
         for act, patterns in self.PRIORITIZED_PATTERNS:
+            if act == "REFLECTION":
+                continue
             words = set(re.findall(r'[а-яёa-z0-9]+', lower))
             for pat in patterns:
                 if " " in pat:
