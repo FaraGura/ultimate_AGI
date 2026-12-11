@@ -436,17 +436,28 @@ class Understanding:
 
     # ═════════════ Ожидаемые ответы ═════════════
     def _answer_pending(self, t: str) -> Optional[str]:
-        """Я задала вопрос с «дыркой» — ответ человека её заполняет."""
-        p, self.pending = self.pending, None
-        if not p or time.time() - p.get("ts", 0) > 600:
+        """Заполняет ожидание, не уничтожая его до распознавания подходящего ответа."""
+        p = self.pending
+        if not p:
             return None
+        if time.time() - p.get("ts", 0) > 600:
+            self.pending = None
+            return None
+        result = self._answer_pending_inner(t, p)
+        if result is not None:
+            self.pending = None
+        return result
+
+    def _answer_pending_inner(self, t: str, p: Dict) -> Optional[str]:
         low = t.lower().strip().rstrip(".!?")
         kind = p["kind"]
-        # Дырку заполняет ответ-фрагмент. Реплика со своим «я/мне/ты» — уже новое высказывание.
-        if kind not in ("who", "who_name"):
+        # Ожидание состояния пользователя как раз допускает «я/мне/у меня».
+        # Для остальных ожиданий явное новое высказывание прерывает старую ветку.
+        if kind not in ("who", "who_name", "user_state"):
             fr = self.sem.parser.parse(t)
             own = [r for r in (fr.subj, fr.experiencer) if r is not None and r.kind in ("speaker", "self")]
-            if own and not (kind == "user_state" and len(WORD_RE.findall(low)) <= 3):
+            if own:
+                self.pending = None
                 return None
         from echo_core.echo_core import FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE
         yes = low in FEEDBACK_POSITIVE or bool(re.match(r"^(да|ага|конечно|люблю|нравится|нравятся)\b", low))
@@ -466,11 +477,21 @@ class Understanding:
             words = re.findall(r"[A-Za-zА-Яа-яЁё]+", t)
             name = next((w for w in reversed(words) if w.lower() not in ("я", "меня", "зовут", "это", "мое", "моё", "имя")), None)
             return self._meet(name.capitalize()) if name else None
-        if kind == "user_state":                # «А у тебя как?» → «нормально» / «устал»
-            word = next((w for w in WORD_RE.findall(low) if w not in PRONOUNS_1 | {"очень", "так", "тоже", "сегодня"}), "")
+        if kind == "user_state":                # «А у тебя как?» → «нормально» / «я тоже устал»
+            ignored = PRONOUNS_1 | PRONOUNS_2 | {
+                "у", "в", "во", "на", "и", "а", "но", "же", "ли", "это", "всё", "все",
+                "очень", "так", "тоже", "сейчас", "сегодня", "вчера", "завтра",
+                "уже", "ещё", "еще", "пока", "быть", "стать", "чувствовать",
+            }
+            words = [w for w in WORD_RE.findall(low) if w not in ignored]
+            # Сначала ищем слово состояния, а не первое попавшееся слово
+            # («у», «сейчас», «тоже» не должны становиться содержанием ответа).
+            word = next((w for w in words if self._is(w, "ADJS", "ADVB", "PRED", "PRTS", "VERB")), "")
+            if not word:
+                word = next((w for w in words if self.sem.concept_of(w)), "")
             concept = self.sem.concept_of(word) if word else None
-            if concept or (word and self._is(word, "ADVB", "ADJS", "PRED")):
-                return self.state_of(self.user_node, concept or word, word, text=t)
+            if concept or (word and self._is(word, "ADVB", "ADJS", "PRED", "PRTS", "VERB")):
+                return self.state_of(self.user_node, concept or self.core._canonical_concept(word), word, text=t)
             return None
         if kind == "valence":                   # «это приятно или неприятно?»
             word, node = p["word"], p.get("node", self.user_node)
