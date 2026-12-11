@@ -260,7 +260,7 @@ class MemoryLevels:
         return (self.db.fetchone("SELECT MAX(id) FROM events") or [0])[0]
 
     def recall_events(self, about: Optional[str] = None, day: Optional[str] = None, limit: int = 5) -> List[Dict]:
-        q = "SELECT id, actor, action, object, place, result, when_text, day, source_text, created FROM events WHERE 1=1"
+        q = "SELECT id, actor, action, object, place, result, when_text, day, source_text, perspective, created FROM events WHERE 1=1"
         args: list = []
         if about:
             a = normalize(about)
@@ -275,7 +275,7 @@ class MemoryLevels:
         out = []
         for r in rows:
             out.append(dict(zip(("id", "actor", "action", "object", "place", "result", "when_text", "day",
-                                 "text", "created"), r)))
+                                 "text", "perspective", "created"), r)))
             self.db.execute("UPDATE events SET recalled=recalled+1, strength=MIN(1.5, strength+0.1) WHERE id=?", (r[0],))
         return out
 
