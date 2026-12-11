@@ -192,6 +192,12 @@ def test_event_consolidation_uses_independent_user_days_and_keeps_actor():
             "VALUES (?,?,?,?,?,1,'associated',?)",
             (actor, action, obj, day, source, time.time())
         )
+    # Похожая запись из чужого рассказа не должна поглощаться личной консолидацией.
+    core.db.execute(
+        "INSERT INTO events (actor, action, object, day, source_text, about_user, perspective, created) "
+        "VALUES (?,?,?,?,?,0,'third_person',?)",
+        ("твоя кошка", "разбить", "чашка", "2026-12-04", "Кто-то рассказал о кошке", time.time())
+    )
     result = core.levels.consolidate()
     assert result["generalized"] == 1, result
     assert learned and learned[0][0] == "твоя кошка", learned
@@ -199,6 +205,9 @@ def test_event_consolidation_uses_independent_user_days_and_keeps_actor():
     assert core.db.fetchone(
         "SELECT COUNT(*) FROM events WHERE consolidated=1 AND about_user=1"
     )[0] == 3
+    assert core.db.fetchone(
+        "SELECT consolidated FROM events WHERE source_text='Кто-то рассказал о кошке'"
+    )[0] == 0, "Чужой рассказ нельзя помечать как личное обобщённое событие"
     core.shutdown()
 
     # Три повтора за один день — не три независимых случая.
