@@ -237,6 +237,17 @@ def test_event_time_and_perspective_are_not_conflated():
     assert direct["day"] == "", "Неизвестная дата события не должна подменяться сегодняшней"
     assert direct["perspective"] == "first_person", direct
 
+    # Время суток и широкие интервалы не являются точной календарной датой.
+    for phrase in ("Утром я купил чайник", "Недавно я купил чайник",
+                   "На прошлой неделе я купил чайник", "В прошлом году я купил чайник"):
+        vague = core.levels.parse_event(phrase)
+        assert vague is not None, phrase
+        assert vague["day"] == "", f"Нельзя придумывать точный день для: {phrase}"
+
+    # Точные относительные даты по-прежнему вычисляются.
+    yesterday = core.levels.parse_event("Вчера я купил чайник")
+    assert yesterday is not None and yesterday["day"], yesterday
+
     associated = core.levels.parse_event("Вчера моя кошка разбила чашку")
     assert associated is not None
     assert associated["perspective"] == "associated", associated
