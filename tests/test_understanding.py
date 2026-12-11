@@ -94,6 +94,22 @@ def test_does_not_hijack_facts():
 
 
 
+def test_reflection_scope_does_not_suppress_later_sentences():
+    core = EchoCore()
+    core.generate_response("По-моему, кит — рыба. Собака — животное")
+
+    # Вводное мнение относится к первому предложению, а не ко всему ходу.
+    assert core.db.fetchone(
+        "SELECT COUNT(*) FROM learning_journal "
+        "WHERE subject='кит' AND relation='IS_A' AND object='рыба' AND status='active'"
+    )[0] == 0, "Мнение не должно становиться подтверждённым фактом"
+    assert core.db.fetchone(
+        "SELECT COUNT(*) FROM learning_journal "
+        "WHERE subject='собака' AND relation='IS_A' AND object='животное' AND status='active'"
+    )[0] > 0, "Самостоятельное следующее предложение должно обрабатываться отдельно"
+    core.shutdown()
+
+
 def test_reflection_is_not_promoted_to_fact():
     core = EchoCore()
     core.generate_response("По-моему, кит — рыба")
