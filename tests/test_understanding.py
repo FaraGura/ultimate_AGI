@@ -257,6 +257,28 @@ def test_event_statement_uses_shared_handler_and_insert_id():
     core.shutdown()
 
 
+def test_event_recording_is_idempotent_within_one_dialogue_turn():
+    core = EchoCore()
+    ev = core.levels.parse_event("Вчера моя кошка разбила чашку")
+    core._current_turn_id = "test-turn-1"
+    first = core.levels.remember_event(ev)
+    second = core.levels.remember_event(ev)
+    assert first == second, "Повторная обработка одного хода должна вернуть тот же эпизод"
+    assert core.db.fetchone(
+        "SELECT COUNT(*) FROM events WHERE source_turn_id='test-turn-1'"
+    )[0] == 1
+
+    # Повторный рассказ в другом ходе сохраняется отдельно как новое упоминание.
+    core._current_turn_id = "test-turn-2"
+    third = core.levels.remember_event(ev)
+    assert third != first
+    assert core.db.fetchone(
+        "SELECT COUNT(*) FROM events WHERE source_text=?",
+        (ev["text"],)
+    )[0] == 2, "Нельзя терять отдельные рассказы, пока их тождество не установлено"
+    core.shutdown()
+
+
 def test_event_time_and_perspective_are_not_conflated():
     core = EchoCore()
     direct = core.levels.parse_event("Я купил новый чайник")
@@ -305,6 +327,7 @@ if __name__ == "__main__":
               test_event_consolidation_uses_independent_user_days_and_keeps_actor,
               test_sleep_phase_invokes_event_consolidation,
               test_event_statement_uses_shared_handler_and_insert_id,
+              test_event_recording_is_idempotent_within_one_dialogue_turn,
               test_event_time_and_perspective_are_not_conflated):
         t()
         print(f"✅ {t.__name__}")
