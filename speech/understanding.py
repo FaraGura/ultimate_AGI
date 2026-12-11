@@ -377,9 +377,10 @@ class Understanding:
             replies.append(closing)
         if not parts and not replies:
             return None, None
-        rest = ", ".join(leftovers)
-        if rest and t.endswith("?"):
-            rest += "?"
+        # Пунктуация уже сохранена в тексте каждого предложения.
+        # Повторно добавлять общий '?' нельзя: у многофразовой реплики он
+        # иначе дублируется или переносится на чужое предложение.
+        rest = " ".join(leftovers)
         return self._done(" ".join(x for x in parts + replies if x)), (rest or None)
 
     def _interpret(self, f, text: str) -> Optional[str]:
