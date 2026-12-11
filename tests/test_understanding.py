@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import logging
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -174,12 +175,78 @@ def test_pending_teaching_does_not_consume_unrelated_turn():
     core.shutdown()
 
 
+def test_event_consolidation_uses_independent_user_days_and_keeps_actor():
+    core = EchoCore()
+    learned = []
+    core._learn_fact = lambda subject, relation, obj, **kwargs: (
+        learned.append((subject, relation, obj, kwargs)) or {"source": subject}
+    )
+    rows = [
+        ("твоя кошка", "разбить", "чашка", "2026-12-01", "Вчера моя кошка разбила чашку"),
+        ("твоя кошка", "разбить", "чашка", "2026-12-02", "Сегодня моя кошка разбила чашку"),
+        ("твоя кошка", "разбить", "чашка", "2026-12-03", "На днях моя кошка разбила чашку"),
+    ]
+    for actor, action, obj, day, source in rows:
+        core.db.execute(
+            "INSERT INTO events (actor, action, object, day, source_text, about_user, created) "
+            "VALUES (?,?,?,?,?,1,?)",
+            (actor, action, obj, day, source, time.time())
+        )
+    result = core.levels.consolidate()
+    assert result["generalized"] == 1, result
+    assert learned and learned[0][0] == "твоя кошка", learned
+    assert learned[0][1] == "CAN_DO", learned
+    assert core.db.fetchone(
+        "SELECT COUNT(*) FROM events WHERE consolidated=1 AND about_user=1"
+    )[0] == 3
+    core.shutdown()
+
+    # Три повтора за один день — не три независимых случая.
+    core = EchoCore()
+    learned = []
+    core._learn_fact = lambda *args, **kwargs: (learned.append(args) or {"source": args[0]})
+    for i in range(3):
+        core.db.execute(
+            "INSERT INTO events (actor, action, object, day, source_text, about_user, created) "
+            "VALUES (?,?,?,?,?,1,?)",
+            ("твоя кошка", "разбить", "чашка", "2026-12-04", f"повтор {i}", time.time())
+        )
+    core.levels.consolidate()
+    assert not learned, "Повторы одного дня не должны создавать закономерность"
+    core.shutdown()
+
+    # Чужие истории остаются опытом, но не становятся знаниями о пользователе.
+    core = EchoCore()
+    learned = []
+    core._learn_fact = lambda *args, **kwargs: (learned.append(args) or {"source": args[0]})
+    for i, day in enumerate(("2026-12-01", "2026-12-02", "2026-12-03")):
+        core.db.execute(
+            "INSERT INTO events (actor, action, object, day, source_text, about_user, created) "
+            "VALUES (?,?,?,?,?,0,?)",
+            ("кошка", "разбить", "чашка", day, f"чужая история {i}", time.time())
+        )
+    core.levels.consolidate()
+    assert not learned, "Чужие истории не должны автоматически становиться личными знаниями"
+    core.shutdown()
+
+
+def test_sleep_phase_invokes_event_consolidation():
+    core = EchoCore()
+    calls = []
+    core.levels.consolidate = lambda: (calls.append(True) or {"generalized": 0, "faded": 0})
+    core.run_sleep_phase()
+    assert calls, "Фаза сна должна запускать консолидацию событийной памяти"
+    core.shutdown()
+
+
 if __name__ == "__main__":
     for t in (test_social_and_self, test_feelings_and_user_model, test_preferences_form_character,
               test_causes_and_predictions, test_context_and_honest_fallback, test_does_not_hijack_facts,
               test_reflection_is_not_promoted_to_fact,
               test_concrete_events_are_recorded_but_reflections_are_not_events,
-              test_pending_teaching_does_not_consume_unrelated_turn):
+              test_pending_teaching_does_not_consume_unrelated_turn,
+              test_event_consolidation_uses_independent_user_days_and_keeps_actor,
+              test_sleep_phase_invokes_event_consolidation):
         t()
         print(f"✅ {t.__name__}")
     print("\n=== Эхо понимает, а не ищет слова ===")
