@@ -341,7 +341,7 @@ class MemoryLevels:
         made, faded = 0, 0
         rows = self.db.fetchall(
             "SELECT actor, action, COALESCE(object,''), COUNT(DISTINCT day) n "
-            "FROM events WHERE consolidated=0 AND about_user=1 "
+            "FROM events WHERE consolidated=0 AND about_user=1 AND perspective='associated' "
             "AND actor IS NOT NULL AND actor NOT IN ('ты','вы') AND day IS NOT NULL AND day!='' "
             "GROUP BY actor, action, object HAVING n >= 3 "
             "AND COUNT(DISTINCT source_text) >= 3")
