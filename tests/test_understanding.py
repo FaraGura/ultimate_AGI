@@ -276,6 +276,16 @@ def test_event_recording_is_idempotent_within_one_dialogue_turn():
         "SELECT COUNT(*) FROM events WHERE source_text=?",
         (ev["text"],)
     )[0] == 2, "Нельзя терять отдельные рассказы, пока их тождество не установлено"
+
+    mentions = core.db.fetchall(
+        "SELECT source_turn_id, source_text, reported_at, event_day, resolution_status "
+        "FROM event_mentions ORDER BY id"
+    )
+    assert len(mentions) == 2, "Каждый отдельный рассказ должен иметь собственную запись-упоминание"
+    assert [row[0] for row in mentions] == ["test-turn-1", "test-turn-2"]
+    assert all(row[1] == ev["text"] and row[2] for row in mentions)
+    assert all(row[3] == ev["day"] for row in mentions)
+    assert all(row[4] == "unresolved" for row in mentions), "Пока нет надёжного сопоставления, связь не разрешена"
     core.shutdown()
 
 
