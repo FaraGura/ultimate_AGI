@@ -89,6 +89,15 @@ class MemoryLevels:
         event_cols = [r[1] for r in self.db.fetchall("PRAGMA table_info(events)")]
         if "perspective" not in event_cols:
             self.db.execute("ALTER TABLE events ADD COLUMN perspective TEXT DEFAULT 'unknown'")
+        # Один ход диалога может повторно пройти через обработчик при повторной
+        # маршрутизации. ID хода делает такую запись идемпотентной; старые строки
+        # остаются без ID и не требуют разрушительной миграции.
+        if "source_turn_id" not in event_cols:
+            self.db.execute("ALTER TABLE events ADD COLUMN source_turn_id TEXT")
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_events_source_turn "
+            "ON events(source_turn_id) WHERE source_turn_id IS NOT NULL"
+        )
         self.db.execute(
             """CREATE TABLE IF NOT EXISTS procedures (
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -256,13 +265,22 @@ class MemoryLevels:
                 "about_user": int(about_user), "perspective": perspective, "text": text.strip()}
 
     def remember_event(self, ev: Dict) -> int:
+        turn_id = getattr(self.core, "_current_turn_id", None)
+        values = (ev["actor"], ev["action"], ev["object"], ev["place"], ev["result"], ev["when_text"], ev["day"],
+                  ev["text"], ev["about_user"], ev.get("perspective", "unknown"), time.time())
+        if turn_id:
+            self.db.execute(
+                "INSERT OR IGNORE INTO events "
+                "(actor, action, object, place, result, when_text, day, source_text, about_user, perspective, created, source_turn_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                values + (turn_id,))
+            row = self.db.fetchone("SELECT id FROM events WHERE source_turn_id=?", (turn_id,))
+            if row:
+                return int(row[0])
         cur = self.db.execute(
             "INSERT INTO events (actor, action, object, place, result, when_text, day, source_text, about_user, perspective, created) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (ev["actor"], ev["action"], ev["object"], ev["place"], ev["result"], ev["when_text"], ev["day"],
-             ev["text"], ev["about_user"], ev.get("perspective", "unknown"), time.time()))
-        # MAX(id) небезопасен при параллельной записи: другой поток может вставить
-        # строку между INSERT и SELECT. lastrowid относится именно к этому INSERT.
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)", values)
+        # lastrowid относится именно к этой вставке, а не к последней строке таблицы.
         return int(cur.lastrowid)
 
     def recall_events(self, about: Optional[str] = None, day: Optional[str] = None, limit: int = 5) -> List[Dict]:
