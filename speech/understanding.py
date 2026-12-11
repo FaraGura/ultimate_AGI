@@ -275,50 +275,53 @@ class Understanding:
                 self.wm.set_topic(self.topic)
                 self.wm.conversation_context = self.wm.conversation_context[-7:]   # ёмкость ~7 элементов
 
-    def _remember_frame_referents(self, frame):
-        """Запоминает участников последних реплик, сохраняя их грамматическую роль."""
-        if frame is None:
+    def _remember_frame_referents(self, frame, _depth: int = 0):
+        """Запоминает участников текущего смыслового кадра и вложенных ситуаций."""
+        if frame is None or _depth > 4:
             return
         roles = (
-            (frame.subj, 5.0),
-            (frame.nominal, 4.5),
-            (frame.obj, 4.0),
-            (frame.experiencer, 3.5),
+            (getattr(frame, "subj", None), 5.0),
+            (getattr(frame, "nominal", None), 4.5),
+            (getattr(frame, "obj", None), 4.0),
+            (getattr(frame, "experiencer", None), 3.5),
         )
-        for ref, salience in roles:
-            if ref is None or ref.kind not in ("thing", "person") or not ref.lemma:
+        refs = [(ref, salience) for ref, salience in roles]
+        adj = getattr(frame, "adj", None) or {}
+        others = getattr(frame, "others", None) or []
+        if isinstance(adj, dict):
+            refs.extend((ref, 2.0) for ref in adj.values())
+        if isinstance(others, (list, tuple)):
+            refs.extend((ref, 2.0) for ref in others)
+
+        for ref, salience in refs:
+            if ref is None or getattr(ref, "kind", None) not in ("thing", "person"):
                 continue
-            lemma = normalize(ref.lemma)
+            lemma = normalize(getattr(ref, "lemma", "") or "")
             if not lemma or lemma in PRONOUNS_1 | PRONOUNS_2 or len(lemma) < 2:
                 continue
             try:
                 tag = self.morph.parse(lemma)[0].tag if self.morph else None
                 gender = getattr(tag, "gender", "") if tag else ""
-                number = ref.number or ("plur" if getattr(tag, "number", "") == "plur" else "sing")
+                number = getattr(ref, "number", "") or (
+                    "plur" if getattr(tag, "number", "") == "plur" else "sing"
+                )
             except Exception:
-                gender, number = ref.gender or "", ref.number or "sing"
+                gender = getattr(ref, "gender", "") or ""
+                number = getattr(ref, "number", "") or "sing"
             self._referents.append({
-                "lemma": lemma, "gender": gender or ref.gender,
-                "number": number, "salience": salience,
+                "lemma": lemma,
+                "gender": gender or getattr(ref, "gender", ""),
+                "number": number,
+                "salience": salience,
                 "turn": self._dialogue_turn,
             })
-        for ref in list(getattr(frame, "adj", {}).values()) + list(getattr(frame, "others", [])):
-            if ref is None or ref.kind not in ("thing", "person") or not ref.lemma:
-                continue
-            lemma = normalize(ref.lemma)
-            if not lemma or lemma in PRONOUNS_1 | PRONOUNS_2 or len(lemma) < 2:
-                continue
-            try:
-                tag = self.morph.parse(lemma)[0].tag if self.morph else None
-                gender = getattr(tag, "gender", "") if tag else ""
-                number = ref.number or ("plur" if getattr(tag, "number", "") == "plur" else "sing")
-            except Exception:
-                gender, number = ref.gender or "", ref.number or "sing"
-            self._referents.append({
-                "lemma": lemma, "gender": gender or ref.gender,
-                "number": number, "salience": 2.0,
-                "turn": self._dialogue_turn,
-            })
+
+        # Условие, причина и цель — самостоятельные смысловые ситуации.
+        # Их участники тоже могут стать предметом следующей реплики.
+        subframes = getattr(frame, "sub", None) or {}
+        if isinstance(subframes, dict):
+            for subframe in subframes.values():
+                self._remember_frame_referents(subframe, _depth + 1)
 
     def observe_dialogue_context(self, text: str):
         """Учитывает участников реплики, даже если Mind перехватил её до handle()."""
