@@ -742,7 +742,7 @@ class EchoCore:
         # иначе речевой акт первого предложения может изменить обработку второго
         # (например, мнение в начале блокирует факт в конце).
         fallback_texts = [
-            part.strip() for part in re.split(r"(?<=[.!?;])\\s+", rest or text)
+            part.strip() for part in re.split(r"(?<=[.!?;])\s+", rest or text)
             if part.strip()
         ]
         fallback_replies = []
