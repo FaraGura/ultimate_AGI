@@ -738,14 +738,25 @@ class EchoCore:
             self.memory.remember_episode(user_text, reply, importance=0.6)
             self._safe_post(text, reply)
             return reply
-        response = self._respond(rest or text)
-        try:
-            response = u.repair(rest or text, response)
-        except Exception as e:
-            self.logger.error(f"[Понимание] repair: {e}")
+        # Не склеиваем необработанные предложения обратно в одну реплику:
+        # иначе речевой акт первого предложения может изменить обработку второго
+        # (например, мнение в начале блокирует факт в конце).
+        fallback_texts = [
+            part.strip() for part in re.split(r"(?<=[.!?;])\\s+", rest or text)
+            if part.strip()
+        ]
+        fallback_replies = []
+        for fallback_text in fallback_texts:
+            fallback_response = self._respond(fallback_text)
+            try:
+                fallback_response = u.repair(fallback_text, fallback_response)
+            except Exception as e:
+                self.logger.error(f"[Понимание] repair: {e}")
+            fallback_replies.append(fallback_response)
+        response = " ".join(fallback_replies)
         if reply:
             body = response.split("]", 1)[1].strip() if response.startswith("[") and "]" in response[:16] else response
-            response = reply + " " + body
+            response = reply + (" " + body if body else "")
         self._safe_post(text, response)
         return response
 
