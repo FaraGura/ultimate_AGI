@@ -358,6 +358,7 @@ def test_sleep_phase_invokes_event_consolidation():
 if __name__ == "__main__":
     for t in (test_social_and_self, test_feelings_and_user_model, test_preferences_form_character,
               test_causes_and_predictions, test_context_and_honest_fallback, test_does_not_hijack_facts,
+              test_reflection_requires_epistemic_clause_not_just_thinking_verb,
               test_reflection_scope_does_not_suppress_later_sentences,
               test_reflection_is_not_promoted_to_fact,
               test_concrete_events_are_recorded_but_reflections_are_not_events,
