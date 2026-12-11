@@ -320,6 +320,20 @@ class Understanding:
                 "turn": self._dialogue_turn,
             })
 
+    def observe_dialogue_context(self, text: str):
+        """Учитывает участников реплики, даже если Mind перехватил её до handle()."""
+        if not text or not self.morph:
+            return
+        self._dialogue_turn += 1
+        for sentence in re.split(r"(?<=[.!?;])\\s+", text.strip()):
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+            try:
+                self._remember_frame_referents(self.sem.parser.parse(sentence))
+            except Exception as e:
+                self.core.logger.debug(f"[Контекст диалога] не удалось разобрать участников: {e}")
+
     def _context_referent(self, pronoun: str):
         """Выбирает только однозначного совместимого участника по роли и давности."""
         # «им» неоднозначно: это и дательный падеж «он», и форма множественного числа.
