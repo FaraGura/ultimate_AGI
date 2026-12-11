@@ -256,12 +256,14 @@ class MemoryLevels:
                 "about_user": int(about_user), "perspective": perspective, "text": text.strip()}
 
     def remember_event(self, ev: Dict) -> int:
-        self.db.execute(
+        cur = self.db.execute(
             "INSERT INTO events (actor, action, object, place, result, when_text, day, source_text, about_user, perspective, created) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (ev["actor"], ev["action"], ev["object"], ev["place"], ev["result"], ev["when_text"], ev["day"],
              ev["text"], ev["about_user"], ev.get("perspective", "unknown"), time.time()))
-        return (self.db.fetchone("SELECT MAX(id) FROM events") or [0])[0]
+        # MAX(id) небезопасен при параллельной записи: другой поток может вставить
+        # строку между INSERT и SELECT. lastrowid относится именно к этому INSERT.
+        return int(cur.lastrowid)
 
     def recall_events(self, about: Optional[str] = None, day: Optional[str] = None, limit: int = 5) -> List[Dict]:
         q = "SELECT id, actor, action, object, place, result, when_text, day, source_text, perspective, created FROM events WHERE 1=1"
