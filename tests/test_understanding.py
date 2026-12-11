@@ -188,8 +188,8 @@ def test_event_consolidation_uses_independent_user_days_and_keeps_actor():
     ]
     for actor, action, obj, day, source in rows:
         core.db.execute(
-            "INSERT INTO events (actor, action, object, day, source_text, about_user, created) "
-            "VALUES (?,?,?,?,?,1,?)",
+            "INSERT INTO events (actor, action, object, day, source_text, about_user, perspective, created) "
+            "VALUES (?,?,?,?,?,1,'associated',?)",
             (actor, action, obj, day, source, time.time())
         )
     result = core.levels.consolidate()
@@ -207,8 +207,8 @@ def test_event_consolidation_uses_independent_user_days_and_keeps_actor():
     core._learn_fact = lambda *args, **kwargs: (learned.append(args) or {"source": args[0]})
     for i in range(3):
         core.db.execute(
-            "INSERT INTO events (actor, action, object, day, source_text, about_user, created) "
-            "VALUES (?,?,?,?,?,1,?)",
+            "INSERT INTO events (actor, action, object, day, source_text, about_user, perspective, created) "
+            "VALUES (?,?,?,?,?,1,'associated',?)",
             ("твоя кошка", "разбить", "чашка", "2026-12-04", f"повтор {i}", time.time())
         )
     core.levels.consolidate()
@@ -221,8 +221,8 @@ def test_event_consolidation_uses_independent_user_days_and_keeps_actor():
     core._learn_fact = lambda *args, **kwargs: (learned.append(args) or {"source": args[0]})
     for i, day in enumerate(("2026-12-01", "2026-12-02", "2026-12-03")):
         core.db.execute(
-            "INSERT INTO events (actor, action, object, day, source_text, about_user, created) "
-            "VALUES (?,?,?,?,?,0,?)",
+            "INSERT INTO events (actor, action, object, day, source_text, about_user, perspective, created) "
+            "VALUES (?,?,?,?,?,0,'third_person',?)",
             ("кошка", "разбить", "чашка", day, f"чужая история {i}", time.time())
         )
     core.levels.consolidate()
