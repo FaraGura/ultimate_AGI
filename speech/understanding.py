@@ -303,7 +303,7 @@ class Understanding:
         # пользовательской реплики. Иначе одно «по-моему» в начале сообщения
         # ошибочно подавляет обучение из следующих самостоятельных предложений.
         classifier = self.core.episode_builder.speech_act
-        sentences = [s.strip() for s in re.split(r"(?<=[.!?;])\\s+", t) if s.strip()]
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?;])\s+", t) if s.strip()]
         clause_entries = []
         for sentence in sentences:
             try:
