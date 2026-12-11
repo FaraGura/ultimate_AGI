@@ -330,14 +330,16 @@ class MemoryLevels:
 
     # ═════════════ Консолидация (во сне) ═════════════
     def consolidate(self) -> Dict[str, int]:
-        """Эпизоды → знания: если одно и то же (кто + что сделал) повторилось 3+ раз,
-        это закономерность, а не случай. Старые неважные эпизоды угасают."""
+        """Осторожно обобщает повторяющиеся личные события.
+        Нужны три разных дня и три разных исходных сообщения; чужие истории
+        и повторы одной реплики не становятся личным знанием. Старые эпизоды угасают."""
         made, faded = 0, 0
         rows = self.db.fetchall(
             "SELECT actor, action, COALESCE(object,''), COUNT(DISTINCT day) n "
             "FROM events WHERE consolidated=0 AND about_user=1 "
             "AND actor IS NOT NULL AND actor NOT IN ('ты','вы') AND day IS NOT NULL AND day!='' "
-            "GROUP BY actor, action, object HAVING n >= 3")
+            "GROUP BY actor, action, object HAVING n >= 3 "
+            "AND COUNT(DISTINCT source_text) >= 3")
         for actor, action, obj, n in rows:
             # Не стираем индивидуальность участника: «твоя кошка» не превращается
             # автоматически в общее утверждение обо всех кошках.
