@@ -325,7 +325,7 @@ class Understanding:
         if not text or not self.morph:
             return
         self._dialogue_turn += 1
-        for sentence in re.split(r"(?<=[.!?;])\\s+", text.strip()):
+        for sentence in re.split(r"(?<=[.!?;])\s+", text.strip()):
             sentence = sentence.strip()
             if not sentence:
                 continue
