@@ -239,6 +239,24 @@ def test_event_consolidation_uses_independent_user_days_and_keeps_actor():
     core.shutdown()
 
 
+def test_event_statement_uses_shared_handler_and_insert_id():
+    core = EchoCore()
+    calls = []
+    core.understanding.remember_event = lambda ev: (calls.append(ev) or "shared-handler")
+    response = core.understanding._episode_statement("Вчера моя кошка разбила чашку")
+    assert response == "shared-handler"
+    assert len(calls) == 1, "Событие должно проходить через единую точку обработки"
+    core.shutdown()
+
+    core = EchoCore()
+    ev = core.levels.parse_event("Вчера моя кошка разбила чашку")
+    event_id = core.levels.remember_event(ev)
+    row = core.db.fetchone("SELECT id FROM events WHERE source_text=? ORDER BY id DESC LIMIT 1",
+                           (ev["text"],))
+    assert row and event_id == row[0], "remember_event должен возвращать ID именно своей вставки"
+    core.shutdown()
+
+
 def test_event_time_and_perspective_are_not_conflated():
     core = EchoCore()
     direct = core.levels.parse_event("Я купил новый чайник")
@@ -286,6 +304,7 @@ if __name__ == "__main__":
               test_pending_teaching_does_not_consume_unrelated_turn,
               test_event_consolidation_uses_independent_user_days_and_keeps_actor,
               test_sleep_phase_invokes_event_consolidation,
+              test_event_statement_uses_shared_handler_and_insert_id,
               test_event_time_and_perspective_are_not_conflated):
         t()
         print(f"✅ {t.__name__}")
