@@ -2,6 +2,7 @@ import random
 import sqlite3
 import re
 import time
+import uuid
 import os
 import json
 import sys
@@ -195,6 +196,7 @@ class EchoCore:
         # Метапамять: журнал обучения, «что/откуда/чего не знаю», вывод по категориям
         self.awareness = MemoryAwareness(self)
         self._current_user_text = ""
+        self._current_turn_id = None
         self.gui_callbacks = {}
 
         # Защита памяти: снимок выученного при выключении, полная копия базы раз в сутки (в фоне)
@@ -690,6 +692,9 @@ class EchoCore:
         """Ход разговора целиком: разум отмечает реакцию на прошлое действие, потом
         понимание и ядро строят ответ, потом разум оценивает последствия, при
         необходимости обдумывает ответ и записывает действие в журнал."""
+        # Стабильный ID на весь входящий ход: если один обработчик вызовется
+        # повторно, событие не будет записано второй раз.
+        self._current_turn_id = uuid.uuid4().hex
         mind = getattr(self, "mind", None)
         if mind is None or self._teaching_by_ai:
             return self._understand_and_respond(user_text)
