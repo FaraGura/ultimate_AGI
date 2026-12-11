@@ -98,6 +98,33 @@ class MemoryLevels:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_events_source_turn "
             "ON events(source_turn_id) WHERE source_turn_id IS NOT NULL"
         )
+        # Отдельно храним каждое сообщение о событии. Строка events пока остаётся
+        # отдельной кандидатной записью; совпадение двух рассказов не доказывает,
+        # что речь об одном происшествии. candidate_event_id — связь с разбором
+        # именно этого упоминания, а не результат дедупликации.
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS event_mentions (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   candidate_event_id INTEGER,
+                   source_turn_id TEXT,
+                   source_text TEXT NOT NULL,
+                   reported_at REAL NOT NULL,
+                   event_day TEXT,
+                   when_text TEXT,
+                   actor TEXT, action TEXT, object TEXT, place TEXT, result TEXT,
+                   about_user INTEGER DEFAULT 0,
+                   perspective TEXT DEFAULT 'unknown',
+                   interpretation_confidence REAL,
+                   resolution_status TEXT DEFAULT 'unresolved')"""
+        )
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_event_mentions_source_turn "
+            "ON event_mentions(source_turn_id) WHERE source_turn_id IS NOT NULL"
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_event_mentions_candidate "
+            "ON event_mentions(candidate_event_id)"
+        )
         self.db.execute(
             """CREATE TABLE IF NOT EXISTS procedures (
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -265,6 +292,12 @@ class MemoryLevels:
                 "about_user": int(about_user), "perspective": perspective, "text": text.strip()}
 
     def remember_event(self, ev: Dict) -> int:
+        """Сохраняет кандидат события и отдельное упоминание о нём.
+
+        Повторная обработка одного хода идемпотентна. Новый рассказ в другом
+        ходе создаёт новое упоминание; связывать рассказы в одно происшествие
+        будет отдельный механизм идентификации событий.
+        """
         turn_id = getattr(self.core, "_current_turn_id", None)
         values = (ev["actor"], ev["action"], ev["object"], ev["place"], ev["result"], ev["when_text"], ev["day"],
                   ev["text"], ev["about_user"], ev.get("perspective", "unknown"), time.time())
@@ -276,12 +309,40 @@ class MemoryLevels:
                 values + (turn_id,))
             row = self.db.fetchone("SELECT id FROM events WHERE source_turn_id=?", (turn_id,))
             if row:
-                return int(row[0])
-        cur = self.db.execute(
-            "INSERT INTO events (actor, action, object, place, result, when_text, day, source_text, about_user, perspective, created) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)", values)
-        # lastrowid относится именно к этой вставке, а не к последней строке таблицы.
-        return int(cur.lastrowid)
+                event_id = int(row[0])
+            else:
+                event_id = None
+        else:
+            cur = self.db.execute(
+                "INSERT INTO events (actor, action, object, place, result, when_text, day, source_text, about_user, perspective, created) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)", values)
+            event_id = int(cur.lastrowid)
+
+        # Неизвестная интерпретация не отбрасывается: сохраняем исходный текст,
+        # время рассказа и извлечённые поля отдельно от времени самого события.
+        mention_values = (
+            event_id, turn_id, ev["text"], time.time(), ev.get("day") or "",
+            ev.get("when_text") or "", ev.get("actor"), ev.get("action"),
+            ev.get("object"), ev.get("place"), ev.get("result"),
+            int(ev.get("about_user", 0)), ev.get("perspective", "unknown"), None, "unresolved"
+        )
+        if turn_id:
+            self.db.execute(
+                "INSERT OR IGNORE INTO event_mentions "
+                "(candidate_event_id, source_turn_id, source_text, reported_at, event_day, when_text, "
+                "actor, action, object, place, result, about_user, perspective, interpretation_confidence, resolution_status) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                mention_values
+            )
+        else:
+            self.db.execute(
+                "INSERT INTO event_mentions "
+                "(candidate_event_id, source_turn_id, source_text, reported_at, event_day, when_text, "
+                "actor, action, object, place, result, about_user, perspective, interpretation_confidence, resolution_status) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                mention_values
+            )
+        return event_id
 
     def recall_events(self, about: Optional[str] = None, day: Optional[str] = None, limit: int = 5) -> List[Dict]:
         q = "SELECT id, actor, action, object, place, result, when_text, day, source_text, perspective, created FROM events WHERE 1=1"
