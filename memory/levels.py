@@ -79,8 +79,12 @@ class MemoryLevels:
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
                    actor TEXT, action TEXT, object TEXT, place TEXT, result TEXT,
                    when_text TEXT, day TEXT, source_text TEXT,
-                   about_user INTEGER DEFAULT 0, strength REAL DEFAULT 1.0, recalled INTEGER DEFAULT 0,
+                   about_user INTEGER DEFAULT 0, perspective TEXT DEFAULT 'unknown',
+                   strength REAL DEFAULT 1.0, recalled INTEGER DEFAULT 0,
                    consolidated INTEGER DEFAULT 0, created REAL NOT NULL)""")
+        event_cols = [r[1] for r in self.db.fetchall("PRAGMA table_info(events)")]
+        if "perspective" not in event_cols:
+            self.db.execute("ALTER TABLE events ADD COLUMN perspective TEXT DEFAULT 'unknown'")
         self.db.execute(
             """CREATE TABLE IF NOT EXISTS procedures (
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -173,7 +177,8 @@ class MemoryLevels:
                 shift = TIME_MARKERS[marker]
                 day = (datetime.now() + timedelta(days=shift)).date().isoformat() if shift is not None else ""
                 return marker, day
-        return None, datetime.now().date().isoformat()
+        # Неизвестная дата события не равна дате, когда о нём рассказали.
+        return None, ""
 
     # ═════════════ Эпизоды: события ═════════════
     def parse_event(self, text: str) -> Optional[Dict]:
@@ -203,10 +208,7 @@ class MemoryLevels:
             return None          # «кошка ловит мышей» — общее знание, не эпизод
         if verb.normal_form in ("быть", "являться", "называться", "звать", "мочь", "уметь"):
             return None
-        if "1per" in verb.tag or words[0] in ("я", "мы"):
-            about_user = True
-        else:
-            about_user = any(w in ("я", "мы", "мой", "моя", "моё", "мои", "наш", "наша", "мне", "меня") for w in words)
+        first_person = "1per" in verb.tag or words[0] in ("я", "мы")
         actor, obj, place = None, None, None
         poss = ""
         for i, w in enumerate(words):
@@ -242,16 +244,19 @@ class MemoryLevels:
             result = TARGETS.get(verb.normal_form)
         except Exception:
             pass
+        associated_actor = bool(actor and actor.startswith(("твой ", "твоя ", "твоё ", "твои ", "ваш ", "ваша ")))
+        perspective = "first_person" if first_person else "associated" if associated_actor else "third_person" if actor else "unknown"
+        about_user = first_person or associated_actor
         return {"actor": actor, "action": verb.normal_form, "action_word": words[verb_i], "object": obj,
                 "place": place, "result": result, "when_text": when or "", "day": day,
-                "about_user": int(about_user), "text": text.strip()}
+                "about_user": int(about_user), "perspective": perspective, "text": text.strip()}
 
     def remember_event(self, ev: Dict) -> int:
         self.db.execute(
-            "INSERT INTO events (actor, action, object, place, result, when_text, day, source_text, about_user, created) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO events (actor, action, object, place, result, when_text, day, source_text, about_user, perspective, created) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (ev["actor"], ev["action"], ev["object"], ev["place"], ev["result"], ev["when_text"], ev["day"],
-             ev["text"], ev["about_user"], time.time()))
+             ev["text"], ev["about_user"], ev.get("perspective", "unknown"), time.time()))
         return (self.db.fetchone("SELECT MAX(id) FROM events") or [0])[0]
 
     def recall_events(self, about: Optional[str] = None, day: Optional[str] = None, limit: int = 5) -> List[Dict]:
