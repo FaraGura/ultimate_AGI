@@ -322,13 +322,15 @@ class Understanding:
 
     def _context_referent(self, pronoun: str):
         """Выбирает только однозначного совместимого участника по роли и давности."""
-        plural = pronoun in ("они", "их", "им", "ними", "них")
+        # «им» неоднозначно: это и дательный падеж «он», и форма множественного числа.
+        plural = pronoun in ("они", "их", "ними", "них")
+        ambiguous_number = pronoun == "им"
         gender = {"он": "masc", "его": "masc", "ему": "masc", "него": "masc", "нему": "masc", "ним": "masc",
                   "она": "femn", "её": "femn", "ее": "femn", "ей": "femn", "ней": "femn", "неё": "femn", "нее": "femn",
                   "оно": "neut"}.get(pronoun)
         ranked = {}
         for item in self._referents:
-            if plural != (item["number"] == "plur"):
+            if not ambiguous_number and plural != (item["number"] == "plur"):
                 continue
             if gender and item["gender"] and item["gender"] != gender:
                 continue
@@ -338,9 +340,12 @@ class Understanding:
             ranked[lemma] = max(score, ranked.get(lemma, float("-inf")))
         if not ranked:
             return None
-        best = max(ranked.values())
-        winners = [lemma for lemma, score in ranked.items() if abs(score - best) < 0.01]
-        return winners[0] if len(winners) == 1 else None
+        ordered = sorted(ranked.items(), key=lambda pair: pair[1], reverse=True)
+        # Небольшого перевеса роли недостаточно, чтобы считать ссылку однозначной:
+        # например, в «кот увидел пса — он…» оба участника остаются возможными.
+        if len(ordered) > 1 and ordered[0][1] - ordered[1][1] < 1.25:
+            return None
+        return ordered[0][0]
 
     def resolve(self, text: str) -> str:
         """Разрешает местоимение по недавним участникам диалога, если ссылка однозначна."""
