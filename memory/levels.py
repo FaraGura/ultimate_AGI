@@ -125,6 +125,22 @@ class MemoryLevels:
             "CREATE INDEX IF NOT EXISTS idx_event_mentions_candidate "
             "ON event_mentions(candidate_event_id)"
         )
+        # Переносим старые записи событий в журнал упоминаний без удаления
+        # и изменения исходных строк. created — историческое время записи.
+        self.db.execute(
+            """INSERT OR IGNORE INTO event_mentions
+               (candidate_event_id, source_turn_id, source_text, reported_at, event_day,
+                when_text, actor, action, object, place, result, about_user, perspective,
+                interpretation_confidence, resolution_status)
+               SELECT e.id, e.source_turn_id, e.source_text, e.created, COALESCE(e.day,''),
+                      COALESCE(e.when_text,''), e.actor, e.action, e.object, e.place, e.result,
+                      COALESCE(e.about_user,0), COALESCE(e.perspective,'unknown'), NULL, 'unresolved'
+               FROM events e
+               WHERE e.source_text IS NOT NULL AND e.source_text != ''
+                 AND NOT EXISTS (
+                     SELECT 1 FROM event_mentions m WHERE m.candidate_event_id=e.id
+                 )"""
+        )
         self.db.execute(
             """CREATE TABLE IF NOT EXISTS procedures (
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -311,7 +327,10 @@ class MemoryLevels:
             if row:
                 event_id = int(row[0])
             else:
-                event_id = None
+                cur = self.db.execute(
+                    "INSERT INTO events (actor, action, object, place, result, when_text, day, source_text, about_user, perspective, created) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)", values)
+                event_id = int(cur.lastrowid)
         else:
             cur = self.db.execute(
                 "INSERT INTO events (actor, action, object, place, result, when_text, day, source_text, about_user, perspective, created) "
