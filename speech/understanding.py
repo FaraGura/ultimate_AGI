@@ -339,13 +339,15 @@ class Understanding:
             lemma = item["lemma"]
             ranked[lemma] = max(score, ranked.get(lemma, float("-inf")))
         if not ranked:
-            return None
+            return None, False
         ordered = sorted(ranked.items(), key=lambda pair: pair[1], reverse=True)
         # Небольшого перевеса роли недостаточно, чтобы считать ссылку однозначной:
         # например, в «кот увидел пса — он…» оба участника остаются возможными.
+        # Наличие неоднозначных кандидатов важно отличать от полного отсутствия
+        # контекста: во втором случае допустим старый topic fallback, в первом — нет.
         if len(ordered) > 1 and ordered[0][1] - ordered[1][1] < 1.25:
-            return None
-        return ordered[0][0]
+            return None, True
+        return ordered[0][0], True
 
     def resolve(self, text: str) -> str:
         """Разрешает местоимение по недавним участникам диалога, если ссылка однозначна."""
@@ -359,9 +361,10 @@ class Understanding:
         if len(third_person_refs) != 1:
             return text
         pronoun = third_person_refs[0]
-        target = self._context_referent(pronoun)
-        # Совместимый участник не найден — оставляем прежний узкий механизм темы.
-        if target is None:
+        target, has_context_candidates = self._context_referent(pronoun)
+        # Topic — только запасной вариант при отсутствии подходящих участников.
+        # Если контекст содержит несколько равновероятных кандидатов, не угадываем.
+        if target is None and not has_context_candidates:
             target = self.topic
         if not target or " " in target:
             return text
