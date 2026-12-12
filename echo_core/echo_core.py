@@ -716,6 +716,9 @@ class EchoCore:
             except Exception as e:
                 self.logger.debug(f"[Контекст диалога] ранний ответ Mind: {e}")
             self.memory.remember_episode(user_text, early, importance=0.5)
+            # Ранний ответ Mind тоже завершает ход диалога: синхронизируем
+            # историю и тему Understanding так же, как на обычном пути.
+            self._safe_post(user_text, early)
             response = early
         else:
             response = self._understand_and_respond(user_text)
