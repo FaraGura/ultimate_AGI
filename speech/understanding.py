@@ -550,7 +550,7 @@ class Understanding:
             # «насекомые были крупнее, потому что кислорода было больше».
             clauses = [
                 c.strip() for c in re.split(
-                    r"[,!?;]+(?!\\s*(?:потому\\s+что|так\\s+как)\\b)",
+                    r"[,!?;]+(?!\s*(?:потому\s+что|так\s+как)\b)",
                     body,
                 ) if c.strip()
             ]
@@ -612,7 +612,7 @@ class Understanding:
                 if "cause" in parsed_frame.sub:
                     discourse_cause = parsed_frame.sub["cause"]
                 elif (discourse_cause is not None
-                      and re.match(r"^\\s*поэтому\\b", clause_text.lower())):
+                      and re.match(r"^\s*поэтому\b", clause_text.lower())):
                     parsed_frame.sub["cause"] = discourse_cause
                 # Эллиптическая часть описания («только больше», «ну и рычит»)
                 # наследует предмет описания, но самостоятельное новое подлежащее
@@ -705,7 +705,7 @@ class Understanding:
             return self._procedure_statement(text)
         if "cause" in f.sub or "condition" in f.sub:
             self.core._note("causal_learning")
-            return self._causal_statement(text)
+            return self._causal_statement(text, f)
 
         # Временные утверждения превращаем не только в текстовые события,
         # но и в типизированные записи: объект -> отношение/состояние -> значение.
@@ -1547,9 +1547,47 @@ class Understanding:
             return None
         return "CAUSES", cause, effect
 
-    def _causal_statement(self, t: str) -> Optional[str]:
+    def _causal_statement(self, t: str, frame=None) -> Optional[str]:
         if "?" in t:
             return None
+        # Если Parser выделил придаточную причину, сохраняем обе стороны
+        # как самостоятельные знания и только затем — связь между ними.
+        cause_frame = getattr(frame, "sub", {}).get("cause") if frame is not None else None
+        if cause_frame is not None:
+            cause_props = [
+                prop for prop in self.sem.props(cause_frame)
+                if prop.rel in ("HAS_PROPERTY", "STATE", "IS_A", "CAN_DO")
+            ]
+            effect_props = [
+                prop for prop in self.sem.props(frame)
+                if prop.rel in ("HAS_PROPERTY", "STATE", "IS_A", "CAN_DO")
+            ]
+            stored = False
+            for prop in cause_props + effect_props:
+                try:
+                    stored = bool(self.sem._store(prop, t)) or stored
+                except Exception as exc:
+                    self.core.logger.debug(f"[Причинная память] факт не сохранён: {exc}")
+            cause_nodes = list(dict.fromkeys(
+                prop.s for prop in cause_props if prop.s
+            ))
+            effect_keys = list(dict.fromkeys(
+                " ".join(part for part in (prop.s, prop.o) if part)
+                for prop in effect_props if prop.s and prop.o
+            ))
+            links = 0
+            for cause in cause_nodes:
+                for effect in effect_keys:
+                    if cause != effect:
+                        self._learn(cause, "CAUSES", effect, text=t)
+                        links += 1
+            if cause_nodes and effect_props and (stored or links):
+                self.core._last_statement = None
+                self.affect.feel(+0.05, "я связала причину со следствием")
+                subjects = list(dict.fromkeys(prop.s for prop in effect_props if prop.s))
+                cause_label = ", ".join(cause_nodes)
+                effect_label = ", ".join(subjects)
+                return f"Поняла причинную связь: {cause_label} влияет на {effect_label}. Сохранила и факты, и связь между ними."
         parsed = self.parse_causal(t)
         if not parsed:
             return None
