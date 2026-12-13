@@ -84,6 +84,24 @@ class EpisodicMemory:
 
         return episode_key
 
+    def get_episode_by_key(self, episode_key: str) -> Optional[Dict[str, Any]]:
+        """Resolve a stable autobiographical reference to its stored episode."""
+        if not episode_key or not str(episode_key).strip():
+            return None
+        self.flush()
+        row = self.db.fetchone(
+            "SELECT id, episode_key, user_text, echo_response, importance, weight, created "
+            "FROM episodic_log WHERE episode_key = ? LIMIT 1",
+            (str(episode_key),)
+        )
+        if not row:
+            return None
+        return {
+            "id": row[0], "episode_key": row[1], "user_text": row[2],
+            "echo_response": row[3], "importance": row[4], "weight": row[5],
+            "created": row[6],
+        }
+
     def get_recent_context(self, limit: int = 10) -> List[Dict[str, Any]]:
         """
         Возвращает последние эпизоды (по last_accessed DESC).
@@ -92,7 +110,7 @@ class EpisodicMemory:
         self.flush()
 
         rows = self.db.fetchall(
-            "SELECT id, user_text, echo_response, importance, weight "
+            "SELECT id, episode_key, user_text, echo_response, importance, weight "
             "FROM episodic_log ORDER BY last_accessed DESC LIMIT ?",
             (limit,)
         )
@@ -100,9 +118,10 @@ class EpisodicMemory:
         result = []
         now_iso = datetime.now().isoformat()
         ids_to_touch = []
-        for ep_id, user_text, echo_response, importance, weight in rows:
+        for ep_id, episode_key, user_text, echo_response, importance, weight in rows:
             result.append({
                 "id": ep_id,
+                "episode_key": episode_key,
                 "user_text": user_text,
                 "echo_response": echo_response,
                 "importance": importance,
@@ -137,7 +156,7 @@ class EpisodicMemory:
             fts_query = " OR ".join(f'"{t}"*' for t in tokens)
             try:
                 rows = self.db.fetchall(
-                    "SELECT e.id, e.user_text, e.echo_response, e.importance, e.weight "
+                    "SELECT e.id, e.episode_key, e.user_text, e.echo_response, e.importance, e.weight "
                     "FROM episodic_fts f JOIN episodic_log e ON e.id = f.rowid "
                     "WHERE episodic_fts MATCH ? ORDER BY bm25(episodic_fts) LIMIT ?",
                     (fts_query, limit)
@@ -148,7 +167,7 @@ class EpisodicMemory:
         if rows is None:
             like = f"%{query}%"
             rows = self.db.fetchall(
-                "SELECT id, user_text, echo_response, importance, weight "
+                "SELECT id, episode_key, user_text, echo_response, importance, weight "
                 "FROM episodic_log "
                 "WHERE user_text LIKE ? OR echo_response LIKE ? "
                 "ORDER BY last_accessed DESC LIMIT ?",
@@ -157,8 +176,8 @@ class EpisodicMemory:
 
         return [
             {
-                "id": r[0], "user_text": r[1], "echo_response": r[2],
-                "importance": r[3], "weight": r[4],
+                "id": r[0], "episode_key": r[1], "user_text": r[2], "echo_response": r[3],
+                "importance": r[4], "weight": r[5],
             }
             for r in rows
         ]
