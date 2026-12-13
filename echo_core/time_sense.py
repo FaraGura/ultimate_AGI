@@ -50,6 +50,27 @@ class TimeSense:
                    source TEXT NOT NULL
                )"""
         )
+        # Структурированные наблюдения отделены от свободных событий:
+        # один факт можно искать по объекту/свойству и сопоставлять во времени.
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS temporal_observations (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   subject TEXT NOT NULL,
+                   predicate TEXT NOT NULL,
+                   value TEXT NOT NULL DEFAULT '',
+                   polarity INTEGER NOT NULL DEFAULT 1,
+                   occurred_at_utc TEXT NOT NULL,
+                   recorded_at_utc TEXT NOT NULL,
+                   source TEXT NOT NULL,
+                   confidence REAL NOT NULL DEFAULT 0.5,
+                   status TEXT NOT NULL DEFAULT 'reported',
+                   source_text TEXT NOT NULL DEFAULT ''
+               )"""
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_temporal_observation_lookup "
+            "ON temporal_observations(subject, predicate, occurred_at_utc)"
+        )
         row = self.db.fetchone(
             "SELECT last_seen_utc, last_sequence FROM temporal_state WHERE id=1"
         )
@@ -118,6 +139,85 @@ class TimeSense:
             "source": str(source or "unspecified"),
         }
 
+    def record_observation(self, subject, predicate, value="", occurred_at=None,
+                           source="user_statement", confidence=0.5,
+                           status="reported", source_text="", polarity=True):
+        """Store a typed, time-bound claim without treating every claim as verified.
+
+        status is one of observed/reported/hypothesis/confirmed. Source records
+        where it came from; confidence and status preserve epistemic uncertainty.
+        """
+        subject = str(subject or "").strip().lower()
+        predicate = str(predicate or "").strip().upper()
+        value = str(value or "").strip().lower()
+        if not subject or not predicate:
+            return None
+        allowed = {"observed", "reported", "hypothesis", "confirmed"}
+        status = str(status or "reported").lower()
+        if status not in allowed:
+            status = "reported"
+        try:
+            confidence = max(0.0, min(1.0, float(confidence)))
+        except (TypeError, ValueError):
+            confidence = 0.5
+        occurred = _parse_utc(occurred_at) if occurred_at else _utc_now()
+        if occurred is None:
+            return None
+        recorded = _utc_now()
+        cur = self.db.execute(
+            """INSERT INTO temporal_observations
+               (subject, predicate, value, polarity, occurred_at_utc, recorded_at_utc,
+                source, confidence, status, source_text)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (subject, predicate, value, 1 if polarity else 0, _iso(occurred), _iso(recorded),
+             str(source or "unspecified"), confidence, status, str(source_text or "")),
+        )
+        return {
+            "id": int(cur.lastrowid), "subject": subject, "predicate": predicate,
+            "value": value, "polarity": bool(polarity), "occurred_at": _iso(occurred),
+            "recorded_at": _iso(recorded), "source": str(source or "unspecified"),
+            "confidence": confidence, "status": status,
+        }
+
+    def find_observations(self, subject=None, predicate=None, since=None, until=None,
+                          statuses=("observed", "reported", "confirmed"), limit=50):
+        """Retrieve only stored claims matching the requested entity/time window."""
+        clauses, args = [], []
+        if subject:
+            clauses.append("subject = ?")
+            args.append(str(subject).strip().lower())
+        if predicate:
+            clauses.append("predicate = ?")
+            args.append(str(predicate).strip().upper())
+        if since:
+            parsed = _parse_utc(since)
+            if parsed:
+                clauses.append("occurred_at_utc >= ?")
+                args.append(_iso(parsed))
+        if until:
+            parsed = _parse_utc(until)
+            if parsed:
+                clauses.append("occurred_at_utc <= ?")
+                args.append(_iso(parsed))
+        statuses = tuple(str(x).lower() for x in (statuses or ()))
+        if statuses:
+            placeholders = ",".join("?" for _ in statuses)
+            clauses.append("status IN (" + placeholders + ")")
+            args.extend(statuses)
+        try:
+            limit = max(1, min(500, int(limit)))
+        except (TypeError, ValueError):
+            limit = 50
+        sql = "SELECT id, subject, predicate, value, polarity, occurred_at_utc, recorded_at_utc, source, confidence, status, source_text FROM temporal_observations"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY occurred_at_utc DESC, id DESC LIMIT ?"
+        args.append(limit)
+        rows = self.db.fetchall(sql, tuple(args))
+        keys = ("id", "subject", "predicate", "value", "polarity", "occurred_at",
+                "recorded_at", "source", "confidence", "status", "source_text")
+        return [dict(zip(keys, row)) for row in rows]
+
     def recent_events(self, limit=20):
         """Return recent events in chronological insertion order."""
         try:
@@ -151,4 +251,5 @@ class TimeSense:
             "now": self.now(),
             "continuity_since_previous_run": dict(self.startup_continuity),
             "recent_events": self.recent_events(10),
+            "recent_observations": self.find_observations(limit=10),
         }
