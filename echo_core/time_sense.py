@@ -69,6 +69,28 @@ class TimeSense:
                    source_text TEXT NOT NULL DEFAULT ''
                )"""
         )
+        # Each occurrence is a distinct happening, even when its event type
+        # and participants match an earlier occurrence. Never deduplicate by text.
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS temporal_occurrences (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   subject TEXT NOT NULL,
+                   action TEXT NOT NULL,
+                   object TEXT NOT NULL DEFAULT '',
+                   occurred_at_utc TEXT,
+                   occurred_until_utc TEXT,
+                   time_precision TEXT NOT NULL DEFAULT 'moment',
+                   recorded_at_utc TEXT NOT NULL,
+                   source TEXT NOT NULL,
+                   confidence REAL NOT NULL DEFAULT 0.5,
+                   status TEXT NOT NULL DEFAULT 'reported',
+                   source_text TEXT NOT NULL DEFAULT ''
+               )"""
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_temporal_occurrence_lookup "
+            "ON temporal_occurrences(subject, action, occurred_at_utc)"
+        )
         # Additive migration: older point observations remain valid moments.
         for column, declaration in (
             ("occurred_until_utc", "TEXT"),
@@ -196,6 +218,72 @@ class TimeSense:
             "time_precision": precision, "recorded_at": _iso(recorded),
             "source": str(source or "unspecified"), "confidence": confidence, "status": status,
         }
+
+    def record_occurrence(self, subject, action, object="", occurred_at=None,
+                          occurred_until=None, time_precision="moment",
+                          source="user_statement", confidence=0.5,
+                          status="reported", source_text=""):
+        """Append one event instance. Identical repetitions remain separate rows."""
+        subject = str(subject or "").strip().lower()
+        action = str(action or "").strip().lower()
+        object = str(object or "").strip().lower()
+        if not subject or not action:
+            return None
+        occurred = _parse_utc(occurred_at) if occurred_at else None
+        occurred_end = _parse_utc(occurred_until) if occurred_until else None
+        if occurred_end is not None and occurred is not None and occurred_end <= occurred:
+            return None
+        precision = str(time_precision or "moment").lower()
+        if precision not in {"moment", "duration", "day", "approximate", "unknown"}:
+            precision = "unknown"
+        try:
+            confidence = max(0.0, min(1.0, float(confidence)))
+        except (TypeError, ValueError):
+            confidence = 0.5
+        allowed = {"observed", "reported", "hypothesis", "confirmed"}
+        status = str(status or "reported").lower()
+        if status not in allowed:
+            status = "reported"
+        recorded = _utc_now()
+        cur = self.db.execute(
+            """INSERT INTO temporal_occurrences
+               (subject, action, object, occurred_at_utc, occurred_until_utc,
+                time_precision, recorded_at_utc, source, confidence, status, source_text)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (subject, action, object, _iso(occurred) if occurred else None,
+             _iso(occurred_end) if occurred_end else None, precision, _iso(recorded),
+             str(source or "unspecified"), confidence, status, str(source_text or "")),
+        )
+        return {"id": int(cur.lastrowid), "subject": subject, "action": action,
+                "object": object, "occurred_at": _iso(occurred) if occurred else None,
+                "occurred_until": _iso(occurred_end) if occurred_end else None,
+                "time_precision": precision, "recorded_at": _iso(recorded),
+                "source": str(source or "unspecified"), "confidence": confidence,
+                "status": status}
+
+    def recent_occurrences(self, subject=None, action=None, limit=50):
+        clauses, args = [], []
+        if subject:
+            clauses.append("subject = ?")
+            args.append(str(subject).strip().lower())
+        if action:
+            clauses.append("action = ?")
+            args.append(str(action).strip().lower())
+        try:
+            limit = max(1, min(500, int(limit)))
+        except (TypeError, ValueError):
+            limit = 50
+        sql = ("SELECT id, subject, action, object, occurred_at_utc, occurred_until_utc, "
+               "time_precision, recorded_at_utc, source, confidence, status, source_text "
+               "FROM temporal_occurrences")
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY COALESCE(occurred_at_utc, recorded_at_utc) DESC, id DESC LIMIT ?"
+        args.append(limit)
+        rows = self.db.fetchall(sql, tuple(args))
+        keys = ("id", "subject", "action", "object", "occurred_at", "occurred_until",
+                "time_precision", "recorded_at", "source", "confidence", "status", "source_text")
+        return [dict(zip(keys, row)) for row in rows]
 
     def find_observations(self, subject=None, predicate=None, since=None, until=None,
                           statuses=("observed", "reported", "confirmed"), limit=50):
