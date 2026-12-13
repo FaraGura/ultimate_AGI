@@ -84,13 +84,26 @@ class Mind:
         self.current = Action(user_text=text.strip(), person=u.user_node if u is not None else "")
         self._contradicted = False
         self._hedged = False
-        # До выбора ответа Эхо сначала ориентируется в реплике и контексте.
-        # Это не генератор цели: обычный разговор может не требовать никакой задачи.
-        frame = self._frame(text)
+        # Сначала разрешаю доступные ссылки на участников предыдущих реплик.
+        # Иначе планировщик увидит «он/она/это» как отдельные слова, хотя
+        # основной речевой конвейер уже умеет восстановить их предмет.
+        resolved_text = text
+        if u is not None:
+            try:
+                resolved_text = u.resolve(text)
+            except Exception as e:
+                self.core.logger.debug(f"[Разум] разрешение контекста перед планированием: {e}")
+        frame = self._frame(resolved_text)
         # До запуска обработчиков выбираю не готовую фразу, а тип реакции.
-        # Это ограниченный последовательный процесс: контекст → варианты → выбор.
+        # План получает исходную реплику и Frame с восстановленными ссылками.
         try:
             plan = self.deliberation.prepare_dialogue(text, frame)
+            if resolved_text != text:
+                plan["resolved_input"] = resolved_text[:1000]
+                plan.setdefault("thoughts", []).append(
+                    "Перед выбором реакции восстановила однозначную ссылку на участника "
+                    "из недавнего диалога; исходную формулировку сохранила отдельно."
+                )
         except Exception as e:
             self.core.logger.debug(f"[Разум] предварительный план диалога: {e}")
             plan = {"phase": "orientation", "strategy": "neutral",
