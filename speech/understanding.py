@@ -916,11 +916,21 @@ class Understanding:
         return " ".join(parts)
 
     def _since_last_talk(self) -> Optional[float]:
+        # Время встречи относится к конкретному человеку, а не ко всей БД:
+        # иначе разговор с другим собеседником меняет приветствие для текущего.
+        if self.persons:
+            if not self.user_name:
+                return None
+            previous = self.persons.previous_last_seen
+            if previous is None:
+                return None
+            return max(0.0, time.time() - previous)
+        # Совместимость со старым режимом без карточек Persons.
         try:
             row = self.db.fetchone("SELECT MAX(created) FROM episodic_log")
             if row and row[0]:
                 ts = datetime.fromisoformat(str(row[0])[:19]).timestamp()
-                return time.time() - ts
+                return max(0.0, time.time() - ts)
         except Exception:
             pass
         return None
