@@ -137,6 +137,64 @@ class Semantics:
         out: List[Prop] = []
         subj = self.node(f.subj) if f.subj is not None and f.subj.kind != "wh" else None
         neg = f.neg
+        # Прилагательные внутри именной группы относятся к самому существительному:
+        # «пушистая кошка спит», «я вижу пушистую кошку». Не теряем их,
+        # даже если сказуемое описывает другое действие.
+        if f.act == "statement":
+            seen_modifiers = set()
+            # Сказуемые прилагательные после существительного:
+            # «кошка пушистая и ласковая». Это свойства одного носителя,
+            # а не два взаимоисключающих значения единственного nominal.
+            if subj:
+                for modifier, modifier_negated in getattr(f, "nominal_properties", []) or []:
+                    key = (subj, modifier, bool(modifier_negated))
+                    if key not in seen_modifiers:
+                        out.append(Prop(subj, "HAS_PROPERTY", modifier, neg=bool(modifier_negated)))
+                        seen_modifiers.add(key)
+            # Определения могут принадлежать не только главным ролям,
+            # но и существительным внутри предложных групп: «на деревянном столе».
+            refs = [f.subj, f.obj, f.nominal, f.experiencer]
+            refs.extend((f.adj or {}).values())
+            for _, _, anchor, target in (getattr(f, "adjuncts", []) or []):
+                if anchor is not None:
+                    refs.append(anchor)
+                refs.append(target)
+            refs.extend(f.others or [])
+            seen_refs = set()
+            for ref in refs:
+                if ref is None or ref.kind == "wh" or not ref.lemma or id(ref) in seen_refs:
+                    continue
+                seen_refs.add(id(ref))
+                holder = self.node(ref)
+                if not holder:
+                    continue
+                modifiers = getattr(ref, "mods", []) or []
+                modifier_negation = getattr(ref, "mods_negated", []) or []
+                for index, modifier in enumerate(modifiers):
+                    key = (holder, modifier, bool(modifier_negation[index]) if index < len(modifier_negation) else False)
+                    if key not in seen_modifiers:
+                        out.append(Prop(holder, "HAS_PROPERTY", modifier, neg=key[2]))
+                        seen_modifiers.add(key)
+        # Обрабатываем все пространственные группы, сохраняя их вложенность:
+        # «чашка на столе рядом с окном»:
+        # чашка LOCATED_IN стол; стол NEAR окно.
+        adjuncts = getattr(f, "adjuncts", []) or []
+        if adjuncts:
+            for role, prep, anchor, target in adjuncts:
+                if target is None or target.kind == "wh":
+                    continue
+                source = self.node(anchor) if anchor is not None else subj
+                destination = self.node(target)
+                if not source or not destination:
+                    continue
+                relation = "NEAR" if role == "near" else "LOCATED_IN" if role in ("place", "place2", "goal") else None
+                if relation and not any(p.s == source and p.rel == relation and p.o == destination for p in out):
+                    out.append(Prop(source, relation, destination, neg=neg, time=f.time))
+        elif subj:
+            # Совместимость со старыми Frame без списка adjuncts.
+            place = f.adj.get("place") or f.adj.get("place2")
+            if place is not None and place.kind != "wh":
+                out.append(Prop(subj, "LOCATED_IN", place.lemma, neg=neg, time=f.time))
         if f.deictic and not f.pred and f.subj is not None and (f.subj.kind == "person" or (
                 self.u.persons and f.subj.surface.capitalize() in self._names())) and f.nominal is None:
             return [Prop(self.speaker, "IDENTITY", f.subj.surface.capitalize(), neg=neg)]
@@ -189,9 +247,10 @@ class Semantics:
                 out.append(Prop(subj, "CAN_DO", what, neg=neg))
             return out
         if rel == "LOCATED_IN" and subj:
-            place = f.adj.get("place") or f.adj.get("goal")
+            place = f.adj.get("place") or f.adj.get("place2") or f.adj.get("goal")
             if place is not None:
-                out.append(Prop(subj, "LOCATED_IN", place.lemma, neg=neg))
+                if not any(p.s == subj and p.rel == "LOCATED_IN" and p.o == place.lemma for p in out):
+                    out.append(Prop(subj, "LOCATED_IN", place.lemma, neg=neg))
             return out
         if rel in ("KNOWS", "WANTS", "FEARS") and subj:
             what = f.obj.lemma if f.obj is not None and f.obj.kind != "wh" else f.xcomp
@@ -208,6 +267,12 @@ class Semantics:
             if concept and self.is_feeling(concept):
                 out.append(Prop(subj, "STATE", concept, neg=neg, time=f.time, word=f.pred_word,
                                 extra={"context": f.adj.get("place") or f.adj.get("cause")}))
+                return out
+            # Настоящее время описывает выполняющийся процесс, а не способность.
+            # Способность выражается отдельными конструкциями («умеет», «может»).
+            if f.tense == "pres":
+                out.append(Prop(subj, "PROCESS", f.pred, neg=neg,
+                                extra={"frame": f, "object": f.obj.lemma if f.obj is not None and f.obj.kind == "thing" else None}))
                 return out
             cause = f.adj.get("cause")
             if cause is not None and cause.kind == "thing":
@@ -266,8 +331,11 @@ class Semantics:
             u.affect.feel(+0.04, "я узнала новую причину")
             return f"Поняла причину: {u._say_cause(p.s, p.o)}."
         rel = ("NOT_" + p.rel) if p.neg and not p.rel.startswith("NOT_") else p.rel
-        if not self.is_person(p.s) and p.rel in ("IS_A", "HAS_PROPERTY", "CAN_DO", "LOCATED_IN"):
-            return None     # общие знания о мире учит и подтверждает ядро (извлечение фактов с наследованием)
+        if not self.is_person(p.s) and p.rel in ("IS_A", "CAN_DO", "LOCATED_IN", "NEAR"):
+            return None     # классификацию, способности и пространственные отношения мира подтверждает общий механизм знаний
+        # Наблюдаемое свойство конкретного объекта — самостоятельное знание.
+        # Не отбрасываем его только потому, что субъект не является человеком:
+        # «кошка пушистая», «пушистая кошка спит».
         fact = u._learn(p.s, rel, p.o, text=text)
         self.core._last_statement = None if self.is_person(p.s) else (dict(fact) if fact else None)
         if not fact:
@@ -298,6 +366,27 @@ class Semantics:
             return "prediction", u._what_if(text)
         if wh == "почему":
             return "causal", u._why(text)
+        # «Какая кошка?», «Какие свойства у металла?» — запрос свойств
+        # конкретного понятия. Берём только действующие факты из Awareness,
+        # чтобы не возвращать отвергнутые или неподтверждённые записи.
+        if role == "property" and subj:
+            # «Какие свойства у металла?» — грамматическое подлежащее здесь
+            # «свойства», а носитель свойств задаётся оборотом «у металла».
+            owner = f.adj.get("owner")
+            if subj in ("свойство", "качество", "характеристика") and owner is not None:
+                subj = self.node(owner) or subj
+            known = u.aw._out(subj, "HAS_PROPERTY")
+            rejected = u.aw._out(subj, "NOT_HAS_PROPERTY")
+            properties = list(dict.fromkeys(f.get("target", "") for f in known if f.get("target")))
+            negatives = list(dict.fromkeys(f.get("target", "") for f in rejected if f.get("target")))
+            if not properties and not negatives:
+                return "property", f"Пока не знаю, какими свойствами обладает {self.subject_word(subj, 'gent')}."
+            parts = []
+            if properties:
+                parts.append(self.say(Prop(subj, "HAS_PROPERTY", extra={"list": properties})))
+            if negatives:
+                parts.append(self.say(Prop(subj, "NOT_HAS_PROPERTY", extra={"list": negatives})))
+            return "property", self.r.cap("; ".join(parts)) + "."
         # «как …»: навык (как + инфинитив) или состояние («как дела», «как ты», «как настроение»)
         if wh == "как":
             if f.pred_pos == "INFN" or (f.xcomp and not f.subj):

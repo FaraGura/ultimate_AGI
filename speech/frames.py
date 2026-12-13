@@ -19,7 +19,7 @@ Frames — общий грамматический разбор фразы в с
 """
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 WORD = re.compile(r"[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)?|[—–]|[?!.,;:]")
 
@@ -61,6 +61,7 @@ class Ref:
     gender: str = ""
     case: str = ""
     mods: List[str] = field(default_factory=list)     # прилагательные-определения (леммы)
+    mods_negated: List[bool] = field(default_factory=list)  # отрицание относится к конкретному определению
     owner: Optional[str] = None  # speaker | self | lemma владельца
     anim: bool = False
     name: bool = False
@@ -87,10 +88,12 @@ class Frame:
     copula: bool = False         # «X — это Y», «X был Y»
     subj: Optional[Ref] = None
     obj: Optional[Ref] = None
-    nominal: Optional[Ref] = None   # именная часть: «кит — млекопитающее», «огонь горячий»
+    nominal: Optional[Ref] = None   # именная часть: «кит — млекопитающее»
+    nominal_properties: List[Tuple[str, bool]] = field(default_factory=list)  # несколько свойств: «кошка пушистая и ласковая»
     experiencer: Optional[Ref] = None  # «мне нравится», «мне грустно»
     xcomp: str = ""              # инфинитив при глаголе: «умеет плавать», «хочу спать»
-    adj: Dict[str, Ref] = field(default_factory=dict)   # обстоятельства с предлогом
+    adj: Dict[str, Ref] = field(default_factory=dict)   # совместимость со старыми потребителями
+    adjuncts: List[Tuple[str, str, Optional[Ref], Ref]] = field(default_factory=list)  # все предложные группы: роль, предлог, опорный объект, дополнение
     time: Optional[str] = None
     degree: List[str] = field(default_factory=list)
     sub: Dict[str, "Frame"] = field(default_factory=dict)   # cause / condition / purpose / then
@@ -104,7 +107,7 @@ class Frame:
                 f"subj={self.subj}", f"pred={self.pred}({self.pred_pos},{self.tense},{self.person})",
                 f"obj={self.obj}" if self.obj else "", f"nom={self.nominal}" if self.nominal else "",
                 f"exp={self.experiencer}" if self.experiencer else "", f"xcomp={self.xcomp}" if self.xcomp else "",
-                f"adj={self.adj}" if self.adj else "", f"time={self.time}" if self.time else "",
+                f"adj={self.adj}" if self.adj else "", f"adjuncts={self.adjuncts}" if self.adjuncts else "", f"time={self.time}" if self.time else "",
                 f"sub={list(self.sub)}" if self.sub else ""]
         return "Frame(" + " ".join(b for b in bits if b) + ")"
 
@@ -187,8 +190,11 @@ class Parser:
         prep = None
         cand_nom, cand_obj, cand_dat = [], [], []
         pending_mods: List[str] = []
+        pending_mods_negated: List[bool] = []
+        pending_modifier_negation = False
         nouns: List[Ref] = []
         pending_owner = None
+        pending_spatial_relation = None
         dash = False
         for i, w in enumerate(words):
             if w in ("—", "–", "-"):
@@ -202,6 +208,20 @@ class Parser:
                 f.copula = True
                 continue
             if w == "не":
+                # «не пушистая кошка»: отрицание относится к определению,
+                # а не ко всему предложению. «я не вижу пушистую кошку»
+                # по-прежнему отрицает сказуемое.
+                look = i + 1
+                while look < len(words) and words[look] in DEGREE:
+                    look += 1
+                if look < len(words):
+                    next_pos = str(self._best(words[look]).tag.POS or "")
+                    if next_pos in ("ADJF", "PRTF") and self._next_noun(words, look) is not None:
+                        pending_modifier_negation = True
+                        continue
+                    if next_pos in ("ADJF", "ADJS", "PRTF", "PRTS") and nouns:
+                        pending_modifier_negation = True
+                        continue
                 f.neg = True
                 continue
             if w in WH or w == "ли":
@@ -218,8 +238,13 @@ class Parser:
                 continue
             p = self._best(w)
             pos = str(p.tag.POS) if p.tag.POS else ""
+            if w == "рядом":
+                pending_spatial_relation = "near" if i + 1 < len(words) and words[i + 1] in ("с", "со") else None
+                continue
             if pos == "PREP" or w in ("из-за",):
-                prep = w
+                prep = "рядом_с" if pending_spatial_relation == "near" and w in ("с", "со") else w
+                if prep == "рядом_с":
+                    pending_spatial_relation = None
                 continue
             if w in ("себя", "себе", "собой", "собою"):
                 ref = Ref(kind="refl", lemma="себя", surface=w, case=self._pron_case(w) if w != "себе" else "datv")
@@ -241,6 +266,15 @@ class Parser:
                 case = self._pron_case(w)
                 ref = Ref(kind=kind, lemma=w, surface=w, case=case,
                           gender=THIRD.get(w, ""), number="plur" if THIRD.get(w) == "plur" or w in ("мы", "нас", "нам") else "sing")
+                # Определения могут стоять и перед местоимением:
+                # «умная я», «пушистый ты». Не теряем их при создании Ref.
+                if pending_mods:
+                    ref.mods = pending_mods
+                    ref.mods_negated = pending_mods_negated
+                    pending_mods, pending_mods_negated = [], []
+                if pending_owner:
+                    ref.owner = pending_owner
+                    pending_owner = None
                 if prep:
                     self._add_pp(f, prep, ref)
                     prep = None
@@ -281,16 +315,31 @@ class Parser:
                 f.pred, f.pred_pos, f.pred_word = w, "STATE", w
                 continue
             if pos == "ADJS" or (pos == "PRTS"):
-                if not f.pred or f.pred in COPULA_VERBS:
+                if nouns and (not f.pred or f.pred in COPULA_VERBS):
+                    # После существительного краткое прилагательное/причастие
+                    # может быть ещё одним свойством: «кошка пушиста и ласкова».
+                    f.nominal_properties.append((self._adj_lemma(p), pending_modifier_negation))
+                    pending_modifier_negation = False
+                    f.copula = True
+                elif not f.pred or f.pred in COPULA_VERBS:
                     f.nominal = Ref(kind="thing", lemma=self._adj_lemma(p), surface=w)
                     f.copula = True
                     f.pred = f.pred if f.pred in COPULA_VERBS else ""
                 continue
-            if pos in ("ADJF", "PRTF", "NUMR", "ADJS"):
-                # определение к следующему существительному или именная часть
+            if pos == "NUMR":
+                # Числительное — количество, не качественное свойство объекта.
+                continue
+            if pos in ("ADJF", "PRTF", "ADJS"):
+                # Определение перед существительным либо свойство после него.
                 nxt = self._next_noun(words, i)
                 if nxt is not None and not (dash and not cand_nom):
                     pending_mods.append(self._adj_lemma(p))
+                    pending_mods_negated.append(pending_modifier_negation)
+                    pending_modifier_negation = False
+                elif nouns and not f.pred:
+                    f.nominal_properties.append((self._adj_lemma(p), pending_modifier_negation))
+                    pending_modifier_negation = False
+                    f.copula = True
                 else:
                     f.nominal = f.nominal or Ref(kind="thing", lemma=self._adj_lemma(p), surface=w)
                     if not f.pred:
@@ -299,8 +348,9 @@ class Parser:
             if pos == "NOUN" or (w in names) or w.capitalize() in self.known_names() or re.match(r"^[a-z]", w):
                 ref = self._noun_ref(w, p, names)
                 ref.mods = pending_mods
+                ref.mods_negated = pending_mods_negated
                 ref.owner = pending_owner
-                pending_mods, pending_owner = [], None
+                pending_mods, pending_mods_negated, pending_owner = [], [], None
                 if prep:
                     self._add_pp(f, prep, ref)
                     prep = None
@@ -465,7 +515,16 @@ class Parser:
 
     def _add_pp(self, f: Frame, prep: str, ref: Ref):
         case = ref.case or ("loct" if prep in ("о", "об", "обо") else "")
-        role = PREP_ROLE.get((prep, case))
+        # «у» + родительный обычно выражает принадлежность («у кошки котёнок»),
+        # но после уже заданного места может уточнять положение этого места:
+        # «чашка на столе у окна» → стол NEAR окно.
+        previous_location = next(
+            (item[3] for item in reversed(f.adjuncts)
+             if item[0] in {"place", "place2", "goal"}), None
+        )
+        role = "near" if prep in ("рядом_с", "около", "возле") or (
+            prep == "у" and case == "gent" and previous_location is not None
+        ) else PREP_ROLE.get((prep, case))
         if not role:
             for (pr, cs), r in PREP_ROLE.items():
                 if pr == prep:
@@ -474,9 +533,31 @@ class Parser:
         role = role or "other"
         if prep == "при" and ref.lemma in ("помощь", "условие", "желание", "участие"):
             role = "instrument"      # «при помощи крыльев» — способ, а не причина
-        if role in f.adj and role == "place":
-            role = "place2"
-        f.adj[role] = ref
+        # Сохраняем каждую группу отдельно. Если новая группа уточняет
+        # предыдущую локацию, её опорой становится предыдущий объект:
+        # «чашка на столе рядом с окном» → стол рядом с окном.
+        location_roles = {"place", "place2", "goal"}
+        anchor = None
+        if role in location_roles:
+            # Не всякая следующая группа места описывает предыдущий объект.
+            # «на столе в комнате»: комната уточняет положение стола.
+            # «в комнате на столе»: оба места относятся к чашке.
+            previous = next(
+                (item for item in reversed(f.adjuncts) if item[0] in location_roles), None
+            )
+            if previous is not None and previous[1] == "на" and prep == "в":
+                anchor = previous[3]
+        elif role == "near":
+            anchor = next((item[3] for item in reversed(f.adjuncts) if item[0] in location_roles), None)
+        f.adjuncts.append((role, prep, anchor, ref))
+        # Старый словарь оставляем как совместимое представление,
+        # но не позволяем одинаковым ролям затирать друг друга.
+        key = role
+        suffix = 2
+        while key in f.adj:
+            key = f"{role}{suffix}"
+            suffix += 1
+        f.adj[key] = ref
 
 
 class Realizer:

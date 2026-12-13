@@ -16,6 +16,7 @@ Episodic Memory v1.0 — событийная память диалогов (Э�
 import math
 import threading
 import time
+import uuid
 from collections import deque
 from datetime import datetime, timedelta
 from typing import List, Dict, Optional, Any
@@ -41,25 +42,37 @@ class EpisodicMemory:
         # RAM-буфер ожидающих записи эпизодов
         self._buffer: deque = deque()
         self._lock = threading.Lock()
+        self._ensure_episode_keys()
 
         # Управление фоновыми потоками
         self._stop_event = threading.Event()
         self._writer_thread: Optional[threading.Thread] = None
         self._decay_thread: Optional[threading.Thread] = None
 
+    def _ensure_episode_keys(self) -> None:
+        """Add a stable identifier without rewriting existing episode rows."""
+        columns = {row[1] for row in self.db.fetchall("PRAGMA table_info(episodic_log)")}
+        if "episode_key" not in columns:
+            self.db.execute("ALTER TABLE episodic_log ADD COLUMN episode_key TEXT")
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_episodic_log_episode_key "
+            "ON episodic_log(episode_key) WHERE episode_key IS NOT NULL"
+        )
+
     # ==================================================================
     # Публичный API
     # ==================================================================
-    def record_episode(self, user_text: str, echo_response: str, importance: float = 0.5) -> None:
+    def record_episode(self, user_text: str, echo_response: str, importance: float = 0.5) -> Optional[str]:
         """
         Добавляет эпизод в RAM-буфер. Реальная запись в SQLite — фоновым потоком.
         При переполнении буфера — немедленная sync-запись (защита от потери данных).
         """
         if not user_text and not echo_response:
-            return
+            return None
 
         importance = max(0.0, min(importance, 1.0))
-        episode = (user_text or "", echo_response or "", importance)
+        episode_key = str(uuid.uuid4())
+        episode = (episode_key, user_text or "", echo_response or "", importance)
 
         with self._lock:
             self._buffer.append(episode)
@@ -69,6 +82,26 @@ class EpisodicMemory:
             self.logger.warning("Буфер EpisodicMemory переполнен — принудительная sync-запись.")
             self.flush()
 
+        return episode_key
+
+    def get_episode_by_key(self, episode_key: str) -> Optional[Dict[str, Any]]:
+        """Resolve a stable autobiographical reference to its stored episode."""
+        if not episode_key or not str(episode_key).strip():
+            return None
+        self.flush()
+        row = self.db.fetchone(
+            "SELECT id, episode_key, user_text, echo_response, importance, weight, created "
+            "FROM episodic_log WHERE episode_key = ? LIMIT 1",
+            (str(episode_key),)
+        )
+        if not row:
+            return None
+        return {
+            "id": row[0], "episode_key": row[1], "user_text": row[2],
+            "echo_response": row[3], "importance": row[4], "weight": row[5],
+            "created": row[6],
+        }
+
     def get_recent_context(self, limit: int = 10) -> List[Dict[str, Any]]:
         """
         Возвращает последние эпизоды (по last_accessed DESC).
@@ -77,7 +110,7 @@ class EpisodicMemory:
         self.flush()
 
         rows = self.db.fetchall(
-            "SELECT id, user_text, echo_response, importance, weight "
+            "SELECT id, episode_key, user_text, echo_response, importance, weight "
             "FROM episodic_log ORDER BY last_accessed DESC LIMIT ?",
             (limit,)
         )
@@ -85,9 +118,10 @@ class EpisodicMemory:
         result = []
         now_iso = datetime.now().isoformat()
         ids_to_touch = []
-        for ep_id, user_text, echo_response, importance, weight in rows:
+        for ep_id, episode_key, user_text, echo_response, importance, weight in rows:
             result.append({
                 "id": ep_id,
+                "episode_key": episode_key,
                 "user_text": user_text,
                 "echo_response": echo_response,
                 "importance": importance,
@@ -122,7 +156,7 @@ class EpisodicMemory:
             fts_query = " OR ".join(f'"{t}"*' for t in tokens)
             try:
                 rows = self.db.fetchall(
-                    "SELECT e.id, e.user_text, e.echo_response, e.importance, e.weight "
+                    "SELECT e.id, e.episode_key, e.user_text, e.echo_response, e.importance, e.weight "
                     "FROM episodic_fts f JOIN episodic_log e ON e.id = f.rowid "
                     "WHERE episodic_fts MATCH ? ORDER BY bm25(episodic_fts) LIMIT ?",
                     (fts_query, limit)
@@ -133,7 +167,7 @@ class EpisodicMemory:
         if rows is None:
             like = f"%{query}%"
             rows = self.db.fetchall(
-                "SELECT id, user_text, echo_response, importance, weight "
+                "SELECT id, episode_key, user_text, echo_response, importance, weight "
                 "FROM episodic_log "
                 "WHERE user_text LIKE ? OR echo_response LIKE ? "
                 "ORDER BY last_accessed DESC LIMIT ?",
@@ -142,8 +176,8 @@ class EpisodicMemory:
 
         return [
             {
-                "id": r[0], "user_text": r[1], "echo_response": r[2],
-                "importance": r[3], "weight": r[4],
+                "id": r[0], "episode_key": r[1], "user_text": r[2], "echo_response": r[3],
+                "importance": r[4], "weight": r[5],
             }
             for r in rows
         ]
@@ -237,14 +271,14 @@ class EpisodicMemory:
 
         now_iso = datetime.now().isoformat()
         params_seq = [
-            (user_text, echo_response, importance, now_iso, importance, now_iso)
-            for (user_text, echo_response, importance) in batch
+            (episode_key, user_text, echo_response, importance, now_iso, importance, now_iso)
+            for (episode_key, user_text, echo_response, importance) in batch
         ]
         try:
             self.db.executemany(
                 "INSERT INTO episodic_log "
-                "(user_text, echo_response, weight, last_accessed, importance, created) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "(episode_key, user_text, echo_response, weight, last_accessed, importance, created) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 params_seq
             )
             self.logger.info(f"EpisodicMemory: записано {len(params_seq)} эпизодов.")

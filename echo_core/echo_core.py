@@ -15,6 +15,8 @@ from utils.utils_logger import get_logger
 from utils.utils_embeddings import EmbeddingProvider
 from memory.memory_db import DatabaseManager
 from .self_state import SelfState
+from .self_model import SelfModel
+from .time_sense import TimeSense
 from .state_machine import StateMachine
 from .safety_filter import SafetyFilter
 from .causal_graph import CausalGraph, normalize
@@ -213,6 +215,14 @@ class EchoCore:
         self.levels = MemoryLevels(self)          # уровни памяти: эпизоды, навыки, знания…
         self.schemas = CoreSchemas(self)          # ядро: правила мира с переменными
         self.persons = Persons(self)              # люди: каждый собеседник — отдельная личность
+        # Единая временная шкала: календарное время, длительности и непрерывность запусков.
+        self.time_sense = TimeSense(self.db)
+        # Единая модель собственного Я: связывает существующие подсистемы,
+        # не подменяя их память, цели, состояние или карточки людей.
+        self.self_model = SelfModel(
+            self.db, self.state, self.causal, self.goals_v2, self.episodic, self.persons,
+            time_sense=self.time_sense
+        )
         self.understanding = Understanding(self)
         try:
             seeded = innate_knowledge.seed(self)
@@ -274,6 +284,11 @@ class EchoCore:
                 self.logger.info(f"[MemoryGuard] Снимок выученного: {path}")
         except Exception as e:
             self.logger.error(f"[MemoryGuard] Не удалось сохранить снимок: {e}")
+        try:
+            if getattr(self, "time_sense", None):
+                self.time_sense.checkpoint()
+        except Exception as e:
+            self.logger.error(f"Ошибка сохранения временной отметки: {e}")
         try:
             self.episodic.stop()
         except Exception as e:
@@ -712,8 +727,13 @@ class EchoCore:
         try:
             mind.begin(user_text)
             early = mind.perceive(user_text)
+            # Вопросы о собственных действиях Эхо должны попадать в её
+            # рефлексию, а не теряться среди обычных вопросов к базе знаний.
+            if early is None:
+                reflection_frame = mind._frame(user_text)
+                early = mind.reflect(reflection_frame, user_text)
         except Exception as e:
-            self.logger.error(f"[Разум] perceive: {e}", exc_info=True)
+            self.logger.error(f"[Разум] perceive/reflect: {e}", exc_info=True)
             early = None
         if early:
             # Даже ранний ответ Mind не должен терять обнаруженную новую лексику.
@@ -726,7 +746,9 @@ class EchoCore:
                     self.understanding.observe_dialogue_context(user_text)
             except Exception as e:
                 self.logger.debug(f"[Контекст диалога] ранний ответ Mind: {e}")
-            self.memory.remember_episode(user_text, early, importance=0.5)
+            # Ранний ответ Mind проходит через тот же журнал эпизодов и
+            # автобиографический индекс, что и обычный ответ.
+            self._remember_episode(user_text, early, None, "MIND_EARLY")
             # Ранний ответ Mind тоже завершает ход диалога: синхронизируем
             # историю и тему Understanding так же, как на обычном пути.
             self._safe_post(user_text, early)
@@ -767,7 +789,9 @@ class EchoCore:
         if reply and not rest:
             if unknown_word:
                 reply = self._append_unknown_word_question(user_text, reply, unknown_word)
-            self.memory.remember_episode(user_text, reply, importance=0.6)
+            # Обычный ответ Understanding также должен попасть в автобиографию,
+            # а не только в эпизодическую память.
+            self._remember_episode(user_text, reply, {"importance": 0.6}, "UNDERSTANDING")
             self._safe_post(text, reply)
             return reply
         # Не склеиваем необработанные предложения обратно в одну реплику:
@@ -794,6 +818,9 @@ class EchoCore:
             response = reply + (" " + body if body else "")
         if unknown_word:
             response = self._append_unknown_word_question(user_text, response, unknown_word)
+        # Необработанные Understanding фрагменты тоже завершаются реальным ответом
+        # и должны иметь собственную запись в общей автобиографии.
+        self._remember_episode(user_text, response, {"importance": 0.6}, "UNDERSTANDING_FALLBACK")
         self._safe_post(text, response)
         return response
 
@@ -1172,14 +1199,24 @@ class EchoCore:
         m = self._USER_NAME_SET.match(user_text)
         if m and not user_text.strip().endswith("?"):
             name = m.group(1).strip().capitalize()
-            self.db.execute(
-                "INSERT OR REPLACE INTO persistent_state (key, value) VALUES ('user_name', ?)", (name,)
-            )
+            # Не записываем имя только в legacy-ключ: Persons — единственный
+            # источник истины о текущем собеседнике и его личной памяти.
+            if getattr(self, "persons", None):
+                result = self.persons.introduce(name)
+                if not result.get("new"):
+                    return f"[DUL] А, {name}! Узнала тебя."
+            else:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO persistent_state (key, value) VALUES ('user_name', ?)", (name,)
+                )
             return f"[DUL] Приятно познакомиться, {name}. Я запомню."
         if self._USER_NAME_ASK.search(user_text.lower()):
-            row = self.db.fetchone("SELECT value FROM persistent_state WHERE key='user_name'")
-            if row and row[0]:
-                return f"[DUL] Тебя зовут {row[0]}."
+            name = self.persons.name_of(self.persons.current) if getattr(self, "persons", None) else None
+            if not name:
+                row = self.db.fetchone("SELECT value FROM persistent_state WHERE key='user_name'")
+                name = row[0] if row and row[0] else None
+            if name:
+                return f"[DUL] Тебя зовут {name}."
             return "[DUL] Ты ещё не говорил мне своё имя. Скажи: «Меня зовут …»"
         return None
 
@@ -1232,7 +1269,41 @@ class EchoCore:
 
     def _remember_episode(self, user_text: str, response: str, frame: Optional[dict], act: str) -> None:
         importance = self._episode_importance(frame, act)
-        self.memory.remember_episode(user_text, response, importance=importance)
+        episode_id = self.memory.remember_episode(user_text, response, importance=importance)
+        # Каждый завершённый диалоговый ход становится отдельным временным
+        # происшествием. Это связывает хронологию TimeSense с эпизодической
+        # памятью, не смешивая время события со временем последующей записи.
+        clock = getattr(self, "time_sense", None)
+        if clock is not None:
+            try:
+                occurred_at = clock.now().get("utc")
+                clock.record_occurrence(
+                    subject="echo",
+                    action="dialogue_turn",
+                    object=act or "UNKNOWN",
+                    occurred_at=occurred_at,
+                    time_precision="moment",
+                    source="internal_dialogue",
+                    confidence=1.0,
+                    status="observed",
+                    source_text=f"episode:{episode_id}",
+                )
+            except Exception as e:
+                self.logger.debug(f"Временная запись диалога не добавлена ({e})")
+        # Автобиографический индекс хранит ссылку на эпизод, а не копию диалога.
+        # Это даёт SelfModel непрерывную историю взаимодействий, не превращая
+        # каждую реплику в новую черту личности или подтверждённое убеждение.
+        self_model = getattr(self, "self_model", None)
+        if self_model is not None:
+            try:
+                self_model.record_experience(
+                    description=f"Диалоговый эпизод: {act or 'UNKNOWN'}",
+                    episode_id=episode_id,
+                    source="dialogue_episode",
+                    confidence=1.0,
+                )
+            except Exception as e:
+                self.logger.debug(f"Автобиографический индекс не обновлён ({e})")
         # Сохраняем сам эпизод независимо от речевого акта.
         # Но из одного высказанного мнения нельзя выводить закономерность мира.
         if frame and frame.get("action") and act != "REFLECTION":

@@ -48,6 +48,12 @@ class Mind:
         self.rel = Reliability(self.db)
         self.deliberation = Deliberation(core)
         self.planner = Planner(core, self.lex)
+        try:
+            from speech.expression_learning import ExpressionLearning
+            self.expression_learning = ExpressionLearning(core)
+        except Exception as exc:
+            self.expression_learning = None
+            core.logger.warning(f"[Речь] память речевого опыта не подключена: {exc}")
         self.current: Optional[Action] = None
         self._contradicted = False
         self._hedged = False
@@ -78,6 +84,36 @@ class Mind:
         self.current = Action(user_text=text.strip(), person=u.user_node if u is not None else "")
         self._contradicted = False
         self._hedged = False
+        # До выбора ответа Эхо сначала ориентируется в реплике и контексте.
+        # Это не генератор цели: обычный разговор может не требовать никакой задачи.
+        frame = self._frame(text)
+        # До запуска обработчиков выбираю не готовую фразу, а тип реакции.
+        # Это ограниченный последовательный процесс: контекст → варианты → выбор.
+        try:
+            plan = self.deliberation.prepare_dialogue(text, frame)
+        except Exception as e:
+            self.core.logger.debug(f"[Разум] предварительный план диалога: {e}")
+            plan = {"phase": "orientation", "strategy": "neutral",
+                    "alternatives": ["acknowledge", "ask", "continue"],
+                    "reasons": ["Планирование не удалось; безопаснее ответить нейтрально."]}
+        # Сравниваю новую формулировку с прежними выражениями той же мысли.
+        # Сопоставление строго опирается на извлечённый смысл; структурные
+        # различия фиксируются отдельно и пока не выдаются за оценку качества.
+        learner = getattr(self, "expression_learning", None)
+        if learner is not None:
+            try:
+                examples = learner.compare_text(text, limit=6, source="user")
+                if examples:
+                    plan["expression_comparisons"] = examples
+                    plan.setdefault("thoughts", []).append(
+                        f"Нашла {len(examples)} прежних выражений той же смысловой структуры; "
+                        "сравниваю их грамматическое устройство и происхождение, не копируя фразы."
+                    )
+            except Exception as e:
+                self.core.logger.debug(f"[Речь] сравнение выражений: {e}")
+        self.current.decision = dict(plan)
+        self.current.thoughts.extend(plan.get("thoughts", []))
+        self.response_plan = plan
 
     def note(self, mechanism: str, claims: Optional[List[Dict]] = None, detail: str = ""):
         if self.current is None:
@@ -93,6 +129,19 @@ class Mind:
 
     def noted_since(self, mark: int) -> bool:
         return bool(self.current) and len(self.current.steps) > mark
+
+    def _record_expression_feedback(self, action: Action, kind: str,
+                                     evidence: str, confidence: float = 0.9):
+        learner = getattr(self, "expression_learning", None)
+        if learner is None:
+            return
+        refs = (action.decision or {}).get("speech_realizations") or {}
+        echo_id = refs.get("echo_id")
+        if echo_id is None:
+            return
+        learner.record_feedback(
+            echo_id, kind, evidence, "explicit_user_comprehension", confidence
+        )
 
     # ─── До ответа: реакция на моё прошлое действие ─────────────
     def perceive(self, text: str) -> Optional[str]:
@@ -113,7 +162,10 @@ class Mind:
         if frame is not None and frame.act == "question" and frame.subj is not None and frame.subj.kind == "self":
             return None         # «ты уверена? почему ты так ответила?» — это ещё не оценка
         if not last.makes_claims:
-            last.outcome = "ok"
+            if self._confused(words, neg) and len(words) <= 4:
+                self._record_expression_feedback(last, "misunderstood", text)
+                return self._explain_by_steps(last)
+            last.outcome = "unresolved"
             self.log.save(last)
             return None
 
@@ -124,6 +176,7 @@ class Mind:
             verdict = classify_feedback(self.lex, words, neg)
         if verdict is None:
             if self._confused(words, neg) and len(words) <= 4:
+                self._record_expression_feedback(last, "misunderstood", text)
                 return self._explain_by_steps(last)
             # Отсутствие возражения не является подтверждением.
             # Собеседник мог сменить тему, сообщить новый факт или просто продолжить разговор.
@@ -242,6 +295,51 @@ class Mind:
         end = aw._say(c["s"], c["rel"], c["o"], bool(c["verdict"]))
         return f"[ПОНИМАНИЕ] Объясню по шагам. {steps} Значит, {end}. Какой шаг непонятен?"
 
+    def shape_learning_reply(self, frame, source_text: str, reply: str) -> str:
+        """Применяет выбранный до ответа речевой акт к подтверждённому смыслу.
+
+        Не меняет сохранение знаний и не придумывает позицию собеседника.
+        Пока исполняется только безопасное смысловое продолжение: краткое
+        переформулирование реально построенных семантических пропозиций.
+        """
+        plan = getattr(self, "response_plan", None) or {}
+        strategy = plan.get("strategy")
+        # Подменяем только пустой нейтральный отклик, а не содержательный ответ,
+        # признание ошибки, результат обучения или социальную реакцию.
+        generic_ack = strip_tag(reply).strip().casefold().rstrip(".!?… ")
+        if strategy != "continue" or generic_ack not in {"поняла", "понятно"}:
+            return reply
+        u = self.u
+        if u is None or frame is None:
+            return reply
+        try:
+            props = u.sem.props(frame)
+            rendered = []
+            for prop in props:
+                phrase = u.sem.say(prop).strip()
+                if phrase and phrase not in rendered:
+                    rendered.append(phrase)
+            if not rendered:
+                return reply
+            # Не превращаем многофактную реплику в длинный машинный пересказ.
+            # Берём только смысловую опору, которую реально извлёк парсер.
+            statement = rendered[0]
+            applied = {
+                "applied_strategy": "continue",
+                "response_act": "semantic_reflection",
+                "response_evidence": statement[:240],
+            }
+            plan.update(applied)
+            if self.current is not None:
+                self.current.decision.update(applied)
+            # Не оборачиваем смысл в заранее выбранную разговорную формулу.
+            # Пока это ещё семантический вербализатор, а не самостоятельно
+            # усвоенная речь; не маскируем это шаблонным вводным оборотом.
+            return "[ПОНИМАНИЕ] " + statement.rstrip(".!? ") + "."
+        except Exception as exc:
+            self.core.logger.debug(f"[Разум] применение стратегии продолжения: {exc}")
+            return reply
+
     # ─── Ответ готов: последствия, раздумье, журнал ─────────────
     def finish(self, text: str, reply: str) -> str:
         a = self.current
@@ -252,11 +350,15 @@ class Mind:
         if a.makes_claims and a.intent == "answer":
             energy = self.affect.energy if self.affect is not None else 1.0
             d = decide(self.rel, a.mechanism, energy)
-            a.decision, a.mode, a.confidence = d, d["mode"], d["r_fast"]
+            pre_answer = dict(a.decision or {})
+            a.decision = {"pre_answer": pre_answer, **d}
+            a.mode, a.confidence = d["mode"], d["r_fast"]
             if a.mode == "deliberate":
                 t0 = time.time()
                 res = self.deliberation.think(a.claims)
-                a.thoughts, a.confidence = res["thoughts"], res["confidence"]
+                # Preserve pre-answer orientation; factual deliberation adds to it.
+                a.thoughts.extend(res["thoughts"])
+                a.confidence = res["confidence"]
                 reply = self.deliberation.amend(reply, res)
                 d["notes"] = bool(res["notes"])
                 d["ms"] = int((time.time() - t0) * 1000)
@@ -265,6 +367,23 @@ class Mind:
                 trace = getattr(self.core, "reasoning_trace", None)
                 if trace is not None:
                     trace.extend(f"[Раздумье] {t}" for t in a.thoughts)
+        else:
+            # Не оставляем без внутреннего разбора социальные, учебные,
+            # уточняющие и прочие ответы без формализованных фактов.
+            t0 = time.time()
+            review = self.deliberation.think_dialogue(text, reply, a)
+            a.thoughts.extend(review["thoughts"])
+            a.mode = "dialogue_review"
+            pre_answer = dict(a.decision or {})
+            a.decision = {"pre_answer": pre_answer,
+                          "mode": "dialogue_review",
+                          "conversation_mode": review["mode"],
+                          "explicit_goal": review["explicit_goal"],
+                          "history_size": review["history_size"],
+                          "ms": int((time.time() - t0) * 1000)}
+            trace = getattr(self.core, "reasoning_trace", None)
+            if trace is not None:
+                trace.extend(f"[Разбор диалога] {thought}" for thought in a.thoughts)
         if a.mechanism != "plan" and not any(st.mechanism == "plan" for st in a.steps):
             self.planner.pause()
         if a.mechanism not in ("learning", "fact_lookup", "metamemory", "dialogue", "feedback"):
@@ -277,7 +396,24 @@ class Mind:
             self.log.save(a)
         except Exception as e:
             self.core.logger.error(f"[Разум] журнал: {e}")
+        # Сохраняем обе стороны речевого события отдельно: входную формулировку
+        # и собственный ответ. Перспектива «я/ты» нормализуется по реальному
+        # говорящему; совпадение смысла определяется семантическим разбором,
+        # а не сходством слов. Отсутствие реакции не считается оценкой качества.
+        learner = getattr(self, "expression_learning", None)
+        if learner is not None:
+            try:
+                user_sample = learner.record_text(text, "user", author=a.person, action_id=a.id)
+                echo_sample = learner.record_text(strip_tag(reply), "echo", author="Echo", action_id=a.id)
+                if user_sample is not None or echo_sample is not None:
+                    a.decision.setdefault("speech_realizations", {}).update({
+                        "user_id": user_sample, "echo_id": echo_sample
+                    })
+                    self.log.save(a)
+            except Exception as e:
+                self.core.logger.debug(f"[Речь] запись речевого опыта: {e}")
         self.current = None
+        self.response_plan = None
         return reply
 
     @staticmethod

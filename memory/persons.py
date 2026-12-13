@@ -32,7 +32,9 @@ class Persons:
                    node TEXT PRIMARY KEY, name TEXT, aliases TEXT, kind TEXT DEFAULT 'человек',
                    first_met REAL, last_seen REAL, talks INTEGER DEFAULT 0)""")
         self._migrate()
+        self._repair_current_person()
         self._session_started = False
+        self._previous_last_seen = None
 
     # ─── перенос старого «собеседника» в личную карточку ───
     def _migrate(self):
@@ -53,16 +55,89 @@ class Persons:
         self._set_current(node)
         self.db.execute("INSERT OR REPLACE INTO persistent_state (key, value) VALUES ('persons_v1', '1')")
 
+    def _repair_current_person(self):
+        """
+        Восстанавливает указатель на текущего собеседника после миграций/обновлений.
+
+        persons_v1 мог быть отмечен в БД раньше, чем current_person стал надёжно
+        сохраняться. В таком случае старая карточка user_name оставалась, но
+        current возвращал безымянный узел «собеседник», из-за чего Эхо теряла
+        имя уже знакомого человека при новом запуске.
+        """
+        current_row = self.db.fetchone(
+            "SELECT value FROM persistent_state WHERE key='current_person'"
+        )
+        current = current_row[0] if current_row and current_row[0] else None
+        legacy_row = self.db.fetchone(
+            "SELECT value FROM persistent_state WHERE key='user_name'"
+        )
+        legacy_name = legacy_row[0].strip() if legacy_row and legacy_row[0] else None
+
+        current_exists = bool(
+            current and self.db.fetchone("SELECT 1 FROM persons WHERE node=?", (current,))
+        )
+
+        # Существующий именованный выбор важнее устаревшей legacy-копии имени.
+        if current_exists and current != GENERIC:
+            if legacy_name and not self.name_of(current):
+                self.db.execute("UPDATE persons SET name=? WHERE node=?", (legacy_name, current))
+            return
+
+        # Если указатель отсутствует/сброшен на общий узел, восстанавливаем
+        # последнего известного собеседника из прежнего persistent_state.
+        if legacy_name:
+            node = self.find(legacy_name) or node_for(legacy_name)
+            self._ensure(node, legacy_name)
+            if not self.name_of(node):
+                self.db.execute("UPDATE persons SET name=? WHERE node=?", (legacy_name, node))
+            if node != GENERIC:
+                self._move_facts(GENERIC, node)
+                old_state = self.db.fetchone(
+                    "SELECT value FROM persistent_state WHERE key='user_state'"
+                )
+                if old_state and old_state[0]:
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO persistent_state (key, value) VALUES (?, ?)",
+                        (f"user_state:{node}", old_state[0])
+                    )
+            if current != node:
+                self._set_current(node)
+                self.core.logger.info(
+                    f"[Люди] Восстановлен текущий собеседник из старой записи: {legacy_name}"
+                )
+            return
+
+        # Если указатель потерян, но в карточках ровно один именованный человек,
+        # восстановление однозначно. При нескольких людях не угадываем.
+        if not current_exists:
+            named = self.db.fetchall(
+                "SELECT node FROM persons WHERE name IS NOT NULL AND TRIM(name) != ''"
+            )
+            if len(named) == 1:
+                self._set_current(named[0][0])
+                self.core.logger.info(
+                    f"[Люди] Восстановлен единственный известный собеседник: {self.name_of(named[0][0])}"
+                )
+                return
+
+        if not current_exists:
+            self._ensure(GENERIC, None)
+            self._set_current(GENERIC)
+
     def _move_facts(self, old: str, new: str):
         self.db.execute("UPDATE learning_journal SET subject=? WHERE subject=?", (new, old))
         self.db.execute("UPDATE OR IGNORE causal_edges SET source_concept=? WHERE source_concept=?", (new, old))
         self.db.execute("DELETE FROM causal_edges WHERE source_concept=?", (old,))
 
     def _ensure(self, node: str, name: Optional[str], kind: str = "человек", first_met: float = None):
-        if not self.db.fetchone("SELECT 1 FROM persons WHERE node=?", (node,)):
+        row = self.db.fetchone("SELECT name FROM persons WHERE node=?", (node,))
+        if not row:
             now = time.time()
             self.db.execute("INSERT INTO persons (node, name, aliases, kind, first_met, last_seen, talks) "
                             "VALUES (?,?,?,?,?,?,0)", (node, name, "[]", kind, first_met or now, now))
+        elif name and not row[0]:
+            # Карточка могла появиться как безымянный узел до сохранения имени.
+            self.db.execute("UPDATE persons SET name=? WHERE node=?", (name, node))
 
     # ─── кто сейчас говорит ───
     @property
@@ -108,9 +183,16 @@ class Persons:
                         return node
         return None
 
+    @property
+    def previous_last_seen(self) -> Optional[float]:
+        """Время последней встречи до начала текущей сессии."""
+        return self._previous_last_seen
+
     def touch(self):
         """Начало разговора: отметить встречу (один раз за сессию)."""
         if not self._session_started:
+            row = self.db.fetchone("SELECT last_seen FROM persons WHERE node=?", (self.current,))
+            self._previous_last_seen = float(row[0]) if row and row[0] else None
             self._session_started = True
             self.db.execute("UPDATE persons SET talks=talks+1 WHERE node=?", (self.current,))
         self.db.execute("UPDATE persons SET last_seen=? WHERE node=?", (time.time(), self.current))

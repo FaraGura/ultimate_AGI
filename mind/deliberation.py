@@ -86,6 +86,385 @@ class Deliberation:
                 out.append(m)
         return out[:3]
 
+    @staticmethod
+    def _journal_safe(value, depth=0):
+        """Сводит контекст решения к JSON-совместимым данным для ActionLog."""
+        if depth > 6:
+            return str(value)[:500]
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        if isinstance(value, dict):
+            return {
+                str(key): Deliberation._journal_safe(item, depth + 1)
+                for key, item in list(value.items())[:100]
+            }
+        if isinstance(value, (list, tuple, set)):
+            return [Deliberation._journal_safe(item, depth + 1) for item in list(value)[:100]]
+        # Не сериализуем произвольные объекты и не даём им сорвать сохранение хода.
+        return str(value)[:500]
+
+    # ─── До ответа: выбор типа реакции ────────────────────────────
+    def prepare_dialogue(self, user_text: str, frame=None) -> Dict:
+        """До ответа сопоставляет речевой акт, смысл, контекст и доступное состояние."""
+        u = getattr(self.core, "understanding", None)
+        history = list(getattr(u, "history", []) or []) if u is not None else []
+        thoughts = ["Шаг 1. Определяю речевое действие и содержание реплики, не приписывая человеку скрытую цель."]
+
+        def frame_terms(value) -> set:
+            if value is None:
+                return set()
+            terms = set()
+            for ref in (getattr(value, "subj", None), getattr(value, "obj", None),
+                        getattr(value, "nominal", None), getattr(value, "experiencer", None)):
+                if ref is not None and getattr(ref, "lemma", ""):
+                    terms.add(normalize(ref.lemma))
+                    terms.update(normalize(x) for x in (getattr(ref, "mods", []) or []) if x)
+            for word in (getattr(value, "pred", ""), getattr(value, "xcomp", "")):
+                if word:
+                    terms.add(normalize(word))
+            return {x for x in terms if x}
+
+        current_terms = frame_terms(frame)
+        act = getattr(frame, "act", None) if frame is not None else None
+        pred = normalize(getattr(frame, "pred", "") or "")
+        subj = getattr(getattr(frame, "subj", None), "kind", "")
+        tense = getattr(frame, "tense", "") if frame is not None else ""
+        has_personal_state = bool(frame is not None and (
+            subj in ("speaker", "self") or getattr(frame, "experiencer", None) is not None
+        ))
+
+        if act == "question":
+            scores = {"answer": 0.95, "clarify": 0.35, "acknowledge": 0.15, "advise": 0.05}
+            evidence = "Есть прямой вопрос: приоритет — ответить по существу."
+        elif act == "command":
+            scores = {"fulfil": 0.9, "clarify": 0.55, "acknowledge": 0.1, "decline": 0.05}
+            evidence = "Есть просьба: проверяю ясность, выполнимость и ограничения."
+        elif frame is None:
+            scores = {"neutral": 0.6, "clarify": 0.3, "ask": 0.2}
+            evidence = "Смысловая рамка не построена; не выдаю догадку за понимание."
+        else:
+            # Открытый разговор — полноценный режим, а не отсутствие задачи.
+            if has_personal_state:
+                scores = {"acknowledge": 0.72, "continue": 0.62, "ask": 0.28,
+                          "align": 0.18, "advise": 0.08}
+                evidence = "Реплика касается состояния или позиции участника; сначала соразмерный отклик, не совет."
+            elif pred:
+                scores = {"continue": 0.66, "acknowledge": 0.58, "ask": 0.28,
+                          "align": 0.12, "advise": 0.06}
+                evidence = "Есть содержательное утверждение без поручения; можно развить мысль или кратко откликнуться."
+            else:
+                scores = {"acknowledge": 0.55, "continue": 0.45, "ask": 0.2, "neutral": 0.35}
+                evidence = "Содержание распознано не полностью; сохраняю открытый, ненавязчивый ответ."
+
+        # Контекст проверяется по реальным предыдущим репликам, а не только по их количеству.
+        recent_user = [item[1] for item in history if isinstance(item, (tuple, list))
+                       and len(item) > 1 and item[0] == "user"]
+        overlap = 0.0
+        if current_terms and recent_user and u is not None:
+            try:
+                previous_terms = {
+                    normalize(u._lemma(word))
+                    for word in re.findall(r"[А-Яа-яЁёA-Za-z-]+", recent_user[-1].lower())
+                    if len(word) > 2
+                }
+                overlap = len(current_terms & previous_terms) / max(1, len(current_terms))
+            except Exception:
+                overlap = 0.0
+        if overlap >= 0.25 and "continue" in scores:
+            scores["continue"] += min(0.18, overlap * 0.2)
+            evidence += " Есть лексико-смысловая связь с предыдущей репликой — продолжение уместнее."
+        elif history and "continue" in scores:
+            evidence += " Проверила прошлую реплику: явной связи недостаточно, поэтому не навязываю продолжение."
+
+        # Энергия влияет на сложность выбранного ответа, но не отключает сам процесс размышления.
+        affect = getattr(u, "affect", None) if u is not None else None
+        energy = float(getattr(affect, "energy", 1.0)) if affect is not None else 1.0
+        valence = float(getattr(affect, "valence", 0.0)) if affect is not None else 0.0
+
+        # Время и личность — не отдельные декоративные модули: они входят
+        # в контекст каждого решения. Сохраняем реальные часы и живое состояние,
+        # не выводя из них вымышленные переживания или биографические факты.
+        self_snapshot = {}
+        model = getattr(self.core, "self_model", None)
+        if model is not None:
+            try:
+                # Один согласованный снимок: живая ситуация, биография,
+                # намерения и временная шкала относятся к одному моменту.
+                self_snapshot = model.snapshot()
+            except Exception:
+                self_snapshot = {}
+        time_context = {}
+        clock = getattr(self.core, "time_sense", None)
+        if clock is not None:
+            try:
+                temporal = self_snapshot.get("temporal") or clock.snapshot()
+                time_context = {
+                    "now": self._journal_safe(temporal.get("now", {})),
+                    "continuity": self._journal_safe(
+                        temporal.get("continuity_since_previous_run", {})
+                    ),
+                    "recent_events": self._journal_safe(
+                        (temporal.get("recent_events") or [])[-3:]
+                    ),
+                    "recent_occurrences": self._journal_safe(
+                        (temporal.get("recent_occurrences") or [])[-3:]
+                    ),
+                    "recent_observations": self._journal_safe(
+                        (temporal.get("recent_observations") or [])[-3:]
+                    ),
+                }
+            except Exception:
+                time_context = {}
+        self_context = {}
+        if self_snapshot:
+            try:
+                # Беру не только моментальное состояние, но и устойчивую
+                # автобиографическую часть SelfModel. Это связывает нынешний
+                # ответ с историей и намерениями Echo, не объявляя их чертами
+                # характера без достаточных оснований.
+                live = self_snapshot.get("live", {}) or {}
+                current_person = live.get("current_person") or {}
+                person_node = current_person.get("node")
+                relationship_notes = (self_snapshot.get("relationship_notes") or {}).get(
+                    person_node, []
+                ) if person_node else []
+                self_context = self._journal_safe({
+                    "identity": self_snapshot.get("identity", {}),
+                    "capabilities": self_snapshot.get("capabilities", {}),
+                    "limitations": self_snapshot.get("limitations", {}),
+                    "recent_experiences": (self_snapshot.get("autobiographical_index") or [])[-5:],
+                    "active_intentions": [
+                        item for item in (self_snapshot.get("intentions") or [])
+                        if item.get("status") == "active"
+                    ][-5:],
+                    "active_goals": (live.get("active_goals") or [])[-5:],
+                    "current_person": current_person,
+                    "relationship_notes": relationship_notes[-5:],
+                    "live": live,
+                })
+            except Exception:
+                self_context = {}
+        mood = None
+        if affect is not None:
+            try:
+                mood = self._journal_safe(affect.mood())
+            except Exception:
+                mood = None
+        if "advise" in scores and not has_personal_state:
+            scores["advise"] -= 0.04
+        if energy < 0.3 and "acknowledge" in scores:
+            scores["acknowledge"] += 0.04
+            evidence += " Сил немного; выбираю более короткий ход, не пропуская анализ."
+        if valence < -0.4 and "align" in scores:
+            # Негативное настроение Эхо само по себе не доказывает согласие с собеседником.
+            scores["align"] -= 0.08
+
+        thoughts.append("Шаг 2. Разбираю смысловые признаки: " +
+                        ", ".join(x for x in (f"акт={act or 'неизвестен'}",
+                                             f"сказуемое={pred or 'не распознано'}",
+                                             f"время={tense or 'не указано'}",
+                                             f"связь с прошлой репликой={overlap:.2f}") if x) + ".")
+        thoughts.append("Шаг 3. Сопоставляю возможные типы реакции: " +
+                        ", ".join(f"{name} ({score:.2f})" for name, score in scores.items()) + ".")
+        thoughts.append(f"Шаг 4. Учитываю рабочую историю ({len(history)} реплик), собственное состояние "
+                        f"(энергия {energy:.2f}, валентность {valence:.2f}) и не превращаю их в скрытую цель человека.")
+        if time_context.get("now"):
+            now = time_context["now"]
+            thoughts.append("Временной контекст: сейчас " + str(now.get("local", now.get("utc", "время неизвестно"))) +
+                            "; длительность текущего запуска " +
+                            f"{float(now.get('session_elapsed_seconds', 0.0)):.1f} с.")
+            continuity = time_context.get("continuity") or {}
+            if continuity.get("elapsed_seconds") is not None:
+                thoughts.append("С момента предыдущего запуска прошло примерно " +
+                                f"{float(continuity['elapsed_seconds']):.1f} с; это интервал между сессиями, "
+                                "а не непрерывное наблюдение.")
+        if time_context:
+            temporal_count = sum(
+                len(time_context.get(key) or [])
+                for key in ("recent_events", "recent_occurrences", "recent_observations")
+            )
+            if temporal_count:
+                thoughts.append(
+                    f"Проверяю временную историю: доступны {temporal_count} недавних "
+                    "событий, отдельных происшествий и наблюдений; различаю сообщение, "
+                    "наблюдение и подтверждённое состояние."
+                )
+        if self_context:
+            identity = self_context.get("identity") or {}
+            experiences = self_context.get("recent_experiences") or []
+            intentions = self_context.get("active_intentions") or []
+            goals = self_context.get("active_goals") or []
+            person = self_context.get("current_person") or {}
+            relations = self_context.get("relationship_notes") or []
+            thoughts.append(
+                "Сверяю ответ с устойчивой моделью себя: "
+                f"имя «{identity.get('name', 'не указано')}», "
+                f"{len(experiences)} недавних автобиографических записей, "
+                f"{len(intentions)} собственных активных намерений и {len(goals)} текущих целей. "
+                "Это история и текущие обязательства, а не заранее заданные черты личности."
+            )
+            if person:
+                thoughts.append(
+                    "Учитываю контекст собеседника: "
+                    f"{person.get('name') or person.get('node') or 'личность не определена'}, "
+                    f"записей об отношениях и взаимодействии — {len(relations)}. "
+                    "Не вывожу личные качества человека из одной реплики."
+                )
+        # Контекст прошлого опыта влияет на выбор только при совпадении
+        # предметного содержания текущей реплики. Само наличие цели или
+        # воспоминания не превращает обычный разговор в продолжение задачи.
+        def content_terms(value):
+            if isinstance(value, dict):
+                value = " ".join(str(value.get(k, "")) for k in
+                                 ("description", "action", "object", "subject", "predicate", "value"))
+            if not isinstance(value, str):
+                return set()
+            terms = set()
+            for word in re.findall(r"[А-Яа-яЁёA-Za-z-]+", value.lower()):
+                if len(word) < 3:
+                    continue
+                try:
+                    lemma = normalize(u._lemma(word)) if u is not None else normalize(word)
+                except Exception:
+                    lemma = normalize(word)
+                if lemma and lemma not in {
+                    "это", "как", "что", "когда", "где", "для", "при", "про",
+                    "быть", "мочь", "который", "мой", "твой", "наш", "ваш",
+                    "сейчас", "тогда", "очень", "просто", "уже", "ещё", "еще"
+                }:
+                    terms.add(lemma)
+            return terms
+
+        dialogue_terms = current_terms | content_terms(user_text)
+        relevant_context = {"goals": [], "experiences": [], "temporal": []}
+
+        for goal in (self_context.get("active_goals") or []):
+            matched = dialogue_terms & content_terms(goal)
+            if matched:
+                relevant_context["goals"].append({
+                    "description": goal.get("description", ""),
+                    "matched_terms": sorted(matched)[:5]
+                })
+        for experience in (self_context.get("recent_experiences") or []):
+            matched = dialogue_terms & content_terms(experience)
+            if matched:
+                relevant_context["experiences"].append({
+                    "description": experience.get("description", ""),
+                    "matched_terms": sorted(matched)[:5]
+                })
+        for record_type in ("recent_occurrences", "recent_observations", "recent_events"):
+            for record in (time_context.get(record_type) or []):
+                # Временная близость сама по себе не доказывает смысловую связь.
+                matched = dialogue_terms & content_terms(record)
+                if matched:
+                    relevant_context["temporal"].append({
+                        "kind": record_type,
+                        "matched_terms": sorted(matched)[:5],
+                        "status": record.get("status"),
+                        "source": record.get("source")
+                    })
+
+        context_signal = (
+            bool(relevant_context["goals"]) or
+            bool(relevant_context["experiences"]) or
+            bool(relevant_context["temporal"])
+        )
+        if context_signal and "continue" in scores:
+            scores["continue"] += 0.08
+            evidence += " Текущая реплика связана по содержанию с сохранённой целью, опытом или временной записью."
+            thoughts.append(
+                "Контекстная связь подтверждается общими смысловыми понятиями: "
+                f"цели — {len(relevant_context['goals'])}, "
+                f"опыт — {len(relevant_context['experiences'])}, "
+                f"временные записи — {len(relevant_context['temporal'])}. "
+                "Учитываю её как слабый сигнал, а не как обязательство продолжать старую тему."
+            )
+        strategy = max(scores, key=scores.get)
+        thoughts.append("Основание выбора: " + evidence)
+        thoughts.append(f"Шаг 5. Выбираю тип реакции «{strategy}»; формулировка будет построена одним проходом.")
+        return {"phase": "pre_answer", "strategy": strategy, "alternatives": list(scores),
+                "candidate_scores": scores, "explicit_goal": act in ("question", "command"),
+                "history_size": len(history), "context_overlap": round(overlap, 3),
+                "context_relevance": self._journal_safe(relevant_context),
+                "energy_at_decision": round(energy, 3), "valence_at_decision": round(valence, 3),
+                "mood_at_decision": mood, "time_context": time_context,
+                "self_context": self_context, "thoughts": thoughts}
+
+    # ─── Разбор диалогового ответа ───────────────────────────────
+    def think_dialogue(self, user_text: str, reply: str, action) -> Dict:
+        """Осмысляет разговорный ход, не предполагая, что у каждой реплики есть цель."""
+        thoughts: List[str] = []
+        u = getattr(self.core, "understanding", None)
+        frame = reply_frame = None
+        if u is not None:
+            try:
+                frame = u.sem.parser.parse(user_text)
+                reply_frame = u.sem.parser.parse(reply)
+            except Exception:
+                frame = reply_frame = None
+
+        mechanism = action.mechanism
+        intent = action.intent
+        explicit_goal = False
+        mode = "open_exchange"
+
+        if frame is None:
+            thoughts.append("Смысловая рамка не построена. Не буду угадывать намерение собеседника.")
+        elif frame.act == "question":
+            mode, explicit_goal = "question", True
+            target = frame.subj.lemma if frame.subj and frame.subj.lemma else ""
+            if frame.obj and frame.obj.lemma:
+                target = (target + " " + frame.obj.lemma).strip()
+            detail = ", ".join(x for x in (frame.wh, frame.wh_role, frame.pred, target) if x)
+            thoughts.append("Собеседник задал вопрос" + (f" ({detail})" if detail else "") +
+                            ". Нужно ответить на него, но не обязательно расширять разговор без повода.")
+        elif frame.act == "command":
+            mode, explicit_goal = "request", True
+            detail = ", ".join(x for x in (frame.pred, frame.xcomp) if x)
+            thoughts.append("Собеседник попросил о действии" + (f" ({detail})" if detail else "") +
+                            ". Просьба задаёт направление ответа, если она понятна и выполнима.")
+        elif mechanism == "social" or intent in ("react", "support"):
+            mode = "social_contact"
+            thoughts.append("Это может быть обычный социальный обмен: приветствие, реакция, шутка или поддержание контакта. Не нужно искать в нём скрытую задачу.")
+        elif mechanism in ("dialogue", "core") and not action.claims:
+            mode = "open_exchange"
+            thoughts.append("Явной задачи или вопроса не видно. Это не ошибка разговора: можно просто откликнуться на сказанное и оставить пространство для продолжения.")
+        else:
+            detail = ", ".join(x for x in (frame.subj.lemma if frame.subj else "", frame.pred) if x)
+            thoughts.append("Это сообщение" + (f" ({detail})" if detail else "") +
+                            ". Оно может быть просто обменом мыслями; цель не следует приписывать без основания.")
+
+        history = list(getattr(u, "history", []) or []) if u is not None else []
+        if history:
+            thoughts.append(f"В рабочем контексте есть {len(history)} сохранённых реплик. Проверю, зависит ли нынешняя фраза от них, но не буду считать любую новую тему продолжением старой.")
+        else:
+            thoughts.append("Предыдущие реплики в рабочей истории не обнаружены. Неоднозначные ссылки пока нельзя уверенно разрешить по контексту.")
+
+        description = MECHANISMS.get(mechanism, ("answer", "неизвестный механизм"))[1]
+        thoughts.append(f"Фактически выбранный путь ответа: {description}.")
+        if mechanism == "admit":
+            thoughts.append("Недостаток знаний лучше признать, чем заполнять догадкой.")
+        elif mechanism in ("ask_unknown", "plan"):
+            thoughts.append("Я выбрала уточнение или последовательное объяснение; это уместно только если собеседнику действительно нужно продолжение.")
+        elif mechanism == "social":
+            thoughts.append("В таком обмене важнее естественный отклик, чем демонстрация рассуждений.")
+        elif action.claims:
+            thoughts.append("В ответе есть проверяемые утверждения; их фактическая надёжность рассматривается отдельно.")
+        else:
+            thoughts.append("В ответе нет выделенных фактических утверждений. Это нормально для обычного разговора; численную уверенность здесь оценивать незачем.")
+
+        if not (reply or "").strip():
+            thoughts.append("Ответ пустой: ход нельзя считать завершённым.")
+        elif reply_frame is not None and reply_frame.act == "question":
+            thoughts.append("Моя реплика содержит вопрос. Он может поддержать обмен, но не должен автоматически превращать беседу в опрос.")
+        else:
+            thoughts.append("Ответ сформирован. Проверка фактов сама по себе не говорит, насколько естественно он продолжает разговор.")
+
+        if not explicit_goal:
+            thoughts.append("Явная цель не установлена. Не стану выдумывать её: достаточно понять контекст и ответить соразмерно.")
+        return {"thoughts": thoughts, "mode": mode, "explicit_goal": explicit_goal,
+                "frame": frame, "reply_frame": reply_frame, "history_size": len(history)}
+
     # ─── Сам внутренний диалог ──────────────────────────────────
     def think(self, claims: List[Dict]) -> Dict:
         thoughts: List[str] = []

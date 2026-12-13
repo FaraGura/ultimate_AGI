@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Tuple
 
 from echo_core.causal_graph import normalize
 from speech.semantics import Prop
+from echo_core.temporal_reasoner import TemporalReasoner
 
 USER_NODE = "собеседник"
 PRONOUNS_1 = {"я", "мне", "меня", "мной", "мой", "моя", "моё", "мои"}
@@ -136,6 +137,7 @@ class Understanding:
         self.aw = core.awareness
         self.morph = core._get_morph_safe()
         self.affect = Affect(core)
+        self.temporal_reasoner = TemporalReasoner(getattr(core, "time_sense", None), self.morph) if getattr(core, "time_sense", None) else None
         self.topic: Optional[str] = None
         self.pending: Optional[Dict] = None
         self.history: deque = deque(maxlen=6)
@@ -327,6 +329,8 @@ class Understanding:
         """Учитывает участников реплики, даже если Mind перехватил её до handle()."""
         if not text or not self.morph:
             return
+        if self.persons:
+            self.persons.touch()
         self._dialogue_turn += 1
         for sentence in re.split(r"(?<=[.!?;])\s+", text.strip()):
             sentence = sentence.strip()
@@ -410,6 +414,9 @@ class Understanding:
         t = text.strip()
         if not t or not self.morph:
             return None, None
+        # Один шаг времени на обычный ход; ранний путь Mind учитывается отдельно
+        # через observe_dialogue_context(), чтобы возраст референтов не замирал.
+        self._dialogue_turn += 1
         self.affect.tick()
         low = t.lower().strip()
         # Речевой акт имеет область действия внутри предложения, а не всей
@@ -505,6 +512,8 @@ class Understanding:
         mind = getattr(self.core, "mind", None)
         mark = mind.mark() if mind else 0
         r = self._interpret_inner(f, text)
+        if r is not None and mind and f.act == "statement":
+            r = mind.shape_learning_reply(f, text, r)
         if r is not None and mind and not mind.noted_since(mark):
             mind.note("learning" if f.act == "statement" else "core")
         return r
@@ -536,6 +545,84 @@ class Understanding:
         if "cause" in f.sub or "condition" in f.sub:
             self.core._note("causal_learning")
             return self._causal_statement(text)
+
+        # Временные утверждения превращаем не только в текстовые события,
+        # но и в типизированные записи: объект -> отношение/состояние -> значение.
+        # Будущее не записываем как свершившийся факт; гипотезы получат отдельный статус.
+        if (f.act == "statement" and act != "REFLECTION"
+                and not any(k in f.sub for k in ("condition", "purpose"))
+                and self.temporal_reasoner is not None):
+            temporal = self.temporal_reasoner.parse(text)
+            # A timeless/general statement is not automatically a dated event.
+            # Without an explicit temporal anchor, only a current STATE claim
+            # is treated as a report about the moment of speaking. Other
+            # relations require an explicit past/present temporal reference.
+            if temporal and temporal["direction"] in ("past", "present"):
+                occurred_at = temporal["anchor_utc"]
+                occurred_until = temporal.get("interval_end_utc")
+                precision = temporal.get("precision", "moment")
+                allowed_relations = {"EVENT", "PROCESS", "STATE", "HAS_PROPERTY", "LOCATED_IN", "NEAR"}
+            elif temporal is None and f.tense == "past":
+                # The event is known to have happened, but its calendar instant
+                # is unknown. Preserve the occurrence without fabricating a time.
+                occurred_at = None
+                occurred_until = None
+                precision = "unknown"
+                allowed_relations = {"EVENT"}
+            elif temporal is None and f.tense == "pres":
+                # Настоящий глагол — сообщение о процессе в момент речи.
+                # Это не утверждение о способности и не доказательство датированного начала.
+                occurred_at = self.temporal_reasoner.time_sense.now()["utc"]
+                occurred_until = None
+                precision = "moment"
+                allowed_relations = {"PROCESS", "STATE"}
+            elif temporal is None:
+                occurred_at = None
+                occurred_until = None
+                precision = "moment"
+                allowed_relations = {"STATE"}
+            else:
+                occurred_at = None
+                occurred_until = None
+                precision = None
+                allowed_relations = set()
+
+            if allowed_relations:
+                props = self.sem.props(f)
+                for prop in props:
+                    if prop.rel not in allowed_relations:
+                        continue
+                    if prop.rel in ("EVENT", "PROCESS"):
+                        self.temporal_reasoner.time_sense.record_occurrence(
+                            subject=prop.s,
+                            action=prop.o or "",
+                            object=prop.extra.get("object") or "",
+                            occurred_at=occurred_at,
+                            occurred_until=occurred_until,
+                            time_precision=precision,
+                            source="user_statement",
+                            confidence=0.65,
+                            status="reported",
+                            source_text=text,
+                        )
+                        continue
+                    self.temporal_reasoner.time_sense.record_observation(
+                        subject=prop.s,
+                        predicate=prop.rel,
+                        value=prop.o or "",
+                        occurred_at=occurred_at,
+                        occurred_until=occurred_until,
+                        time_precision=precision,
+                        source="user_statement",
+                        confidence=0.65,
+                        status="reported",
+                        source_text=text,
+                        polarity=not prop.neg,
+                    )
+                if temporal and temporal["precision"] != "day":
+                    self.temporal_reasoner.time_sense.record_event(
+                        text, occurred_at=temporal["anchor_utc"], source="user_statement"
+                    )
 
         # Конкретные события сохраняются в эпизодической памяти отдельно
         # от общих знаний. Мнения сюда не попадают: REFLECTION остановлен выше.
@@ -916,11 +1003,21 @@ class Understanding:
         return " ".join(parts)
 
     def _since_last_talk(self) -> Optional[float]:
+        # Время встречи относится к конкретному человеку, а не ко всей БД:
+        # иначе разговор с другим собеседником меняет приветствие для текущего.
+        if self.persons:
+            if not self.user_name:
+                return None
+            previous = self.persons.previous_last_seen
+            if previous is None:
+                return None
+            return max(0.0, time.time() - previous)
+        # Совместимость со старым режимом без карточек Persons.
         try:
             row = self.db.fetchone("SELECT MAX(created) FROM episodic_log")
             if row and row[0]:
                 ts = datetime.fromisoformat(str(row[0])[:19]).timestamp()
-                return time.time() - ts
+                return max(0.0, time.time() - ts)
         except Exception:
             pass
         return None
