@@ -315,8 +315,8 @@ class Deliberation:
         # воспоминания не превращает обычный разговор в продолжение задачи.
         def content_terms(value):
             if isinstance(value, dict):
-                # Goal metadata can carry the actual concept while its
-                # description contains only generic wording ("изучить концепт").
+                # Goal descriptions may contain a concrete concept among generic
+                # words such as "изучить концепт"; discard those generic terms.
                 fields = ("description", "action", "object", "subject", "predicate",
                           "value", "concept", "label", "title", "summary")
                 value = " ".join(str(value.get(k, "")) for k in fields)
