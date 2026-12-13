@@ -145,6 +145,17 @@ class Mind:
     def noted_since(self, mark: int) -> bool:
         return bool(self.current) and len(self.current.steps) > mark
 
+    def _sync_autobiographical_outcome(self, action: Action) -> None:
+        """Propagate later feedback to the episode linked when the action was delivered."""
+        episode_id = (action.decision or {}).get("autobiographical_episode_id")
+        self_model = getattr(self.core, "self_model", None)
+        if episode_id is None or self_model is None:
+            return
+        try:
+            self_model.update_experience_outcome(episode_id, action.outcome)
+        except Exception as exc:
+            self.core.logger.debug(f"[Автобиография] результат действия не обновлён: {exc}")
+
     def _record_expression_feedback(self, action: Action, kind: str,
                                      evidence: str, confidence: float = 0.9):
         learner = getattr(self, "expression_learning", None)
@@ -182,6 +193,7 @@ class Mind:
                 return self._explain_by_steps(last)
             last.outcome = "unresolved"
             self.log.save(last)
+            self._sync_autobiographical_outcome(last)
             return None
 
         verdict = self._contradiction(text, last)
@@ -204,6 +216,7 @@ class Mind:
         self._credit(last, verdict > 0, hedged)
         last.outcome = "confirmed" if verdict > 0 else "corrected"
         self.log.save(last)
+        self._sync_autobiographical_outcome(last)
         a = self.affect
         said = strip_tag(last.reply)[:60]
         if a is not None:
@@ -461,6 +474,9 @@ class Mind:
                     self.core.logger.debug(
                         f"[Автобиография] эпизод {episode_id} не найден для записи действия"
                     )
+                else:
+                    a.decision["autobiographical_episode_id"] = str(episode_id)
+                    self.log.save(a)
             except Exception as e:
                 self.core.logger.debug(f"[Автобиография] решение не привязано к эпизоду: {e}")
         self.core._last_episode_id = None
