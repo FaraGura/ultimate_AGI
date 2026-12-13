@@ -548,7 +548,7 @@ class Understanding:
                 and not any(k in f.sub for k in ("condition", "purpose"))
                 and self.temporal_reasoner is not None):
             temporal = self.temporal_reasoner.parse(text)
-            if temporal and temporal["direction"] in ("past", "present"):
+            if temporal and temporal["direction"] in ("past", "present")\n                    and temporal["precision"] != "day":
                 self.temporal_reasoner.time_sense.record_event(
                     text, occurred_at=temporal["anchor_utc"], source="user_statement"
                 )
