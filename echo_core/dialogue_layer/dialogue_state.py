@@ -21,31 +21,34 @@ class DialogueState:
     def __init__(self):
         self.expectation: Optional[ExpectationType] = None
         self.pending_belief: Optional[Dict[str, Any]] = None
-        self._suspended: Optional[Dict[str, Any]] = None  # Сохранённый контекст при ветвлении
+        self._suspended: List[Dict[str, Any]] = []  # Стек контекстов при ветвлении
         self.history: deque = deque(maxlen=5)
 
     def set_expectation(self, expectation_type: ExpectationType, belief: Dict[str, Any] = None):
-        """Устанавливает ожидание. Если уже есть pending — вытесняет его в suspended."""
-        if self.pending_belief is not None:
-            self._suspended = {
+        """Устанавливает ожидание, сохраняя предыдущий контекст в стеке."""
+        # Повторная установка того же объекта (например, после уточнения значения)
+        # не создаёт искусственный уровень вложенности.
+        if self.pending_belief is not None and belief is not self.pending_belief:
+            self._suspended.append({
                 "expectation": self.expectation,
-                "belief": self.pending_belief
-            }
+                "belief": dict(self.pending_belief) if self.pending_belief is not None else None,
+            })
         self.expectation = expectation_type
         self.pending_belief = belief
 
     def clear_expectation(self):
-        """Сбрасывает ожидание. Если был приостановленный контекст — восстанавливает."""
-        self.expectation = None
-        self.pending_belief = None
+        """Сбрасывает текущее ожидание и восстанавливает ближайший контекст."""
         if self._suspended:
-            self.expectation = self._suspended["expectation"]
-            self.pending_belief = self._suspended["belief"]
-            self._suspended = None
+            previous = self._suspended.pop()
+            self.expectation = previous["expectation"]
+            self.pending_belief = previous["belief"]
+        else:
+            self.expectation = None
+            self.pending_belief = None
 
     def has_suspended(self) -> bool:
-        """Проверяет, есть ли приостановленный контекст (суб-диалог)."""
-        return self._suspended is not None
+        """Проверяет, есть ли приостановленные контексты."""
+        return bool(self._suspended)
 
     def record_episode(self, episode: Dict[str, Any]):
         """Сохраняет эпизод в историю."""
