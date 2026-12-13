@@ -142,6 +142,15 @@ class Semantics:
         # даже если сказуемое описывает другое действие.
         if f.act == "statement":
             seen_modifiers = set()
+            # Сказуемые прилагательные после существительного:
+            # «кошка пушистая и ласковая». Это свойства одного носителя,
+            # а не два взаимоисключающих значения единственного nominal.
+            if subj:
+                for modifier, modifier_negated in getattr(f, "nominal_properties", []) or []:
+                    key = (subj, modifier, bool(modifier_negated))
+                    if key not in seen_modifiers:
+                        out.append(Prop(subj, "HAS_PROPERTY", modifier, neg=bool(modifier_negated)))
+                        seen_modifiers.add(key)
             for ref in (f.subj, f.obj, f.nominal):
                 if ref is None or ref.kind == "wh" or not ref.lemma:
                     continue
