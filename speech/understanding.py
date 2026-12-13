@@ -536,7 +536,7 @@ class Understanding:
         # «бы» выражает возможное/желаемое, а не свершившееся.
         # Не превращаем «я бы пошёл» или «это могло бы случиться» в факт;
         # реплика остаётся в эпизоде разговора для последующего уточнения.
-        if getattr(f, "mood", "indicative") == "conditional":
+        if getattr(f, "mood", "indicative") == "conditional" and f.act not in ("question", "command"):
             self.core._note("dialogue", detail="conditional_statement")
             return None
         if f.act in ("question", "command"):
