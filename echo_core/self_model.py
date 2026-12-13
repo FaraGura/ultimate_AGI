@@ -68,6 +68,7 @@ class SelfModel:
             "decision_patterns": {},
             "sleep_reflections": {},
             "temporal_reflections": {},
+            "causal_reflections": {},
             "sleep_tasks": {},
             "intentions": [],
             "relationship_notes": {},
@@ -433,6 +434,106 @@ class SelfModel:
                 self._persist()
         return created
 
+    @staticmethod
+    def _causal_match_text(value: Any) -> str:
+        """Conservative text normalization for exact causal-effect matching."""
+        import re
+        return re.sub(r"\\s+", " ", str(value or "").strip().lower()).strip(" .,!?:;")
+
+    def reflect_on_causal_evidence(self, limit: int = 100,
+                                   min_confidence: float = 0.6) -> list:
+        """Relate a temporal observation to an already learned explicit cause.
+
+        This does not discover causation from sequence or shared vocabulary.
+        A candidate is created only when the stored CAUSES target exactly
+        matches the observed value or its subject+predicate+value expression.
+        """
+        if self.time_sense is None:
+            return []
+        try:
+            observations = self.time_sense.find_observations(limit=limit)
+            edges = self.db.fetchall(
+                "SELECT source_concept, target_concept, confidence, evidence_count "
+                "FROM causal_edges WHERE relation_type='CAUSES' "
+                "AND confidence >= ? ORDER BY confidence DESC LIMIT ?",
+                (float(min_confidence), max(1, min(500, int(limit)))),
+            )
+        except Exception:
+            return []
+
+        created = []
+        with self._lock:
+            reflections = self._data.setdefault("causal_reflections", {})
+            for observation in observations:
+                if observation.get("status") == "hypothesis":
+                    continue
+                try:
+                    observation_confidence = float(observation.get("confidence", 0.0))
+                except (TypeError, ValueError):
+                    continue
+                if observation_confidence < min_confidence:
+                    continue
+
+                subject = self._causal_match_text(observation.get("subject"))
+                predicate = self._causal_match_text(observation.get("predicate"))
+                value = self._causal_match_text(observation.get("value"))
+                observed_forms = {value, " ".join(x for x in (subject, predicate, value) if x)}
+                observed_forms.discard("")
+                for source, target, edge_confidence, evidence_count in edges:
+                    target_norm = self._causal_match_text(target)
+                    if not target_norm or target_norm not in observed_forms:
+                        continue
+                    try:
+                        edge_confidence = float(edge_confidence or 0.0)
+                    except (TypeError, ValueError):
+                        edge_confidence = 0.0
+                    confidence = min(edge_confidence, observation_confidence)
+                    observation_id = observation.get("id")
+                    signature = f"{source}:{target}:{observation_id}"
+                    if signature in reflections:
+                        continue
+                    interpretation = (
+                        f"Для наблюдения «{observation.get('subject')} — "
+                        f"{observation.get('predicate')}: {observation.get('value')}» "
+                        f"в памяти есть ранее изученная причинная связь: "
+                        f"«{source}» вызывает «{target}»."
+                    )
+                    item = {
+                        "cause": source,
+                        "effect": target,
+                        "observation_id": observation_id,
+                        "observation_source": observation.get("source"),
+                        "observation_source_text": observation.get("source_text"),
+                        "edge_confidence": edge_confidence,
+                        "observation_confidence": observation_confidence,
+                        "confidence": confidence,
+                        "evidence_count": int(evidence_count or 0),
+                        "interpretation": interpretation,
+                        "status": "candidate",
+                        "alternatives_checked": False,
+                        "missing_context": [
+                            "условия, при которых возникло наблюдаемое состояние",
+                            "возможные дополнительные причины",
+                            "независимое подтверждение причинной связи",
+                        ],
+                        "timestamp": time.time(),
+                    }
+                    reflections[signature] = item
+                    self._data.setdefault("self_observations", []).append({
+                        "description": interpretation,
+                        "source": "sleep_causal_reflection",
+                        "confidence": confidence,
+                        "timestamp": item["timestamp"],
+                        "observation_id": observation_id,
+                        "status": "candidate",
+                    })
+                    created.append(dict(item))
+            if created:
+                self._data["self_observations"] = self._data["self_observations"][-_MAX_OBSERVATIONS:]
+                self._data["last_reflection_at"] = max(x["timestamp"] for x in created)
+                self._persist()
+        return created
+
     def collect_sleep_followups(self, limit: int = 50) -> list:
         """Queue overdue predictions for later checking; never confirm them by age."""
         if self.time_sense is None:
@@ -477,6 +578,7 @@ class SelfModel:
             snapshot = {
                 "decisions": self._data.get("sleep_reflections", {}),
                 "temporal": self._data.get("temporal_reflections", {}),
+                "causal": self._data.get("causal_reflections", {}),
                 "followups": self._data.get("sleep_tasks", {}),
             }
             return json.loads(json.dumps(snapshot, ensure_ascii=False))
