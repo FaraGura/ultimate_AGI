@@ -266,7 +266,10 @@ class Mind:
         """
         plan = getattr(self, "response_plan", None) or {}
         strategy = plan.get("strategy")
-        if strategy != "continue" or strip_tag(reply).strip().lower() != "поняла.":
+        # Подменяем только пустой нейтральный отклик, а не содержательный ответ,
+        # признание ошибки, результат обучения или социальную реакцию.
+        generic_ack = strip_tag(reply).strip().casefold().rstrip(".!?… ")
+        if strategy != "continue" or generic_ack not in {"поняла", "понятно"}:
             return reply
         u = self.u
         if u is None or frame is None:
