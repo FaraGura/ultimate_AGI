@@ -273,6 +273,8 @@ class Mind:
             a.thoughts = review["thoughts"]
             a.mode = "dialogue_review"
             a.decision = {"mode": "dialogue_review",
+                          "conversation_mode": review["mode"],
+                          "explicit_goal": review["explicit_goal"],
                           "history_size": review["history_size"],
                           "ms": int((time.time() - t0) * 1000)}
             trace = getattr(self.core, "reasoning_trace", None)
