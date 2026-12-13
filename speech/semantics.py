@@ -205,7 +205,7 @@ class Semantics:
             # «X как Y» — сравнение, а не утверждение «X является Y».
             # Сохраняем отношение сходства отдельно, не записывая ложную
             # классификацию вроде «лев IS_A кошка».
-            comparison = re.search(r"\\bкак\\s+([а-яё-]+)", (f.raw or "").lower())
+            comparison = re.search(r"\bкак\s+([а-яё-]+)", (f.raw or "").lower())
             if comparison and holder:
                 candidate = comparison.group(1)
                 parsed = self.morph.parse(candidate)[:3] if self.morph else []
