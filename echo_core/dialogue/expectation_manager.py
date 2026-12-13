@@ -43,16 +43,12 @@ class ExpectationManager:
             self.core._save_self_identity(value)
 
         self.clear_expectation()
-        # Вместо прямого обращения к core._pending_teach_concept/Question_depth
-        # вызываем сброс состояния активного обучения через dialogue_controller
-        if hasattr(self.core, 'dialogue_controller'):
-            self.core.dialogue_controller.pending_teach.reset()
+        # Подтверждение завершает только текущее ожидание. Активное обучение
+        # слову — независимый диалоговый контекст, его нельзя сбрасывать здесь.
         if concept == "self_identity" and value:
             return f"[DUL] Хорошо, теперь меня зовут {value}. Я это запомню."
         return f"[DUL] Я запомнила: {concept} = {value}. Спасибо за подтверждение."
 
     def _on_denial(self) -> str:
         self.clear_expectation()
-        if hasattr(self.core, 'dialogue_controller'):
-            self.core.dialogue_controller.pending_teach.reset()
         return "[DUL] Поняла, я не буду сохранять это как верное. Можешь уточнить?"
