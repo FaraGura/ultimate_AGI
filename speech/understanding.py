@@ -546,7 +546,14 @@ class Understanding:
                 sentence_act = "UNKNOWN"
             suffix = sentence[-1] if sentence[-1:] in ".!?;" else ""
             body = sentence[:-1] if suffix else sentence
-            clauses = [c.strip() for c in re.split(r"[,!?;]+", body) if c.strip()]
+            # Не разрываем причинную конструкцию по запятой:
+            # «насекомые были крупнее, потому что кислорода было больше».
+            clauses = [
+                c.strip() for c in re.split(
+                    r"[,!?;]+(?!\\s*(?:потому\\s+что|так\\s+как)\\b)",
+                    body,
+                ) if c.strip()
+            ]
             sentence_entries.append((clauses, suffix, sentence_act))
         self._current_turn_act = "UNKNOWN"
         bare = low.rstrip(".!?, ")
@@ -580,6 +587,7 @@ class Understanding:
         # в один текст, а Parser видит только одну из пропозиций.
         frames = []
         discourse_focus = None
+        discourse_cause = None
         self._dialogue_turn += 1
         for sentence_index, (clauses, suffix, sentence_act) in enumerate(sentence_entries):
             # Запятые могут разделять части одного описания, а не независимые
@@ -598,6 +606,14 @@ class Understanding:
                 # Сначала восстанавливаем местоимения из текущего контекста.
                 resolved_clause = self.resolve(clause_text, preferred_focus=discourse_focus)
                 parsed_frame = self.sem.parser.parse(resolved_clause)
+                # «Поэтому ...» продолжает причинную мысль предыдущего
+                # предложения. Причина остаётся отдельной рамкой, а новое
+                # следствие разбирается самостоятельно.
+                if "cause" in parsed_frame.sub:
+                    discourse_cause = parsed_frame.sub["cause"]
+                elif (discourse_cause is not None
+                      and re.match(r"^\\s*поэтому\\b", clause_text.lower())):
+                    parsed_frame.sub["cause"] = discourse_cause
                 # Эллиптическая часть описания («только больше», «ну и рычит»)
                 # наследует предмет описания, но самостоятельное новое подлежащее
                 # никогда не подменяется прежним фокусом.
