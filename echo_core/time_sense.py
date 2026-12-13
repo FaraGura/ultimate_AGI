@@ -360,5 +360,6 @@ class TimeSense:
             "now": self.now(),
             "continuity_since_previous_run": dict(self.startup_continuity),
             "recent_events": self.recent_events(10),
+            "recent_occurrences": self.recent_occurrences(limit=10),
             "recent_observations": self.find_observations(limit=10),
         }
