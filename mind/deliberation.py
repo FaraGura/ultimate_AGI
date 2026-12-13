@@ -176,6 +176,61 @@ class Deliberation:
         elif history and "continue" in scores:
             evidence += " Проверила прошлую реплику: явной связи недостаточно, поэтому не навязываю продолжение."
 
+        # Проверяю не только предыдущую реплику пользователя, но и собственную:
+        # короткий ответ часто относится именно к вопросу или мысли Эхо.
+        # Это связь между речевыми ходами, а не перенос фактов из одной реплики в другую.
+        previous_echo_frame = None
+        previous_echo_text = ""
+        if u is not None:
+            previous_echo = next(
+                (item[1] for item in reversed(history)
+                 if isinstance(item, (tuple, list)) and len(item) > 1
+                 and item[0] == "echo" and isinstance(item[1], str)),
+                "",
+            )
+            if previous_echo:
+                previous_echo_text = previous_echo
+                try:
+                    previous_echo_frame = u.sem.parser.parse(previous_echo)
+                except Exception:
+                    previous_echo_frame = None
+
+        dialogue_link = {"kind": "none", "confidence": 0.0, "evidence": []}
+        if previous_echo_frame is not None and frame is not None:
+            previous_echo_terms = frame_terms(previous_echo_frame)
+            shared_echo_terms = current_terms & previous_echo_terms
+            if previous_echo_frame.act == "question" and (
+                subj == "speaker" or has_personal_state
+            ):
+                dialogue_link = {
+                    "kind": "answer_to_echo_question",
+                    "confidence": 0.85,
+                    "evidence": ["предыдущая реплика Эхо — вопрос",
+                                 "текущая рамка описывает состояние/действие собеседника"],
+                }
+                if "acknowledge" in scores:
+                    scores["acknowledge"] += 0.10
+                evidence += " Реплика похожа на ответ на мой предыдущий вопрос; учитываю её как продолжение обмена."
+            elif shared_echo_terms:
+                strength = min(1.0, len(shared_echo_terms) / max(1, len(current_terms)))
+                dialogue_link = {
+                    "kind": "continues_echo_topic",
+                    "confidence": round(strength, 2),
+                    "evidence": sorted(shared_echo_terms)[:6],
+                }
+                if strength >= 0.25 and "continue" in scores:
+                    scores["continue"] += min(0.12, strength * 0.12)
+                    evidence += " Нашла смысловые опоры в моей предыдущей реплике; вероятно, собеседник продолжает эту мысль."
+            elif getattr(frame, "deictic", False):
+                dialogue_link = {
+                    "kind": "deictic_follow_up",
+                    "confidence": 0.35,
+                    "evidence": ["указательная конструкция без надёжно восстановленного предмета"],
+                }
+                if "clarify" in scores:
+                    scores["clarify"] += 0.08
+                evidence += " Указание может относиться к моей прошлой реплике, но предмет не восстановлен однозначно."
+
         # Энергия влияет на сложность выбранного ответа, но не отключает сам процесс размышления.
         affect = getattr(u, "affect", None) if u is not None else None
         energy = float(getattr(affect, "energy", 1.0)) if affect is not None else 1.0
@@ -263,7 +318,14 @@ class Deliberation:
                         ", ".join(x for x in (f"акт={act or 'неизвестен'}",
                                              f"сказуемое={pred or 'не распознано'}",
                                              f"время={tense or 'не указано'}",
-                                             f"связь с прошлой репликой={overlap:.2f}") if x) + ".")
+                                             f"связь с прошлой репликой={overlap:.2f}",
+                                             f"связь с моей репликой={dialogue_link['kind']}") if x) + ".")
+        if dialogue_link["kind"] != "none":
+            thoughts.append(
+                "Связь между ходами: " + dialogue_link["kind"] +
+                "; уверенность " + f"{dialogue_link['confidence']:.2f}" +
+                ". Основания: " + ", ".join(dialogue_link["evidence"]) + "."
+            )
         thoughts.append("Шаг 3. Сопоставляю возможные типы реакции: " +
                         ", ".join(f"{name} ({score:.2f})" for name, score in scores.items()) + ".")
         thoughts.append(f"Шаг 4. Учитываю рабочую историю ({len(history)} реплик), собственное состояние "
@@ -417,6 +479,8 @@ class Deliberation:
         return {"phase": "pre_answer", "strategy": strategy, "alternatives": list(scores),
                 "candidate_scores": scores, "explicit_goal": act in ("question", "command"),
                 "history_size": len(history), "context_overlap": round(overlap, 3),
+                "dialogue_link": self._journal_safe(dialogue_link),
+                "previous_echo_text": previous_echo_text[:500] if dialogue_link["kind"] != "none" else "",
                 "context_relevance": self._journal_safe(relevant_context),
                 "energy_at_decision": round(energy, 3), "valence_at_decision": round(valence, 3),
                 "mood_at_decision": mood, "time_context": time_context,
