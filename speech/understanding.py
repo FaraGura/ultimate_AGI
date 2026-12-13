@@ -541,18 +541,41 @@ class Understanding:
             self.core._note("causal_learning")
             return self._causal_statement(text)
 
-        # Явные временные привязки сохраняются отдельно от времени,
-        # когда сообщение было получено. Будущие формулировки не записываются
-        # как свершившиеся события: для них нужен отдельный слой ожиданий.
+        # Временные утверждения превращаем не только в текстовые события,
+        # но и в типизированные записи: объект -> отношение/состояние -> значение.
+        # Будущее не записываем как свершившийся факт; гипотезы получат отдельный статус.
         if (f.act == "statement" and act != "REFLECTION"
                 and not any(k in f.sub for k in ("condition", "purpose"))
                 and self.temporal_reasoner is not None):
             temporal = self.temporal_reasoner.parse(text)
-            if (temporal and temporal["direction"] in ("past", "present")
-                    and temporal["precision"] != "day"):
-                self.temporal_reasoner.time_sense.record_event(
-                    text, occurred_at=temporal["anchor_utc"], source="user_statement"
-                )
+            if not temporal or temporal["direction"] == "present":
+                occurred_at = None
+            elif temporal["direction"] == "past" and temporal["precision"] != "day":
+                occurred_at = temporal["anchor_utc"]
+            else:
+                occurred_at = None
+            if not temporal or temporal["direction"] in ("past", "present"):
+                if temporal and temporal["precision"] == "day":
+                    occurred_at = None  # пока не подменяем интервал дня точным мгновением
+                props = self.sem.props(f)
+                for prop in props:
+                    if prop.rel not in ("EVENT", "STATE", "HAS_PROPERTY", "LOCATED_IN"):
+                        continue
+                    self.temporal_reasoner.time_sense.record_observation(
+                        subject=prop.s,
+                        predicate=prop.rel,
+                        value=prop.o or "",
+                        occurred_at=occurred_at,
+                        source="user_statement",
+                        confidence=0.65,
+                        status="reported",
+                        source_text=text,
+                        polarity=not prop.neg,
+                    )
+                if temporal and temporal["precision"] != "day":
+                    self.temporal_reasoner.time_sense.record_event(
+                        text, occurred_at=temporal["anchor_utc"], source="user_statement"
+                    )
 
         # Конкретные события сохраняются в эпизодической памяти отдельно
         # от общих знаний. Мнения сюда не попадают: REFLECTION остановлен выше.
