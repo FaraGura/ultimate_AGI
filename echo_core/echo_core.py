@@ -77,7 +77,7 @@ STOP_WORDS = {
 }
 
 # Факты, которым научил пользователь в чате, — самый надёжный источник.
-USER_TEACH_CONFIDENCE = 0.9
+USER_TEACH_CONFIDENCE = 0.85
 AI_TEACH_CONFIDENCE = 0.6   # ИИ-учитель: принимаем, но доверяем меньше, чем человеку
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
