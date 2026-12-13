@@ -60,6 +60,8 @@ class TimeSense:
                    value TEXT NOT NULL DEFAULT '',
                    polarity INTEGER NOT NULL DEFAULT 1,
                    occurred_at_utc TEXT NOT NULL,
+                   occurred_until_utc TEXT,
+                   time_precision TEXT NOT NULL DEFAULT 'moment',
                    recorded_at_utc TEXT NOT NULL,
                    source TEXT NOT NULL,
                    confidence REAL NOT NULL DEFAULT 0.5,
@@ -67,6 +69,15 @@ class TimeSense:
                    source_text TEXT NOT NULL DEFAULT ''
                )"""
         )
+        # Additive migration: older point observations remain valid moments.
+        for column, declaration in (
+            ("occurred_until_utc", "TEXT"),
+            ("time_precision", "TEXT NOT NULL DEFAULT 'moment'"),
+        ):
+            try:
+                self.db.execute(f"ALTER TABLE temporal_observations ADD COLUMN {column} {declaration}")
+            except Exception:
+                pass
         self.db.execute(
             "CREATE INDEX IF NOT EXISTS idx_temporal_observation_lookup "
             "ON temporal_observations(subject, predicate, occurred_at_utc)"
@@ -140,6 +151,7 @@ class TimeSense:
         }
 
     def record_observation(self, subject, predicate, value="", occurred_at=None,
+                           occurred_until=None, time_precision="moment",
                            source="user_statement", confidence=0.5,
                            status="reported", source_text="", polarity=True):
         """Store a typed, time-bound claim without treating every claim as verified.
@@ -161,22 +173,28 @@ class TimeSense:
         except (TypeError, ValueError):
             confidence = 0.5
         occurred = _parse_utc(occurred_at) if occurred_at else _utc_now()
-        if occurred is None:
+        occurred_end = _parse_utc(occurred_until) if occurred_until else None
+        if occurred is None or (occurred_end is not None and occurred_end <= occurred):
             return None
+        precision = str(time_precision or "moment").lower()
+        if precision not in {"moment", "duration", "day", "approximate"}:
+            precision = "moment"
         recorded = _utc_now()
         cur = self.db.execute(
             """INSERT INTO temporal_observations
-               (subject, predicate, value, polarity, occurred_at_utc, recorded_at_utc,
-                source, confidence, status, source_text)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (subject, predicate, value, 1 if polarity else 0, _iso(occurred), _iso(recorded),
+               (subject, predicate, value, polarity, occurred_at_utc, occurred_until_utc,
+                time_precision, recorded_at_utc, source, confidence, status, source_text)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (subject, predicate, value, 1 if polarity else 0, _iso(occurred),
+             _iso(occurred_end) if occurred_end else None, precision, _iso(recorded),
              str(source or "unspecified"), confidence, status, str(source_text or "")),
         )
         return {
             "id": int(cur.lastrowid), "subject": subject, "predicate": predicate,
             "value": value, "polarity": bool(polarity), "occurred_at": _iso(occurred),
-            "recorded_at": _iso(recorded), "source": str(source or "unspecified"),
-            "confidence": confidence, "status": status,
+            "occurred_until": _iso(occurred_end) if occurred_end else None,
+            "time_precision": precision, "recorded_at": _iso(recorded),
+            "source": str(source or "unspecified"), "confidence": confidence, "status": status,
         }
 
     def find_observations(self, subject=None, predicate=None, since=None, until=None,
@@ -192,7 +210,7 @@ class TimeSense:
         if since:
             parsed = _parse_utc(since)
             if parsed:
-                clauses.append("occurred_at_utc >= ?")
+                clauses.append("COALESCE(occurred_until_utc, occurred_at_utc) >= ?")
                 args.append(_iso(parsed))
         if until:
             parsed = _parse_utc(until)
@@ -208,14 +226,17 @@ class TimeSense:
             limit = max(1, min(500, int(limit)))
         except (TypeError, ValueError):
             limit = 50
-        sql = "SELECT id, subject, predicate, value, polarity, occurred_at_utc, recorded_at_utc, source, confidence, status, source_text FROM temporal_observations"
+        sql = ("SELECT id, subject, predicate, value, polarity, occurred_at_utc, "
+               "occurred_until_utc, time_precision, recorded_at_utc, source, confidence, "
+               "status, source_text FROM temporal_observations")
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY occurred_at_utc DESC, id DESC LIMIT ?"
         args.append(limit)
         rows = self.db.fetchall(sql, tuple(args))
         keys = ("id", "subject", "predicate", "value", "polarity", "occurred_at",
-                "recorded_at", "source", "confidence", "status", "source_text")
+                "occurred_until", "time_precision", "recorded_at", "source",
+                "confidence", "status", "source_text")
         return [dict(zip(keys, row)) for row in rows]
 
     def recent_events(self, limit=20):
