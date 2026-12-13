@@ -550,7 +550,7 @@ class Understanding:
             # «насекомые были крупнее, потому что кислорода было больше».
             clauses = [
                 c.strip() for c in re.split(
-                    r"[,!?;]+(?!\s*(?:потому\s+что|так\s+как)\b)",
+                    r"[,!?;]+(?!\s*(?:потому\s+что|так\s+как|чем)\b)",
                     body,
                 ) if c.strip()
             ]
@@ -612,7 +612,7 @@ class Understanding:
                 if "cause" in parsed_frame.sub:
                     discourse_cause = parsed_frame.sub["cause"]
                 elif (discourse_cause is not None
-                      and re.match(r"^\s*поэтому\b", clause_text.lower())):
+                      and re.match(r"^\s*(?:поэтому|по\s+этому)\b", clause_text.lower())):
                     parsed_frame.sub["cause"] = discourse_cause
                 # Эллиптическая часть описания («только больше», «ну и рычит»)
                 # наследует предмет описания, но самостоятельное новое подлежащее
