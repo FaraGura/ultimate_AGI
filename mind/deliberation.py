@@ -184,11 +184,20 @@ class Deliberation:
         # Время и личность — не отдельные декоративные модули: они входят
         # в контекст каждого решения. Сохраняем реальные часы и живое состояние,
         # не выводя из них вымышленные переживания или биографические факты.
+        self_snapshot = {}
+        model = getattr(self.core, "self_model", None)
+        if model is not None:
+            try:
+                # Один согласованный снимок: живая ситуация, биография,
+                # намерения и временная шкала относятся к одному моменту.
+                self_snapshot = model.snapshot()
+            except Exception:
+                self_snapshot = {}
         time_context = {}
         clock = getattr(self.core, "time_sense", None)
         if clock is not None:
             try:
-                temporal = clock.snapshot()
+                temporal = self_snapshot.get("temporal") or clock.snapshot()
                 time_context = {
                     "now": self._journal_safe(temporal.get("now", {})),
                     "continuity": self._journal_safe(
@@ -207,24 +216,22 @@ class Deliberation:
             except Exception:
                 time_context = {}
         self_context = {}
-        model = getattr(self.core, "self_model", None)
-        if model is not None:
+        if self_snapshot:
             try:
                 # Беру не только моментальное состояние, но и устойчивую
                 # автобиографическую часть SelfModel. Это связывает нынешний
                 # ответ с историей и намерениями Echo, не объявляя их чертами
                 # характера без достаточных оснований.
-                snapshot = model.snapshot()
                 self_context = self._journal_safe({
-                    "identity": snapshot.get("identity", {}),
-                    "capabilities": snapshot.get("capabilities", {}),
-                    "limitations": snapshot.get("limitations", {}),
-                    "recent_experiences": (snapshot.get("autobiographical_index") or [])[-5:],
+                    "identity": self_snapshot.get("identity", {}),
+                    "capabilities": self_snapshot.get("capabilities", {}),
+                    "limitations": self_snapshot.get("limitations", {}),
+                    "recent_experiences": (self_snapshot.get("autobiographical_index") or [])[-5:],
                     "active_intentions": [
-                        item for item in (snapshot.get("intentions") or [])
+                        item for item in (self_snapshot.get("intentions") or [])
                         if item.get("status") == "active"
                     ][-5:],
-                    "live": snapshot.get("live", {}),
+                    "live": self_snapshot.get("live", {}),
                 })
             except Exception:
                 self_context = {}
