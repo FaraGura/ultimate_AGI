@@ -19,7 +19,7 @@ Frames — общий грамматический разбор фразы в с
 """
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 WORD = re.compile(r"[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)?|[—–]|[?!.,;:]")
 
@@ -88,7 +88,8 @@ class Frame:
     copula: bool = False         # «X — это Y», «X был Y»
     subj: Optional[Ref] = None
     obj: Optional[Ref] = None
-    nominal: Optional[Ref] = None   # именная часть: «кит — млекопитающее», «огонь горячий»
+    nominal: Optional[Ref] = None   # именная часть: «кит — млекопитающее»
+    nominal_properties: List[Tuple[str, bool]] = field(default_factory=list)  # несколько свойств: «кошка пушистая и ласковая»
     experiencer: Optional[Ref] = None  # «мне нравится», «мне грустно»
     xcomp: str = ""              # инфинитив при глаголе: «умеет плавать», «хочу спать»
     adj: Dict[str, Ref] = field(default_factory=dict)   # обстоятельства с предлогом
@@ -216,6 +217,9 @@ class Parser:
                     if next_pos in ("ADJF", "PRTF") and self._next_noun(words, look) is not None:
                         pending_modifier_negation = True
                         continue
+                    if next_pos in ("ADJF", "ADJS", "PRTF", "PRTS") and nouns:
+                        pending_modifier_negation = True
+                        continue
                 f.neg = True
                 continue
             if w in WH or w == "ли":
@@ -304,7 +308,13 @@ class Parser:
                 f.pred, f.pred_pos, f.pred_word = w, "STATE", w
                 continue
             if pos == "ADJS" or (pos == "PRTS"):
-                if not f.pred or f.pred in COPULA_VERBS:
+                if nouns and (not f.pred or f.pred in COPULA_VERBS):
+                    # После существительного краткое прилагательное/причастие
+                    # может быть ещё одним свойством: «кошка пушиста и ласкова».
+                    f.nominal_properties.append((self._adj_lemma(p), pending_modifier_negation))
+                    pending_modifier_negation = False
+                    f.copula = True
+                elif not f.pred or f.pred in COPULA_VERBS:
                     f.nominal = Ref(kind="thing", lemma=self._adj_lemma(p), surface=w)
                     f.copula = True
                     f.pred = f.pred if f.pred in COPULA_VERBS else ""
@@ -313,12 +323,16 @@ class Parser:
                 # Числительное — количество, не качественное свойство объекта.
                 continue
             if pos in ("ADJF", "PRTF", "ADJS"):
-                # определение к следующему существительному или именная часть
+                # Определение перед существительным либо свойство после него.
                 nxt = self._next_noun(words, i)
                 if nxt is not None and not (dash and not cand_nom):
                     pending_mods.append(self._adj_lemma(p))
                     pending_mods_negated.append(pending_modifier_negation)
                     pending_modifier_negation = False
+                elif nouns and not f.pred:
+                    f.nominal_properties.append((self._adj_lemma(p), pending_modifier_negation))
+                    pending_modifier_negation = False
+                    f.copula = True
                 else:
                     f.nominal = f.nominal or Ref(kind="thing", lemma=self._adj_lemma(p), surface=w)
                     if not f.pred:
