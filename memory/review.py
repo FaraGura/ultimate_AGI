@@ -197,16 +197,6 @@ class MemoryReview:
             except Exception as e:
                 self.core.logger.error(f"[Review] снимок во сне: {e}")
         parts.append(self.review())
-        levels = getattr(self.core, "levels", None)
-        if levels is not None:
-            try:
-                c = levels.consolidate()
-                if c["generalized"]:
-                    parts.append(f"Перенесла из эпизодов в знания закономерностей: {c['generalized']}.")
-                if c["faded"]:
-                    parts.append(f"Угасло старых неважных эпизодов: {c['faded']}.")
-            except Exception as e:
-                self.core.logger.error(f"[Review] консолидация эпизодов: {e}")
         question = self.generalize()
         parts.append(question if question else "Новых закономерностей пока не вижу.")
         return " ".join(parts)
