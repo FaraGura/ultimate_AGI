@@ -88,39 +88,106 @@ class Deliberation:
 
     # ─── До ответа: выбор типа реакции ────────────────────────────
     def prepare_dialogue(self, user_text: str, frame=None) -> Dict:
-        """До ответа сравнивает типы реакции, не сочиняя несколько готовых реплик."""
+        """До ответа сопоставляет речевой акт, смысл, контекст и доступное состояние."""
         u = getattr(self.core, "understanding", None)
         history = list(getattr(u, "history", []) or []) if u is not None else []
-        thoughts = ["Шаг 1. Определяю речевое действие, не приписывая человеку скрытую цель."]
-        explicit_goal = bool(frame and frame.act in ("question", "command"))
+        thoughts = ["Шаг 1. Определяю речевое действие и содержание реплики, не приписывая человеку скрытую цель."]
 
-        if frame is not None and frame.act == "question":
+        def frame_terms(value) -> set:
+            if value is None:
+                return set()
+            terms = set()
+            for ref in (getattr(value, "subj", None), getattr(value, "obj", None),
+                        getattr(value, "nominal", None), getattr(value, "experiencer", None)):
+                if ref is not None and getattr(ref, "lemma", ""):
+                    terms.add(normalize(ref.lemma))
+                    terms.update(normalize(x) for x in (getattr(ref, "mods", []) or []) if x)
+            for word in (getattr(value, "pred", ""), getattr(value, "xcomp", "")):
+                if word:
+                    terms.add(normalize(word))
+            return {x for x in terms if x}
+
+        current_terms = frame_terms(frame)
+        act = getattr(frame, "act", None) if frame is not None else None
+        pred = normalize(getattr(frame, "pred", "") or "")
+        subj = getattr(getattr(frame, "subj", None), "kind", "")
+        tense = getattr(frame, "tense", "") if frame is not None else ""
+        has_personal_state = bool(frame is not None and (
+            subj in ("speaker", "self") or getattr(frame, "experiencer", None) is not None
+        ))
+
+        if act == "question":
             scores = {"answer": 0.95, "clarify": 0.35, "acknowledge": 0.15, "advise": 0.05}
             evidence = "Есть прямой вопрос: приоритет — ответить по существу."
-        elif frame is not None and frame.act == "command":
+        elif act == "command":
             scores = {"fulfil": 0.9, "clarify": 0.55, "acknowledge": 0.1, "decline": 0.05}
-            evidence = "Есть просьба: сначала проверить ясность и выполнимость."
-        elif frame is not None:
-            # Обычное утверждение не превращаем автоматически в просьбу о помощи.
-            scores = {"acknowledge": 0.7, "continue": 0.6, "ask": 0.25, "advise": 0.1}
-            evidence = "Явного вопроса или поручения нет. Сообщение может быть просто обменом мыслями."
-        else:
+            evidence = "Есть просьба: проверяю ясность, выполнимость и ограничения."
+        elif frame is None:
             scores = {"neutral": 0.6, "clarify": 0.3, "ask": 0.2}
-            evidence = "Смысловая рамка не построена; выбираю осторожную нейтральную реакцию."
-
-        thoughts.append("Шаг 2. Сопоставляю возможные типы ответа: " +
-                        ", ".join(f"{name} ({score:.2f})" for name, score in scores.items()) + ".")
-        if history:
-            thoughts.append(f"Шаг 3. Учитываю {len(history)} реплик рабочей истории, но не считаю новую тему продолжением старой без связи.")
+            evidence = "Смысловая рамка не построена; не выдаю догадку за понимание."
         else:
-            thoughts.append("Шаг 3. Рабочей истории нет; не додумываю контекст.")
-        thoughts.append("Основание выбора: " + evidence)
+            # Открытый разговор — полноценный режим, а не отсутствие задачи.
+            if has_personal_state:
+                scores = {"acknowledge": 0.72, "continue": 0.62, "ask": 0.28,
+                          "align": 0.18, "advise": 0.08}
+                evidence = "Реплика касается состояния или позиции участника; сначала соразмерный отклик, не совет."
+            elif pred:
+                scores = {"continue": 0.66, "acknowledge": 0.58, "ask": 0.28,
+                          "align": 0.12, "advise": 0.06}
+                evidence = "Есть содержательное утверждение без поручения; можно развить мысль или кратко откликнуться."
+            else:
+                scores = {"acknowledge": 0.55, "continue": 0.45, "ask": 0.2, "neutral": 0.35}
+                evidence = "Содержание распознано не полностью; сохраняю открытый, ненавязчивый ответ."
+
+        # Контекст проверяется по реальным предыдущим репликам, а не только по их количеству.
+        recent_user = [item[1] for item in history if isinstance(item, (tuple, list))
+                       and len(item) > 1 and item[0] == "user"]
+        overlap = 0.0
+        if current_terms and recent_user and u is not None:
+            try:
+                previous_terms = {
+                    normalize(u._lemma(word))
+                    for word in re.findall(r"[А-Яа-яЁёA-Za-z-]+", recent_user[-1].lower())
+                    if len(word) > 2
+                }
+                overlap = len(current_terms & previous_terms) / max(1, len(current_terms))
+            except Exception:
+                overlap = 0.0
+        if overlap >= 0.25 and "continue" in scores:
+            scores["continue"] += min(0.18, overlap * 0.2)
+            evidence += " Есть лексико-смысловая связь с предыдущей репликой — продолжение уместнее."
+        elif history and "continue" in scores:
+            evidence += " Проверила прошлую реплику: явной связи недостаточно, поэтому не навязываю продолжение."
+
+        # Энергия влияет на сложность выбранного ответа, но не отключает сам процесс размышления.
+        affect = getattr(u, "affect", None) if u is not None else None
+        energy = float(getattr(affect, "energy", 1.0)) if affect is not None else 1.0
+        valence = float(getattr(affect, "valence", 0.0)) if affect is not None else 0.0
+        if "advise" in scores and not has_personal_state:
+            scores["advise"] -= 0.04
+        if energy < 0.3 and "acknowledge" in scores:
+            scores["acknowledge"] += 0.04
+            evidence += " Сил немного; выбираю более короткий ход, не пропуская анализ."
+        if valence < -0.4 and "align" in scores:
+            # Негативное настроение Эхо само по себе не доказывает согласие с собеседником.
+            scores["align"] -= 0.08
+
+        thoughts.append("Шаг 2. Разбираю смысловые признаки: " +
+                        ", ".join(x for x in (f"акт={act or 'неизвестен'}",
+                                             f"сказуемое={pred or 'не распознано'}",
+                                             f"время={tense or 'не указано'}",
+                                             f"связь с прошлой репликой={overlap:.2f}") if x) + ".")
+        thoughts.append("Шаг 3. Сопоставляю возможные типы реакции: " +
+                        ", ".join(f"{name} ({score:.2f})" for name, score in scores.items()) + ".")
+        thoughts.append(f"Шаг 4. Учитываю рабочую историю ({len(history)} реплик), собственное состояние "
+                        f"(энергия {energy:.2f}, валентность {valence:.2f}) и не превращаю их в скрытую цель человека.")
         strategy = max(scores, key=scores.get)
-        thoughts.append(f"Шаг 4. Выбираю тип реакции «{strategy}»; остальные варианты пока слабее по имеющимся признакам.")
-        thoughts.append("Шаг 5. Теперь смысловой обработчик построит одну формулировку; несколько полных ответов генерировать не нужно.")
+        thoughts.append("Основание выбора: " + evidence)
+        thoughts.append(f"Шаг 5. Выбираю тип реакции «{strategy}»; формулировка будет построена одним проходом.")
         return {"phase": "pre_answer", "strategy": strategy, "alternatives": list(scores),
-                "candidate_scores": scores, "explicit_goal": explicit_goal,
-                "history_size": len(history), "thoughts": thoughts}
+                "candidate_scores": scores, "explicit_goal": act in ("question", "command"),
+                "history_size": len(history), "context_overlap": round(overlap, 3),
+                "energy_at_decision": round(energy, 3), "thoughts": thoughts}
 
     # ─── Разбор диалогового ответа ───────────────────────────────
     def think_dialogue(self, user_text: str, reply: str, action) -> Dict:
