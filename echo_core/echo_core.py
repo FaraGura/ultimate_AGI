@@ -741,7 +741,9 @@ class EchoCore:
                     self.understanding.observe_dialogue_context(user_text)
             except Exception as e:
                 self.logger.debug(f"[Контекст диалога] ранний ответ Mind: {e}")
-            self.memory.remember_episode(user_text, early, importance=0.5)
+            # Ранний ответ Mind проходит через тот же журнал эпизодов и
+            # автобиографический индекс, что и обычный ответ.
+            self._remember_episode(user_text, early, None, "MIND_EARLY")
             # Ранний ответ Mind тоже завершает ход диалога: синхронизируем
             # историю и тему Understanding так же, как на обычном пути.
             self._safe_post(user_text, early)
