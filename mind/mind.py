@@ -80,6 +80,8 @@ class Mind:
 
     # ═════════════ Ход разговора ═════════════
     def begin(self, text: str):
+        # Не позволяем связать действие с эпизодом предыдущего хода.
+        self.core._last_episode_id = None
         u = self.u
         self.current = Action(user_text=text.strip(), person=u.user_node if u is not None else "")
         self._contradicted = False
@@ -425,6 +427,43 @@ class Mind:
                     self.log.save(a)
             except Exception as e:
                 self.core.logger.debug(f"[Речь] запись речевого опыта: {e}")
+        # Привязываем уже принятое и доставленное речевое действие к тому же
+        # эпизоду. Полный текст и детали остаются в EpisodicMemory; здесь —
+        # только компактная история решения. Непроверенный результат остаётся pending.
+        self_model = getattr(self.core, "self_model", None)
+        episode_id = getattr(self.core, "_last_episode_id", None)
+        if self_model is not None and episode_id is not None:
+            try:
+                decision = a.decision or {}
+                decision_basis = {}
+                for key in ("phase", "strategy", "response_act", "applied_strategy",
+                            "conversation_mode", "explicit_goal"):
+                    value = decision.get(key)
+                    if isinstance(value, (str, bool, int, float)):
+                        decision_basis[key] = value
+                action_record = {
+                    "status": "delivered",
+                    "intent": a.intent,
+                    "mechanism": a.mechanism,
+                    "mode": a.mode,
+                    "confidence": max(0.0, min(1.0, float(a.confidence))),
+                    "outcome": a.outcome,
+                    "steps": [
+                        {"mechanism": step.mechanism,
+                         "detail": (step.detail or "")[:160],
+                         "claim_count": len(step.claims)}
+                        for step in a.steps[:8]
+                    ],
+                    "decision_basis": decision_basis,
+                    "delivered_at": time.time(),
+                }
+                if not self_model.enrich_experience(episode_id, action_record):
+                    self.core.logger.debug(
+                        f"[Автобиография] эпизод {episode_id} не найден для записи действия"
+                    )
+            except Exception as e:
+                self.core.logger.debug(f"[Автобиография] решение не привязано к эпизоду: {e}")
+        self.core._last_episode_id = None
         self.current = None
         self.response_plan = None
         return reply
