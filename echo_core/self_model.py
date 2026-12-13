@@ -438,7 +438,7 @@ class SelfModel:
     def _causal_match_text(value: Any) -> str:
         """Conservative text normalization for exact causal-effect matching."""
         import re
-        return re.sub(r"\\s+", " ", str(value or "").strip().lower()).strip(" .,!?:;")
+        return re.sub(r"\s+", " ", str(value or "").strip().lower()).strip(" .,!?:;")
 
     def reflect_on_causal_evidence(self, limit: int = 100,
                                    min_confidence: float = 0.6) -> list:
