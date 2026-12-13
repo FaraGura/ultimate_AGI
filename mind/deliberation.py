@@ -188,10 +188,21 @@ class Deliberation:
         clock = getattr(self.core, "time_sense", None)
         if clock is not None:
             try:
+                temporal = clock.snapshot()
                 time_context = {
-                    "now": self._journal_safe(clock.now()),
-                    "continuity": self._journal_safe(getattr(clock, "startup_continuity", {}) or {}),
-                    "recent_events": self._journal_safe(clock.recent_events(3)),
+                    "now": self._journal_safe(temporal.get("now", {})),
+                    "continuity": self._journal_safe(
+                        temporal.get("continuity_since_previous_run", {})
+                    ),
+                    "recent_events": self._journal_safe(
+                        (temporal.get("recent_events") or [])[-3:]
+                    ),
+                    "recent_occurrences": self._journal_safe(
+                        (temporal.get("recent_occurrences") or [])[-3:]
+                    ),
+                    "recent_observations": self._journal_safe(
+                        (temporal.get("recent_observations") or [])[-3:]
+                    ),
                 }
             except Exception:
                 time_context = {}
@@ -199,7 +210,22 @@ class Deliberation:
         model = getattr(self.core, "self_model", None)
         if model is not None:
             try:
-                self_context = self._journal_safe(model.observe_live_state())
+                # Беру не только моментальное состояние, но и устойчивую
+                # автобиографическую часть SelfModel. Это связывает нынешний
+                # ответ с историей и намерениями Echo, не объявляя их чертами
+                # характера без достаточных оснований.
+                snapshot = model.snapshot()
+                self_context = self._journal_safe({
+                    "identity": snapshot.get("identity", {}),
+                    "capabilities": snapshot.get("capabilities", {}),
+                    "limitations": snapshot.get("limitations", {}),
+                    "recent_experiences": (snapshot.get("autobiographical_index") or [])[-5:],
+                    "active_intentions": [
+                        item for item in (snapshot.get("intentions") or [])
+                        if item.get("status") == "active"
+                    ][-5:],
+                    "live": snapshot.get("live", {}),
+                })
             except Exception:
                 self_context = {}
         mood = None
@@ -236,9 +262,28 @@ class Deliberation:
                 thoughts.append("С момента предыдущего запуска прошло примерно " +
                                 f"{float(continuity['elapsed_seconds']):.1f} с; это интервал между сессиями, "
                                 "а не непрерывное наблюдение.")
+        if time_context:
+            temporal_count = sum(
+                len(time_context.get(key) or [])
+                for key in ("recent_events", "recent_occurrences", "recent_observations")
+            )
+            if temporal_count:
+                thoughts.append(
+                    f"Проверяю временную историю: доступны {temporal_count} недавних "
+                    "событий, отдельных происшествий и наблюдений; различаю сообщение, "
+                    "наблюдение и подтверждённое состояние."
+                )
         if self_context:
-            thoughts.append("Проверяю актуальную модель себя: состояние, активные намерения и сведения "
-                            "о текущем собеседнике; использую только доступные записи.")
+            identity = self_context.get("identity") or {}
+            experiences = self_context.get("recent_experiences") or []
+            intentions = self_context.get("active_intentions") or []
+            thoughts.append(
+                "Сверяю ответ с устойчивой моделью себя: "
+                f"имя «{identity.get('name', 'не указано')}», "
+                f"доступно {len(experiences)} недавних автобиографических записей и "
+                f"{len(intentions)} активных намерений; это история и текущие обязательства, "
+                "а не заранее заданные черты личности."
+            )
         strategy = max(scores, key=scores.get)
         thoughts.append("Основание выбора: " + evidence)
         thoughts.append(f"Шаг 5. Выбираю тип реакции «{strategy}»; формулировка будет построена одним проходом.")
