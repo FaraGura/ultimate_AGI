@@ -1268,7 +1268,7 @@ class EchoCore:
                     description=f"Диалоговый эпизод: {act or 'UNKNOWN'}",
                     episode_id=episode_id,
                     source="dialogue_episode",
-                    confidence=1.0 if episode_id is not None else 0.5,
+                    confidence=1.0,
                 )
             except Exception as e:
                 self.logger.debug(f"Автобиографический индекс не обновлён ({e})")
