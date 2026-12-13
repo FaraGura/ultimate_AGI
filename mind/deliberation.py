@@ -88,41 +88,39 @@ class Deliberation:
 
     # ─── До ответа: выбор типа реакции ────────────────────────────
     def prepare_dialogue(self, user_text: str, frame=None) -> Dict:
-        """Планирует ход до ответа. Перебираются типы реакции, не готовые фразы."""
+        """До ответа сравнивает типы реакции, не сочиняя несколько готовых реплик."""
         u = getattr(self.core, "understanding", None)
         history = list(getattr(u, "history", []) or []) if u is not None else []
-        thoughts = ["Сначала отделю содержание реплики от того, чего от меня ждут."]
+        thoughts = ["Шаг 1. Определяю речевое действие, не приписывая человеку скрытую цель."]
         explicit_goal = bool(frame and frame.act in ("question", "command"))
-        alternatives = ["acknowledge", "continue", "ask", "advise"]
-        evidence = []
-        if frame is None:
-            strategy = "neutral"
-            evidence.append("Смысловая рамка пока не определена.")
-        elif frame.act == "question":
-            strategy = "answer"
-            alternatives = ["answer", "clarify", "continue"]
-            evidence.append("Есть прямой вопрос: сначала нужен ответ по существу.")
-        elif frame.act == "command":
-            strategy = "fulfil_or_clarify"
-            alternatives = ["fulfil", "clarify", "decline"]
-            evidence.append("Есть просьба: проверить выполнимость и ясность действия.")
+
+        if frame is not None and frame.act == "question":
+            scores = {"answer": 0.95, "clarify": 0.35, "acknowledge": 0.15, "advise": 0.05}
+            evidence = "Есть прямой вопрос: приоритет — ответить по существу."
+        elif frame is not None and frame.act == "command":
+            scores = {"fulfil": 0.9, "clarify": 0.55, "acknowledge": 0.1, "decline": 0.05}
+            evidence = "Есть просьба: сначала проверить ясность и выполнимость."
+        elif frame is not None:
+            # Обычное утверждение не превращаем автоматически в просьбу о помощи.
+            scores = {"acknowledge": 0.7, "continue": 0.6, "ask": 0.25, "advise": 0.1}
+            evidence = "Явного вопроса или поручения нет. Сообщение может быть просто обменом мыслями."
         else:
-            # Утверждение само по себе не означает просьбу о помощи.
-            # Не выбираем совет или расспрос без дополнительных оснований.
-            strategy = "acknowledge_then_continue"
-            evidence.append("Явного вопроса или поручения нет; это может быть просто обмен мыслями.")
+            scores = {"neutral": 0.6, "clarify": 0.3, "ask": 0.2}
+            evidence = "Смысловая рамка не построена; выбираю осторожную нейтральную реакцию."
+
+        thoughts.append("Шаг 2. Сопоставляю возможные типы ответа: " +
+                        ", ".join(f"{name} ({score:.2f})" for name, score in scores.items()) + ".")
         if history:
-            thoughts.append(f"Проверю связь с недавним разговором ({len(history)} реплик), но не буду насильно продолжать старую тему.")
+            thoughts.append(f"Шаг 3. Учитываю {len(history)} реплик рабочей истории, но не считаю новую тему продолжением старой без связи.")
         else:
-            thoughts.append("Надёжной рабочей истории пока нет; не стану додумывать общий контекст.")
-        thoughts.append("Рассматриваю типы реакции: " + ", ".join(alternatives) + ".")
-        thoughts.extend(evidence)
-        if strategy == "acknowledge_then_continue":
-            thoughts.append("Совет и уточняющий вопрос пока не выбраны: сообщение не доказывает, что они нужны.")
-        thoughts.append("Выбираю соразмерную реакцию; формулировку построю после смысловой обработки.")
-        return {"phase": "pre_answer", "strategy": strategy, "alternatives": alternatives,
-                "explicit_goal": explicit_goal, "history_size": len(history),
-                "thoughts": thoughts}
+            thoughts.append("Шаг 3. Рабочей истории нет; не додумываю контекст.")
+        thoughts.append("Основание выбора: " + evidence)
+        strategy = max(scores, key=scores.get)
+        thoughts.append(f"Шаг 4. Выбираю тип реакции «{strategy}»; остальные варианты пока слабее по имеющимся признакам.")
+        thoughts.append("Шаг 5. Теперь смысловой обработчик построит одну формулировку; несколько полных ответов генерировать не нужно.")
+        return {"phase": "pre_answer", "strategy": strategy, "alternatives": list(scores),
+                "candidate_scores": scores, "explicit_goal": explicit_goal,
+                "history_size": len(history), "thoughts": thoughts}
 
     # ─── Разбор диалогового ответа ───────────────────────────────
     def think_dialogue(self, user_text: str, reply: str, action) -> Dict:
