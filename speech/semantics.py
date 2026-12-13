@@ -209,6 +209,12 @@ class Semantics:
                 out.append(Prop(subj, "STATE", concept, neg=neg, time=f.time, word=f.pred_word,
                                 extra={"context": f.adj.get("place") or f.adj.get("cause")}))
                 return out
+            # Настоящее время описывает выполняющийся процесс, а не способность.
+            # Способность выражается отдельными конструкциями («умеет», «может»).
+            if f.tense == "pres":
+                out.append(Prop(subj, "PROCESS", f.pred, neg=neg,
+                                extra={"frame": f, "object": f.obj.lemma if f.obj is not None and f.obj.kind == "thing" else None}))
+                return out
             cause = f.adj.get("cause")
             if cause is not None and cause.kind == "thing":
                 out.append(Prop(cause.lemma, "CAUSES", self.u.event_key(f"{f.subj.lemma if f.subj else ''} {f.pred}")))
