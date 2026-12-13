@@ -86,6 +86,44 @@ class Deliberation:
                 out.append(m)
         return out[:3]
 
+    # ─── До ответа: выбор типа реакции ────────────────────────────
+    def prepare_dialogue(self, user_text: str, frame=None) -> Dict:
+        """Планирует ход до ответа. Перебираются типы реакции, не готовые фразы."""
+        u = getattr(self.core, "understanding", None)
+        history = list(getattr(u, "history", []) or []) if u is not None else []
+        thoughts = ["Сначала отделю содержание реплики от того, чего от меня ждут."]
+        explicit_goal = bool(frame and frame.act in ("question", "command"))
+        alternatives = ["acknowledge", "continue", "ask", "advise"]
+        evidence = []
+        if frame is None:
+            strategy = "neutral"
+            evidence.append("Смысловая рамка пока не определена.")
+        elif frame.act == "question":
+            strategy = "answer"
+            alternatives = ["answer", "clarify", "continue"]
+            evidence.append("Есть прямой вопрос: сначала нужен ответ по существу.")
+        elif frame.act == "command":
+            strategy = "fulfil_or_clarify"
+            alternatives = ["fulfil", "clarify", "decline"]
+            evidence.append("Есть просьба: проверить выполнимость и ясность действия.")
+        else:
+            # Утверждение само по себе не означает просьбу о помощи.
+            # Не выбираем совет или расспрос без дополнительных оснований.
+            strategy = "acknowledge_then_continue"
+            evidence.append("Явного вопроса или поручения нет; это может быть просто обмен мыслями.")
+        if history:
+            thoughts.append(f"Проверю связь с недавним разговором ({len(history)} реплик), но не буду насильно продолжать старую тему.")
+        else:
+            thoughts.append("Надёжной рабочей истории пока нет; не стану додумывать общий контекст.")
+        thoughts.append("Рассматриваю типы реакции: " + ", ".join(alternatives) + ".")
+        thoughts.extend(evidence)
+        if strategy == "acknowledge_then_continue":
+            thoughts.append("Совет и уточняющий вопрос пока не выбраны: сообщение не доказывает, что они нужны.")
+        thoughts.append("Выбираю соразмерную реакцию; формулировку построю после смысловой обработки.")
+        return {"phase": "pre_answer", "strategy": strategy, "alternatives": alternatives,
+                "explicit_goal": explicit_goal, "history_size": len(history),
+                "thoughts": thoughts}
+
     # ─── Разбор диалогового ответа ───────────────────────────────
     def think_dialogue(self, user_text: str, reply: str, action) -> Dict:
         """Осмысляет разговорный ход, не предполагая, что у каждой реплики есть цель."""
