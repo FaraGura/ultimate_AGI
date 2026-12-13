@@ -559,7 +559,7 @@ class Understanding:
                 occurred_at = temporal["anchor_utc"]
                 occurred_until = temporal.get("interval_end_utc")
                 precision = temporal.get("precision", "moment")
-                allowed_relations = {"EVENT", "PROCESS", "STATE", "HAS_PROPERTY", "LOCATED_IN"}
+                allowed_relations = {"EVENT", "PROCESS", "STATE", "HAS_PROPERTY", "LOCATED_IN", "NEAR"}
             elif temporal is None and f.tense == "past":
                 # The event is known to have happened, but its calendar instant
                 # is unknown. Preserve the occurrence without fabricating a time.
