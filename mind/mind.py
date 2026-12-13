@@ -48,6 +48,12 @@ class Mind:
         self.rel = Reliability(self.db)
         self.deliberation = Deliberation(core)
         self.planner = Planner(core, self.lex)
+        try:
+            from speech.expression_learning import ExpressionLearning
+            self.expression_learning = ExpressionLearning(core)
+        except Exception as exc:
+            self.expression_learning = None
+            core.logger.warning(f"[Речь] память речевого опыта не подключена: {exc}")
         self.current: Optional[Action] = None
         self._contradicted = False
         self._hedged = False
@@ -358,6 +364,17 @@ class Mind:
             self.log.save(a)
         except Exception as e:
             self.core.logger.error(f"[Разум] журнал: {e}")
+        # Сохраняем обе стороны речевого события отдельно: входную формулировку
+        # и собственный ответ. Перспектива «я/ты» нормализуется по реальному
+        # говорящему; совпадение смысла определяется семантическим разбором,
+        # а не сходством слов. Отсутствие реакции не считается оценкой качества.
+        learner = getattr(self, "expression_learning", None)
+        if learner is not None:
+            try:
+                learner.record_text(text, "user", author=a.person, action_id=a.id)
+                learner.record_text(strip_tag(reply), "echo", author="Echo", action_id=a.id)
+            except Exception as e:
+                self.core.logger.debug(f"[Речь] запись речевого опыта: {e}")
         self.current = None
         self.response_plan = None
         return reply
