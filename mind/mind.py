@@ -294,7 +294,10 @@ class Mind:
             plan.update(applied)
             if self.current is not None:
                 self.current.decision.update(applied)
-            return "[ПОНИМАНИЕ] То есть, " + statement + "."
+            # Не оборачиваем смысл в заранее выбранную разговорную формулу.
+            # Пока это ещё семантический вербализатор, а не самостоятельно
+            # усвоенная речь; не маскируем это шаблонным вводным оборотом.
+            return "[ПОНИМАНИЕ] " + statement.rstrip(".!? ") + "."
         except Exception as exc:
             self.core.logger.debug(f"[Разум] применение стратегии продолжения: {exc}")
             return reply
