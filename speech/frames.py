@@ -322,6 +322,34 @@ class Parser:
                 f.xcomp = (f.xcomp + " " + p.normal_form).strip() if f.xcomp else p.normal_form
                 continue
             after_dat = i > 0 and words[i - 1] in ("мне", "тебе", "ему", "ей", "нам", "вам", "им")
+            # Сравнительная степень — полноценное свойство объекта,
+            # а не слово, которое можно отбросить при извлечении фактов.
+            comparative = {
+                "больше": "большой", "меньше": "маленький",
+                "крупнее": "крупный", "мельче": "мелкий",
+                "выше": "высокий", "ниже": "низкий",
+                "длиннее": "длинный", "короче": "короткий",
+                "тяжелее": "тяжёлый", "легче": "лёгкий",
+                "шире": "широкий", "уже": "узкий",
+                "быстрее": "быстрый", "медленнее": "медленный",
+            }
+            if w in comparative:
+                prop = comparative[w]
+                if nouns and not any("nomn" in ref.cases for ref in nouns) and not cand_nom:
+                    # «кислорода было больше»: родительный участник задаёт
+                    # измеряемую величину, а не теряется как дополнение.
+                    ref = nouns[-1]
+                    if ref.case == "gent":
+                        cand_nom.append((ref.pos, ref))
+                        nouns.remove(ref)
+                if nouns:
+                    f.nominal_properties.append((prop, pending_modifier_negation))
+                    pending_modifier_negation = False
+                    f.copula = True
+                elif not f.nominal:
+                    f.nominal = Ref(kind="thing", lemma=prop, surface=w)
+                    f.copula = True
+                continue
             if pos in ("PRED", "ADVB") and not prep and ("Prdx" in p.tag or pos == "PRED"
                                                          or self._state_adverb(p) or after_dat):
                 if not f.pred:
