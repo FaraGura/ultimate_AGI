@@ -327,6 +327,53 @@ class TimeSense:
                 "confidence", "status", "source_text")
         return [dict(zip(keys, row)) for row in rows]
 
+    def pending_hypotheses(self, limit=50):
+        """Return future claims that still need an outcome check.
+
+        Both predicted events and predicted states remain explicitly marked as
+        hypotheses; overdue entries are surfaced for review, never auto-confirmed.
+        """
+        try:
+            limit = max(1, min(500, int(limit)))
+        except (TypeError, ValueError):
+            limit = 50
+        now = _iso(_utc_now())
+        occurrence_rows = self.db.fetchall(
+            """SELECT id, subject, action, object, occurred_at_utc, occurred_until_utc,
+                      source, confidence, source_text
+               FROM temporal_occurrences
+               WHERE status = 'hypothesis' AND occurred_at_utc IS NOT NULL
+               ORDER BY occurred_at_utc ASC, id ASC LIMIT ?""",
+            (limit,),
+        )
+        observation_rows = self.db.fetchall(
+            """SELECT id, subject, predicate, value, polarity, occurred_at_utc,
+                      occurred_until_utc, source, confidence, source_text
+               FROM temporal_observations
+               WHERE status = 'hypothesis'
+               ORDER BY occurred_at_utc ASC, id ASC LIMIT ?""",
+            (limit,),
+        )
+        items = []
+        for row in occurrence_rows:
+            items.append({
+                "kind": "event", "id": row[0], "subject": row[1],
+                "action": row[2], "object": row[3], "due_at": row[4],
+                "until": row[5], "source": row[6], "confidence": row[7],
+                "source_text": row[8],
+            })
+        for row in observation_rows:
+            items.append({
+                "kind": "observation", "id": row[0], "subject": row[1],
+                "predicate": row[2], "value": row[3], "polarity": bool(row[4]),
+                "due_at": row[5], "until": row[6], "source": row[7],
+                "confidence": row[8], "source_text": row[9],
+            })
+        for item in items:
+            item["review_state"] = "pending" if item["due_at"] > now else "due_for_review"
+        items.sort(key=lambda item: (item["due_at"], item["kind"], item["id"]))
+        return items[:limit]
+
     def recent_events(self, limit=20):
         """Return recent events in chronological insertion order."""
         try:
@@ -362,4 +409,5 @@ class TimeSense:
             "recent_events": self.recent_events(10),
             "recent_occurrences": self.recent_occurrences(limit=10),
             "recent_observations": self.find_observations(limit=10),
+            "pending_hypotheses": self.pending_hypotheses(limit=20),
         }
