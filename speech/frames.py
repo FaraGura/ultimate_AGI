@@ -92,7 +92,8 @@ class Frame:
     nominal_properties: List[Tuple[str, bool]] = field(default_factory=list)  # несколько свойств: «кошка пушистая и ласковая»
     experiencer: Optional[Ref] = None  # «мне нравится», «мне грустно»
     xcomp: str = ""              # инфинитив при глаголе: «умеет плавать», «хочу спать»
-    adj: Dict[str, Ref] = field(default_factory=dict)   # обстоятельства с предлогом
+    adj: Dict[str, Ref] = field(default_factory=dict)   # совместимость со старыми потребителями
+    adjuncts: List[Tuple[str, str, Optional[Ref], Ref]] = field(default_factory=list)  # все предложные группы: роль, предлог, опорный объект, дополнение
     time: Optional[str] = None
     degree: List[str] = field(default_factory=list)
     sub: Dict[str, "Frame"] = field(default_factory=dict)   # cause / condition / purpose / then
@@ -193,6 +194,7 @@ class Parser:
         pending_modifier_negation = False
         nouns: List[Ref] = []
         pending_owner = None
+        pending_spatial_relation = None
         dash = False
         for i, w in enumerate(words):
             if w in ("—", "–", "-"):
@@ -236,8 +238,13 @@ class Parser:
                 continue
             p = self._best(w)
             pos = str(p.tag.POS) if p.tag.POS else ""
+            if w == "рядом":
+                pending_spatial_relation = "near"
+                continue
             if pos == "PREP" or w in ("из-за",):
-                prep = w
+                prep = "рядом_с" if pending_spatial_relation == "near" and w in ("с", "со") else w
+                if prep == "рядом_с":
+                    pending_spatial_relation = None
                 continue
             if w in ("себя", "себе", "собой", "собою"):
                 ref = Ref(kind="refl", lemma="себя", surface=w, case=self._pron_case(w) if w != "себе" else "datv")
@@ -508,7 +515,7 @@ class Parser:
 
     def _add_pp(self, f: Frame, prep: str, ref: Ref):
         case = ref.case or ("loct" if prep in ("о", "об", "обо") else "")
-        role = PREP_ROLE.get((prep, case))
+        role = "near" if prep == "рядом_с" else PREP_ROLE.get((prep, case))
         if not role:
             for (pr, cs), r in PREP_ROLE.items():
                 if pr == prep:
@@ -517,9 +524,25 @@ class Parser:
         role = role or "other"
         if prep == "при" and ref.lemma in ("помощь", "условие", "желание", "участие"):
             role = "instrument"      # «при помощи крыльев» — способ, а не причина
-        if role in f.adj and role == "place":
-            role = "place2"
-        f.adj[role] = ref
+        # Сохраняем каждую группу отдельно. Если новая группа уточняет
+        # предыдущую локацию, её опорой становится предыдущий объект:
+        # «чашка на столе рядом с окном» → стол рядом с окном.
+        location_roles = {"place", "place2", "goal"}
+        anchor = None
+        if role in location_roles:
+            previous = next((item[3] for item in reversed(f.adjuncts) if item[0] in location_roles), None)
+            anchor = previous
+        elif role == "near":
+            anchor = next((item[3] for item in reversed(f.adjuncts) if item[0] in location_roles), None)
+        f.adjuncts.append((role, prep, anchor, ref))
+        # Старый словарь оставляем как совместимое представление,
+        # но не позволяем одинаковым ролям затирать друг друга.
+        key = role
+        suffix = 2
+        while key in f.adj:
+            key = f"{role}{suffix}"
+            suffix += 1
+        f.adj[key] = ref
 
 
 class Realizer:
