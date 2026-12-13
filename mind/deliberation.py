@@ -310,12 +310,82 @@ class Deliberation:
                     f"записей об отношениях и взаимодействии — {len(relations)}. "
                     "Не вывожу личные качества человека из одной реплики."
                 )
+        # Контекст прошлого опыта влияет на выбор только при совпадении
+        # предметного содержания текущей реплики. Само наличие цели или
+        # воспоминания не превращает обычный разговор в продолжение задачи.
+        def content_terms(value):
+            if isinstance(value, dict):
+                value = " ".join(str(value.get(k, "")) for k in
+                                 ("description", "action", "object", "subject", "predicate", "value"))
+            if not isinstance(value, str):
+                return set()
+            terms = set()
+            for word in re.findall(r"[А-Яа-яЁёA-Za-z-]+", value.lower()):
+                if len(word) < 3:
+                    continue
+                try:
+                    lemma = normalize(u._lemma(word)) if u is not None else normalize(word)
+                except Exception:
+                    lemma = normalize(word)
+                if lemma and lemma not in {
+                    "это", "как", "что", "когда", "где", "для", "при", "про",
+                    "быть", "мочь", "который", "мой", "твой", "наш", "ваш",
+                    "сейчас", "тогда", "очень", "просто", "уже", "ещё", "еще"
+                }:
+                    terms.add(lemma)
+            return terms
+
+        dialogue_terms = current_terms | content_terms(user_text)
+        relevant_context = {"goals": [], "experiences": [], "temporal": []}
+
+        for goal in (self_context.get("active_goals") or []):
+            matched = dialogue_terms & content_terms(goal)
+            if matched:
+                relevant_context["goals"].append({
+                    "description": goal.get("description", ""),
+                    "matched_terms": sorted(matched)[:5]
+                })
+        for experience in (self_context.get("recent_experiences") or []):
+            matched = dialogue_terms & content_terms(experience)
+            if matched:
+                relevant_context["experiences"].append({
+                    "description": experience.get("description", ""),
+                    "matched_terms": sorted(matched)[:5]
+                })
+        for record_type in ("recent_occurrences", "recent_observations", "recent_events"):
+            for record in (time_context.get(record_type) or []):
+                # Временная близость сама по себе не доказывает смысловую связь.
+                matched = dialogue_terms & content_terms(record)
+                if matched:
+                    relevant_context["temporal"].append({
+                        "kind": record_type,
+                        "matched_terms": sorted(matched)[:5],
+                        "status": record.get("status"),
+                        "source": record.get("source")
+                    })
+
+        context_signal = (
+            bool(relevant_context["goals"]) or
+            bool(relevant_context["experiences"]) or
+            bool(relevant_context["temporal"])
+        )
+        if context_signal and "continue" in scores:
+            scores["continue"] += 0.08
+            evidence += " Текущая реплика связана по содержанию с сохранённой целью, опытом или временной записью."
+            thoughts.append(
+                "Контекстная связь подтверждается общими смысловыми понятиями: "
+                f"цели — {len(relevant_context['goals'])}, "
+                f"опыт — {len(relevant_context['experiences'])}, "
+                f"временные записи — {len(relevant_context['temporal'])}. "
+                "Учитываю её как слабый сигнал, а не как обязательство продолжать старую тему."
+            )
         strategy = max(scores, key=scores.get)
         thoughts.append("Основание выбора: " + evidence)
         thoughts.append(f"Шаг 5. Выбираю тип реакции «{strategy}»; формулировка будет построена одним проходом.")
         return {"phase": "pre_answer", "strategy": strategy, "alternatives": list(scores),
                 "candidate_scores": scores, "explicit_goal": act in ("question", "command"),
                 "history_size": len(history), "context_overlap": round(overlap, 3),
+                "context_relevance": self._journal_safe(relevant_context),
                 "energy_at_decision": round(energy, 3), "valence_at_decision": round(valence, 3),
                 "mood_at_decision": mood, "time_context": time_context,
                 "self_context": self_context, "thoughts": thoughts}
