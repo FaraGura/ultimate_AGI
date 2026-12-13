@@ -210,6 +210,7 @@ class Mind:
             # Не повышаем надёжность механизма и не закрываем оценку как успешную.
             last.outcome = "unresolved"
             self.log.save(last)
+            self._sync_autobiographical_outcome(last)
             return None
 
         hedged = last.mode == "deliberate" and last.confidence < 0.7
