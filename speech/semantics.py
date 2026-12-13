@@ -329,6 +329,11 @@ class Semantics:
         # конкретного понятия. Берём только действующие факты из Awareness,
         # чтобы не возвращать отвергнутые или неподтверждённые записи.
         if role == "property" and subj:
+            # «Какие свойства у металла?» — грамматическое подлежащее здесь
+            # «свойства», а носитель свойств задаётся оборотом «у металла».
+            owner = f.adj.get("owner")
+            if subj in ("свойство", "качество", "характеристика") and owner is not None:
+                subj = self.node(owner) or subj
             known = u.aw._out(subj, "HAS_PROPERTY")
             rejected = u.aw._out(subj, "NOT_HAS_PROPERTY")
             properties = list(dict.fromkeys(f.get("target", "") for f in known if f.get("target")))
