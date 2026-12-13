@@ -1,4 +1,9 @@
-"""Consolidation / sleep engine — cluster episodes and strengthen causal edges."""
+"""Conservative episodic grouping used by the legacy sleep pipeline.
+
+Shared vocabulary is evidence of topical similarity, not evidence of causation.
+This stage reports repeated-episode groups but does not write graph edges or
+promote associations into knowledge.
+"""
 
 from collections import defaultdict
 from typing import Dict, List, Set
@@ -6,37 +11,16 @@ from typing import Dict, List, Set
 
 class ConsolidationEngine:
     def __init__(self, causal_graph):
+        # Kept for API compatibility. Graph mutation is deliberately excluded
+        # until a group has semantic/action-result evidence.
         self.causal_graph = causal_graph
 
     def run(self, episodes: List[Dict]) -> int:
-        """
-        Cluster episodes by shared concepts, strengthen or create enables edges.
-        Returns the number of clusters formed.
-        """
+        """Return multi-episode candidate groups; never invent facts."""
         if not episodes:
             return 0
-
         clusters = self._cluster_episodes(episodes)
-        for _cluster_id, cluster_eps in clusters.items():
-            shared = self._shared_concepts(cluster_eps)
-            for concept in shared:
-                for ep in cluster_eps:
-                    target = ep.get("target") or ep.get("action")
-                    if not target:
-                        continue
-                    existing = self.causal_graph.get_edges(
-                        source=concept, target=target, relation="enables"
-                    )
-                    if existing:
-                        self.causal_graph.update_confidence(
-                            concept, target, "enables", 0.1
-                        )
-                    else:
-                        self.causal_graph.add_edge(
-                            concept, target, "enables", 0.5
-                        )
-
-        return len(clusters)
+        return sum(1 for cluster in clusters.values() if len(cluster) >= 2)
 
     def _cluster_episodes(self, episodes: List[Dict]) -> Dict[int, List[Dict]]:
         """Greedy clustering: episodes sharing at least one concept join a cluster."""
