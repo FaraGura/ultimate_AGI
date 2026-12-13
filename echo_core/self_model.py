@@ -449,7 +449,7 @@ class SelfModel:
             tasks = self._data.setdefault("sleep_tasks", {})
             for item in due:
                 key = f"{item.get('kind')}:{item.get('id')}"
-                if key in tasks and tasks[key].get("status") != "completed":
+                if key in tasks:
                     continue
                 task = {
                     "kind": item.get("kind"),
