@@ -725,10 +725,21 @@ class Understanding:
             # Without an explicit temporal anchor, only a current STATE claim
             # is treated as a report about the moment of speaking. Other
             # relations require an explicit past/present temporal reference.
+            temporal_status = "reported"
+            temporal_confidence = 0.85
             if temporal and temporal["direction"] in ("past", "present"):
                 occurred_at = temporal["anchor_utc"]
                 occurred_until = temporal.get("interval_end_utc")
                 precision = temporal.get("precision", "moment")
+                allowed_relations = {"EVENT", "PROCESS", "STATE", "HAS_PROPERTY", "LOCATED_IN", "NEAR"}
+            elif temporal and temporal["direction"] == "future":
+                # Будущее сохраняется как проверяемое ожидание, а не как факт.
+                # Это позволяет позже сопоставить прогноз с наблюдаемым исходом.
+                occurred_at = temporal["anchor_utc"]
+                occurred_until = temporal.get("interval_end_utc")
+                precision = temporal.get("precision", "moment")
+                temporal_status = "hypothesis"
+                temporal_confidence = 0.5
                 allowed_relations = {"EVENT", "PROCESS", "STATE", "HAS_PROPERTY", "LOCATED_IN", "NEAR"}
             elif temporal is None and f.tense == "past":
                 # The event is known to have happened, but its calendar instant
@@ -769,8 +780,8 @@ class Understanding:
                             occurred_until=occurred_until,
                             time_precision=precision,
                             source="user_statement",
-                            confidence=0.85,
-                            status="reported",
+                            confidence=temporal_confidence,
+                            status=temporal_status,
                             source_text=text,
                         )
                         continue
@@ -782,12 +793,13 @@ class Understanding:
                         occurred_until=occurred_until,
                         time_precision=precision,
                         source="user_statement",
-                        confidence=0.85,
-                        status="reported",
+                        confidence=temporal_confidence,
+                        status=temporal_status,
                         source_text=text,
                         polarity=not prop.neg,
                     )
-                if temporal and temporal["precision"] != "day":
+                if (temporal and temporal["direction"] in ("past", "present")
+                        and temporal["precision"] != "day"):
                     self.temporal_reasoner.time_sense.record_event(
                         text, occurred_at=temporal["anchor_utc"], source="user_statement"
                     )
