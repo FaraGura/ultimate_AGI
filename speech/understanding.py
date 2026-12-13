@@ -554,9 +554,9 @@ class Understanding:
                 occurred_at = temporal["anchor_utc"]
             else:
                 occurred_at = None
-            if not temporal or temporal["direction"] in ("past", "present"):
-                if temporal and temporal["precision"] == "day":
-                    occurred_at = None  # пока не подменяем интервал дня точным мгновением
+            if (not temporal or
+                    (temporal["direction"] in ("past", "present")
+                     and temporal["precision"] != "day")):
                 props = self.sem.props(f)
                 for prop in props:
                     if prop.rel not in ("EVENT", "STATE", "HAS_PROPERTY", "LOCATED_IN"):
