@@ -727,8 +727,13 @@ class EchoCore:
         try:
             mind.begin(user_text)
             early = mind.perceive(user_text)
+            # Вопросы о собственных действиях Эхо должны попадать в её
+            # рефлексию, а не теряться среди обычных вопросов к базе знаний.
+            if early is None:
+                reflection_frame = mind._frame(user_text)
+                early = mind.reflect(reflection_frame, user_text)
         except Exception as e:
-            self.logger.error(f"[Разум] perceive: {e}", exc_info=True)
+            self.logger.error(f"[Разум] perceive/reflect: {e}", exc_info=True)
             early = None
         if early:
             # Даже ранний ответ Mind не должен терять обнаруженную новую лексику.
