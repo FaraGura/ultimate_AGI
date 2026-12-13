@@ -78,7 +78,11 @@ class Ref:
 class Frame:
     act: str = "statement"       # statement | question | command
     wh: Optional[str] = None     # кто/что/какой/где/когда/почему/как/сколько/… или "ли" (да/нет)
-    wh_role: Optional[str] = None  # на чьё место вопрос: subj/obj/pred/place/time/cause/manner/count
+    wh_role: Optional[str] = None  # на чьё место вопрос: subj/obj/pred/place/time/cause/manner/count/property
+    wh_target: Optional[Ref] = None  # предмет, признак которого запрашивается («какой чай?»)
+    mood: str = "indicative"  # indicative | conditional; «бы» не превращает гипотезу в факт
+    modal_particles: List[str] = field(default_factory=list)
+    demonstratives: List[Tuple[str, int]] = field(default_factory=list)  # указательные формы и позиции в реплике
     neg: bool = False
     pred: str = ""               # лемма сказуемого (глагол, прилагательное, слово состояния)
     pred_pos: str = ""
@@ -201,11 +205,23 @@ class Parser:
                 dash = True
                 f.copula = True
                 continue
+            if w in {"это", "этот", "эта", "эти", "этого", "этой", "этому", "этим", "этом",
+                     "эту", "этих", "этими", "тот", "та", "то", "те", "того", "той", "тому",
+                     "тем", "том", "ту", "тех", "теми", "такой", "такая", "такое",
+                     "такие", "такого", "такому", "таким", "таком", "такую", "таких",
+                     "такими"}:
+                f.demonstratives.append((w, i))
+                if i == 0 or (i > 0 and words[i - 1] in ("а", "и", "ну")):
+                    f.deictic = True
             if w == "это" and i == 0:
                 f.deictic = True
                 continue
             if w == "это" and i > 0 and not f.pred:
                 f.copula = True
+                continue
+            if w in ("бы", "б"):
+                f.modal_particles.append(w)
+                f.mood = "conditional"
                 continue
             if w == "не":
                 # «не пушистая кошка»: отрицание относится к определению,
@@ -433,6 +449,13 @@ class Parser:
             f.wh_role = {"где": "place", "когда": "time", "почему": "cause", "зачем": "purpose",
                          "как": "manner", "сколько": "count", "какой": "property", "ли": "truth",
                          "откуда": "source", "чей": "owner"}.get(f.wh)
+        if f.wh == "какой":
+            candidates = [r for r in nouns if r.lemma and r.kind in ("thing", "person")]
+            if candidates:
+                wh_positions = [j for j, token in enumerate(words)
+                                if token in ("какой", "какая", "какое", "какие", "каков")]
+                anchor = wh_positions[0] if wh_positions else 0
+                f.wh_target = min(candidates, key=lambda ref: abs(ref.pos - anchor))
         if f.wh in ("кто", "что") and f.subj is not None and f.subj.kind != "wh" and f.wh_role == "subj":
             f.wh_role = "obj"
         return f
