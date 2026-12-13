@@ -605,10 +605,13 @@ class Understanding:
                     clause_text += suffix
                 # Сначала восстанавливаем местоимения из текущего контекста.
                 resolved_clause = self.resolve(clause_text, preferred_focus=discourse_focus)
+                # «Поэтому» — дискурсивный маркер вывода, а не часть
+                # подлежащего или сказуемого следующего предложения.
                 parse_input = re.sub(
-                    r"^\s*по\s+этому\b", "поэтому", resolved_clause, flags=re.IGNORECASE
+                    r"^\s*(?:поэтому|по\s+этому)\s*[,—:]?\s*",
+                    "", resolved_clause, flags=re.IGNORECASE
                 )
-                parsed_frame = self.sem.parser.parse(parse_input)
+                parsed_frame = self.sem.parser.parse(parse_input or resolved_clause)
                 # «Поэтому ...» продолжает причинную мысль предыдущего
                 # предложения. Причина остаётся отдельной рамкой, а новое
                 # следствие разбирается самостоятельно.
@@ -1572,18 +1575,32 @@ class Understanding:
                 except Exception as exc:
                     self.core.logger.debug(f"[Причинная память] факт не сохранён: {exc}")
             consequence = bool(re.match(r"^\s*(?:поэтому|по\s+этому)\b", t.lower()))
-            comparative_now = bool(
+            # Если причина явно сравнивает прошлое с настоящим
+            # («раньше X было выше, чем сейчас»), то «поэтому сейчас»
+            # переносит противоположное состояние X в текущий период.
+            comparative_pairs = {
+                "большой": "маленький", "маленький": "большой",
+                "высокий": "низкий", "низкий": "высокий",
+                "длинный": "короткий", "короткий": "длинный",
+                "широкий": "узкий", "узкий": "широкий",
+                "тяжёлый": "лёгкий", "легкий": "тяжёлый",
+                "лёгкий": "тяжёлый", "тяжелый": "лёгкий",
+                "быстрый": "медленный", "медленный": "быстрый",
+            }
+            past_vs_now = bool(
                 cause_frame is not None
-                and re.search(r"\bбольше\b.*\bчем\s+сейчас\b", cause_frame.raw.lower())
+                and re.search(r"\b(?:раньше|прежде|тогда|в прошлом)\b", cause_frame.raw.lower())
+                and re.search(r"\bчем\s+(?:сейчас|теперь|ныне)\b", cause_frame.raw.lower())
             )
             cause_nodes = []
             for prop in cause_props:
                 if not prop.s:
                     continue
                 label = prop.s
-                if prop.rel == "HAS_PROPERTY" and prop.o == "большой" and comparative_now:
-                    amount = "меньшее" if consequence else "большее"
-                    label = f"{amount} количество {self._form(prop.s, 'gent')}"
+                if prop.rel == "HAS_PROPERTY" and consequence and past_vs_now:
+                    opposite = comparative_pairs.get(prop.o)
+                    if opposite:
+                        label = f"{opposite} {self._form(prop.s, 'gent')}"
                 if label not in cause_nodes:
                     cause_nodes.append(label)
             effect_keys = list(dict.fromkeys(
