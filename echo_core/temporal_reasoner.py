@@ -120,13 +120,18 @@ class TemporalReasoner:
             "позавчера": -2, "вчера": -1, "сегодня": 0,
             "завтра": 1, "послезавтра": 2,
         }
+        local_now = datetime.now().astimezone()
         for token, shift in calendar_shifts.items():
             if token in tokens:
-                anchor = now + timedelta(days=shift)
+                local_day = (local_now + timedelta(days=shift)).date()
+                local_start = datetime.combine(local_day, datetime.min.time(), tzinfo=local_now.tzinfo)
+                local_end = local_start + timedelta(days=1)
                 return {
-                    "kind": "day", "direction": "past" if shift < 0 else "future" if shift > 0 else "present",
+                    "kind": "interval",
+                    "direction": "past" if shift < 0 else "future" if shift > 0 else "present",
                     "seconds": abs(shift) * 86400,
-                    "anchor_utc": anchor.replace(hour=0, minute=0, second=0, microsecond=0).isoformat(),
+                    "anchor_utc": local_start.astimezone(timezone.utc).isoformat(),
+                    "interval_end_utc": local_end.astimezone(timezone.utc).isoformat(),
                     "reference_utc": now.isoformat(), "precision": "day", "source_text": text,
                 }
         if any(x in tokens for x in ("сейчас", "теперь", "ныне")):
