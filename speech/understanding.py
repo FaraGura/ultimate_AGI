@@ -344,11 +344,11 @@ class Understanding:
     def _context_referent(self, pronoun: str):
         """Выбирает только однозначного совместимого участника по роли и давности."""
         # «им» неоднозначно: это и дательный падеж «он», и форма множественного числа.
-        plural = pronoun in ("они", "их", "ними", "них")
+        plural = pronoun in ("они", "их", "ними", "ними", "ими", "них")
         ambiguous_number = pronoun == "им"
         gender = {"он": "masc", "его": "masc", "ему": "masc", "него": "masc", "нему": "masc", "ним": "masc",
                   "она": "femn", "её": "femn", "ее": "femn", "ей": "femn", "ней": "femn", "неё": "femn", "нее": "femn",
-                  "оно": "neut"}.get(pronoun)
+                  "оно": "neut", "нём": "masc", "нем": "masc"}.get(pronoun)
         ranked = {}
         for item in self._referents:
             if not ambiguous_number and plural != (item["number"] == "plur"):
@@ -381,7 +381,7 @@ class Understanding:
         # Ограничиваем поиск текущим предложением.
         prefix = re.split(r"[.!?;]", prefix)[-1]
         words = list(re.finditer(r"[А-Яа-яЁё-]+", prefix))
-        expected_plural = pronoun in ("они", "их", "ними", "них")
+        expected_plural = pronoun in ("они", "их", "ними", "ими", "них")
         expected_gender = {
             "он": "masc", "его": "masc", "ему": "masc", "него": "masc",
             "нему": "masc", "ним": "masc", "нём": "masc", "нем": "masc",
@@ -395,7 +395,7 @@ class Understanding:
             if token.lower() in {
                 "он", "она", "оно", "они", "его", "её", "ее", "ему", "ей",
                 "им", "их", "него", "неё", "нее", "них", "нему", "ней",
-                "ним", "ними", "нём", "нем",
+                "ним", "ними", "ими", "нём", "нем",
             }:
                 continue
             parses = self._parses(token)
