@@ -1370,16 +1370,30 @@ class EchoCore:
         if any(self.causal.is_axiom(form) for form in forms):
             return True
 
-        kernel = set()
-        for dictionary in (
-            getattr(self.conceptual, "kernel_symbols", {}),
-            getattr(self.conceptual, "kernel_actions", {}),
-            getattr(self.conceptual, "kernel_states", {}),
-        ):
-            for value in dictionary.keys():
-                value_norm = normalize(value)
-                kernel.add(value_norm)
-                kernel.add(normalize(self._lemmatize_word(value_norm)))
+        # Языковое ядро содержит не только символы/действия/состояния,
+        # но и свойства, наречия, логические и служебные элементы. Читаем
+        # именно значения payload, а не внутренние ID узлов вроде "adj_big".
+        kernel = getattr(self, "_language_lexicon_cache", None)
+        if kernel is None:
+            kernel = set()
+            rows = self.db.fetchall(
+                "SELECT payload FROM graph_nodes WHERE provenance_source = 'tabula_rasa_language'"
+            )
+            for (payload,) in rows:
+                try:
+                    if isinstance(payload, bytes):
+                        payload = payload.decode("utf-8")
+                    data = json.loads(payload) if isinstance(payload, str) else (payload or {})
+                    value = str(data.get("value", "")).strip().lower()
+                    if value:
+                        value_lemma = self._lemmatize_word(value)
+                        kernel.update({
+                            normalize(value), normalize(value_lemma),
+                            normalize(stem(value)), normalize(stem(value_lemma)),
+                        })
+                except Exception:
+                    continue
+            self._language_lexicon_cache = kernel
         if forms & kernel:
             return True
 
