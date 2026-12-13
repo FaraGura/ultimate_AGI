@@ -31,7 +31,7 @@ class SelfModel:
     """
 
     def __init__(self, db, state=None, causal_graph=None, goal_manager=None,
-                 episodic_memory=None, persons=None):
+                 episodic_memory=None, persons=None, time_sense=None):
         self.db = db
         self.state = state
         self.causal_graph = causal_graph
@@ -105,6 +105,8 @@ class SelfModel:
         with self._lock:
             data = json.loads(json.dumps(self._data, ensure_ascii=False))
         data["live"] = self.observe_live_state()
+        if self.time_sense is not None:
+            data["temporal"] = self.time_sense.snapshot()
         return data
 
     def observe_live_state(self) -> dict:
@@ -264,4 +266,5 @@ class SelfModel:
             "autobiographical_index": snap["autobiographical_index"][-20:],
             "intentions": [x for x in snap["intentions"] if x.get("status") == "active"],
             "current_state": snap.get("live", {}),
+            "temporal_continuity": snap.get("temporal", {}),
         }
