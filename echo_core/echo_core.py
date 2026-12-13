@@ -1270,6 +1270,26 @@ class EchoCore:
     def _remember_episode(self, user_text: str, response: str, frame: Optional[dict], act: str) -> None:
         importance = self._episode_importance(frame, act)
         episode_id = self.memory.remember_episode(user_text, response, importance=importance)
+        # Каждый завершённый диалоговый ход становится отдельным временным
+        # происшествием. Это связывает хронологию TimeSense с эпизодической
+        # памятью, не смешивая время события со временем последующей записи.
+        clock = getattr(self, "time_sense", None)
+        if clock is not None:
+            try:
+                occurred_at = clock.now().get("utc")
+                clock.record_occurrence(
+                    subject="echo",
+                    action="dialogue_turn",
+                    object=act or "UNKNOWN",
+                    occurred_at=occurred_at,
+                    time_precision="moment",
+                    source="internal_dialogue",
+                    confidence=1.0,
+                    status="observed",
+                    source_text=f"episode:{episode_id}",
+                )
+            except Exception as e:
+                self.logger.debug(f"Временная запись диалога не добавлена ({e})")
         # Автобиографический индекс хранит ссылку на эпизод, а не копию диалога.
         # Это даёт SelfModel непрерывную историю взаимодействий, не превращая
         # каждую реплику в новую черту личности или подтверждённое убеждение.
