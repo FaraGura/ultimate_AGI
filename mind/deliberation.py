@@ -115,7 +115,8 @@ class Deliberation:
                 return set()
             terms = set()
             for ref in (getattr(value, "subj", None), getattr(value, "obj", None),
-                        getattr(value, "nominal", None), getattr(value, "experiencer", None)):
+                        getattr(value, "nominal", None), getattr(value, "experiencer", None),
+                        getattr(value, "wh_target", None)):
                 if ref is not None and getattr(ref, "lemma", ""):
                     terms.add(normalize(ref.lemma))
                     terms.update(normalize(x) for x in (getattr(ref, "mods", []) or []) if x)
@@ -473,6 +474,26 @@ class Deliberation:
                 f"сильнейшая связь — {context_strength:.2f}. "
                 "Случайное совпадение слова не считается продолжением темы."
             )
+        question_focus = None
+        if act == "question" and frame is not None:
+            target = getattr(frame, "wh_target", None)
+            question_focus = {
+                "kind": getattr(frame, "wh", None),
+                "role": getattr(frame, "wh_role", None),
+                "target": getattr(target, "lemma", None) if target is not None else None,
+            }
+            focus_names = {
+                "time": "время или момент события",
+                "manner": "способ или характер действия",
+                "property": "свойство или признак предмета",
+                "place": "место",
+                "cause": "причина",
+            }
+            focus = focus_names.get(question_focus["role"])
+            if focus:
+                thoughts.append(f"Уточняю, что именно запрашивается: {focus}.")
+            if question_focus["target"]:
+                thoughts.append(f"Вопрос о признаке относится к «{question_focus['target']}», а не к любому предмету из контекста.")
         strategy = max(scores, key=scores.get)
         thoughts.append("Основание выбора: " + evidence)
         thoughts.append(f"Шаг 5. Выбираю тип реакции «{strategy}»; формулировка будет построена одним проходом.")
@@ -480,6 +501,7 @@ class Deliberation:
                 "candidate_scores": scores, "explicit_goal": act in ("question", "command"),
                 "history_size": len(history), "context_overlap": round(overlap, 3),
                 "dialogue_link": self._journal_safe(dialogue_link),
+                "question_focus": self._journal_safe(question_focus),
                 "previous_echo_text": previous_echo_text[:500] if dialogue_link["kind"] != "none" else "",
                 "context_relevance": self._journal_safe(relevant_context),
                 "energy_at_decision": round(energy, 3), "valence_at_decision": round(valence, 3),
