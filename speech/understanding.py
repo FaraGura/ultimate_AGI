@@ -1570,11 +1570,20 @@ class Understanding:
                 if prop.rel in ("HAS_PROPERTY", "STATE", "IS_A", "CAN_DO")
             ]
             stored = False
-            for prop in cause_props + effect_props:
+            cause_source = getattr(cause_frame, "source_context", "") or t
+            causal_evidence = " ".join(
+                part.strip() for part in (cause_source, t) if part and part.strip()
+            )
+            for prop in cause_props:
+                try:
+                    stored = bool(self.sem._store(prop, cause_source)) or stored
+                except Exception as exc:
+                    self.core.logger.debug(f"[Причинная память] причина не сохранена: {exc}")
+            for prop in effect_props:
                 try:
                     stored = bool(self.sem._store(prop, t)) or stored
                 except Exception as exc:
-                    self.core.logger.debug(f"[Причинная память] факт не сохранён: {exc}")
+                    self.core.logger.debug(f"[Причинная память] следствие не сохранено: {exc}")
             consequence = bool(re.match(r"^\s*(?:поэтому|по\s+этому)\b", t.lower()))
             # Если причина явно сравнивает прошлое с настоящим
             # («раньше X было выше, чем сейчас»), то «поэтому сейчас»
@@ -1620,8 +1629,8 @@ class Understanding:
             for cause in cause_nodes:
                 for effect in effect_keys:
                     if cause != effect:
-                        self._learn(cause, "CAUSES", effect, text=t)
-                        links += 1
+                        if self._learn(cause, "CAUSES", effect, text=causal_evidence):
+                            links += 1
             if cause_nodes and effect_props and (stored or links):
                 self.core._last_statement = None
                 self.affect.feel(+0.05, "я связала причину со следствием")
