@@ -179,11 +179,21 @@ class ExpressionLearning:
                    WHERE meaning_key=? ORDER BY occurred_at DESC LIMIT ?""",
                 (key, max(1, min(int(limit), 100)))
             )
-            return [{
-                "id": row[0], "occurred_at": row[1], "source": row[2],
-                "author": row[3], "source_ref": row[4], "text": row[5],
-                "form": json.loads(row[6] or "{}")
-            } for row in rows]
+            current_form = self._form(frame, text)
+            examples = []
+            for row in rows:
+                example_form = json.loads(row[6] or "{}")
+                changed = {
+                    key: {"current": current_form.get(key), "example": example_form.get(key)}
+                    for key in current_form
+                    if current_form.get(key) != example_form.get(key)
+                }
+                examples.append({
+                    "id": row[0], "occurred_at": row[1], "source": row[2],
+                    "author": row[3], "source_ref": row[4], "text": row[5],
+                    "form": example_form, "structural_differences": changed
+                })
+            return examples
         except Exception:
             return []
 
