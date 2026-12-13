@@ -433,7 +433,7 @@ class Understanding:
         if not self.morph or not text:
             return text
         pattern = re.compile(
-            r"\\b(он|она|оно|они|его|её|ее|ему|ей|им|их|него|неё|нее|них|нему|ней|ним|ними|нём|нем)\\b",
+            r"\b(он|она|оно|они|его|её|ее|ему|ей|им|их|него|неё|нее|них|нему|ней|ним|ними|нём|нем)\b",
             re.IGNORECASE,
         )
         matches = list(pattern.finditer(text))
@@ -447,7 +447,7 @@ class Understanding:
             # а не самостоятельное дополнение; пока не превращаем его в объект.
             tail = text[match.end():]
             if pronoun in ("его", "её", "ее", "их"):
-                next_word = re.match(r"\\s+([А-Яа-яЁё-]+)", tail)
+                next_word = re.match(r"\s+([А-Яа-яЁё-]+)", tail)
                 if next_word and any(p.tag.POS == "NOUN" for p in self._parses(next_word.group(1))):
                     continue
             target = self._local_antecedent(text, match.start(), pronoun)
