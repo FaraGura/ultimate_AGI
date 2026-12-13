@@ -163,6 +163,34 @@ class Deliberation:
         affect = getattr(u, "affect", None) if u is not None else None
         energy = float(getattr(affect, "energy", 1.0)) if affect is not None else 1.0
         valence = float(getattr(affect, "valence", 0.0)) if affect is not None else 0.0
+
+        # Время и личность — не отдельные декоративные модули: они входят
+        # в контекст каждого решения. Сохраняем реальные часы и живое состояние,
+        # не выводя из них вымышленные переживания или биографические факты.
+        time_context = {}
+        clock = getattr(self.core, "time_sense", None)
+        if clock is not None:
+            try:
+                time_context = {
+                    "now": clock.now(),
+                    "continuity": dict(getattr(clock, "startup_continuity", {}) or {}),
+                    "recent_events": clock.recent_events(3),
+                }
+            except Exception:
+                time_context = {}
+        self_context = {}
+        model = getattr(self.core, "self_model", None)
+        if model is not None:
+            try:
+                self_context = model.observe_live_state()
+            except Exception:
+                self_context = {}
+        mood = None
+        if affect is not None:
+            try:
+                mood = affect.mood()
+            except Exception:
+                mood = None
         if "advise" in scores and not has_personal_state:
             scores["advise"] -= 0.04
         if energy < 0.3 and "acknowledge" in scores:
@@ -181,13 +209,28 @@ class Deliberation:
                         ", ".join(f"{name} ({score:.2f})" for name, score in scores.items()) + ".")
         thoughts.append(f"Шаг 4. Учитываю рабочую историю ({len(history)} реплик), собственное состояние "
                         f"(энергия {energy:.2f}, валентность {valence:.2f}) и не превращаю их в скрытую цель человека.")
+        if time_context.get("now"):
+            now = time_context["now"]
+            thoughts.append("Временной контекст: сейчас " + str(now.get("local", now.get("utc", "время неизвестно"))) +
+                            "; длительность текущего запуска " +
+                            f"{float(now.get('session_elapsed_seconds', 0.0)):.1f} с.")
+            continuity = time_context.get("continuity") or {}
+            if continuity.get("elapsed_seconds") is not None:
+                thoughts.append("С момента предыдущего запуска прошло примерно " +
+                                f"{float(continuity['elapsed_seconds']):.1f} с; это интервал между сессиями, "
+                                "а не непрерывное наблюдение.")
+        if self_context:
+            thoughts.append("Проверяю актуальную модель себя: состояние, активные намерения и сведения "
+                            "о текущем собеседнике; использую только доступные записи.")
         strategy = max(scores, key=scores.get)
         thoughts.append("Основание выбора: " + evidence)
         thoughts.append(f"Шаг 5. Выбираю тип реакции «{strategy}»; формулировка будет построена одним проходом.")
         return {"phase": "pre_answer", "strategy": strategy, "alternatives": list(scores),
                 "candidate_scores": scores, "explicit_goal": act in ("question", "command"),
                 "history_size": len(history), "context_overlap": round(overlap, 3),
-                "energy_at_decision": round(energy, 3), "thoughts": thoughts}
+                "energy_at_decision": round(energy, 3), "valence_at_decision": round(valence, 3),
+                "mood_at_decision": mood, "time_context": time_context,
+                "self_context": self_context, "thoughts": thoughts}
 
     # ─── Разбор диалогового ответа ───────────────────────────────
     def think_dialogue(self, user_text: str, reply: str, action) -> Dict:
