@@ -617,6 +617,7 @@ class Understanding:
                 # следствие разбирается самостоятельно.
                 if "cause" in parsed_frame.sub:
                     discourse_cause = parsed_frame.sub["cause"]
+                    discourse_cause.source_context = parsed_frame.raw or clause_text
                 elif (discourse_cause is not None
                       and re.match(r"^\s*(?:поэтому|по\s+этому)\b", clause_text.lower())):
                     parsed_frame.sub["cause"] = discourse_cause
@@ -1589,7 +1590,10 @@ class Understanding:
             }
             past_vs_now = bool(
                 cause_frame is not None
-                and re.search(r"\b(?:раньше|прежде|тогда|в прошлом)\b", cause_frame.raw.lower())
+                and re.search(
+                    r"\b(?:раньше|прежде|тогда|в прошлом)\b",
+                    (getattr(cause_frame, "source_context", "") or "") + " " + cause_frame.raw.lower()
+                )
                 and re.search(r"\bчем\s+(?:сейчас|теперь|ныне)\b", cause_frame.raw.lower())
             )
             cause_nodes = []
