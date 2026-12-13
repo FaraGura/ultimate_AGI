@@ -323,6 +323,22 @@ class Semantics:
             return "prediction", u._what_if(text)
         if wh == "почему":
             return "causal", u._why(text)
+        # «Какая кошка?», «Какие свойства у металла?» — запрос свойств
+        # конкретного понятия. Берём только действующие факты из Awareness,
+        # чтобы не возвращать отвергнутые или неподтверждённые записи.
+        if role == "property" and subj:
+            known = u.aw._out(subj, "HAS_PROPERTY")
+            rejected = u.aw._out(subj, "NOT_HAS_PROPERTY")
+            properties = list(dict.fromkeys(f.get("target", "") for f in known if f.get("target")))
+            negatives = list(dict.fromkeys(f.get("target", "") for f in rejected if f.get("target")))
+            if not properties and not negatives:
+                return "property", f"Пока не знаю, какими свойствами обладает {self.subject_word(subj, 'gent')}."
+            parts = []
+            if properties:
+                parts.append(self.say(Prop(subj, "HAS_PROPERTY", extra={"list": properties})))
+            if negatives:
+                parts.append(self.say(Prop(subj, "NOT_HAS_PROPERTY", extra={"list": negatives})))
+            return "property", self.r.cap("; ".join(parts)) + "."
         # «как …»: навык (как + инфинитив) или состояние («как дела», «как ты», «как настроение»)
         if wh == "как":
             if f.pred_pos == "INFN" or (f.xcomp and not f.subj):
