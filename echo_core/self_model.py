@@ -68,6 +68,7 @@ class SelfModel:
             "decision_patterns": {},
             "sleep_reflections": {},
             "temporal_reflections": {},
+            "sleep_tasks": {},
             "intentions": [],
             "relationship_notes": {},
             "self_observations": [],
@@ -431,6 +432,44 @@ class SelfModel:
                 self._data["last_reflection_at"] = max(x["timestamp"] for x in created)
                 self._persist()
         return created
+
+    def collect_sleep_followups(self, limit: int = 50) -> list:
+        """Queue overdue predictions for later checking; never confirm them by age."""
+        if self.time_sense is None:
+            return []
+        try:
+            due = [
+                item for item in self.time_sense.pending_hypotheses(limit=limit)
+                if item.get("review_state") == "due_for_review"
+            ]
+        except Exception:
+            return []
+        queued = []
+        with self._lock:
+            tasks = self._data.setdefault("sleep_tasks", {})
+            for item in due:
+                key = f"{item.get('kind')}:{item.get('id')}"
+                if key in tasks and tasks[key].get("status") != "completed":
+                    continue
+                task = {
+                    "kind": item.get("kind"),
+                    "hypothesis_id": item.get("id"),
+                    "description": item.get("source_text") or (
+                        f"Проверить прогноз: {item.get('subject')} "
+                        f"{item.get('action') or item.get('predicate')} "
+                        f"{item.get('object') or item.get('value')}"
+                    ),
+                    "due_at": item.get("due_at"),
+                    "source": item.get("source"),
+                    "confidence": item.get("confidence"),
+                    "status": "pending_review",
+                    "created_at": time.time(),
+                }
+                tasks[key] = task
+                queued.append(dict(task))
+            if queued:
+                self._persist()
+        return queued
 
     def sleep_reflection_snapshot(self) -> dict:
         """Return provisional reflections without promoting them to traits."""
