@@ -197,6 +197,24 @@ class MemoryReview:
             except Exception as e:
                 self.core.logger.error(f"[Review] снимок во сне: {e}")
         parts.append(self.review())
+
+        # Отдельный этап внутреннего разбора опыта: статистика решений уже
+        # накоплена онлайн, а во сне Эхо сопоставляет подтверждения и поправки.
+        # Результаты остаются кандидатами и не меняют характер или правила ответа.
+        self_model = getattr(self.core, "self_model", None)
+        if self_model is not None:
+            try:
+                reflections = self_model.reflect_on_decision_patterns()
+                for item in reflections:
+                    parts.append(
+                        "Осмыслила повторяющийся опыт "
+                        f"({item['intent']} / {item['mechanism']} / {item['mode']}): "
+                        f"{item['interpretation']} Это предварительное наблюдение, "
+                        "а не постоянное свойство."
+                    )
+            except Exception as e:
+                self.core.logger.error(f"[Review] внутреннее осмысление: {e}")
+
         question = self.generalize()
-        parts.append(question if question else "Новых закономерностей пока не вижу.")
+        parts.append(question if question else "Новых закономерностей в знаниях пока не выявила.")
         return " ".join(parts)
