@@ -86,6 +86,23 @@ class Deliberation:
                 out.append(m)
         return out[:3]
 
+    @staticmethod
+    def _journal_safe(value, depth=0):
+        """Сводит контекст решения к JSON-совместимым данным для ActionLog."""
+        if depth > 6:
+            return str(value)[:500]
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        if isinstance(value, dict):
+            return {
+                str(key): Deliberation._journal_safe(item, depth + 1)
+                for key, item in list(value.items())[:100]
+            }
+        if isinstance(value, (list, tuple, set)):
+            return [Deliberation._journal_safe(item, depth + 1) for item in list(value)[:100]]
+        # Не сериализуем произвольные объекты и не даём им сорвать сохранение хода.
+        return str(value)[:500]
+
     # ─── До ответа: выбор типа реакции ────────────────────────────
     def prepare_dialogue(self, user_text: str, frame=None) -> Dict:
         """До ответа сопоставляет речевой акт, смысл, контекст и доступное состояние."""
@@ -172,9 +189,9 @@ class Deliberation:
         if clock is not None:
             try:
                 time_context = {
-                    "now": clock.now(),
-                    "continuity": dict(getattr(clock, "startup_continuity", {}) or {}),
-                    "recent_events": clock.recent_events(3),
+                    "now": self._journal_safe(clock.now()),
+                    "continuity": self._journal_safe(getattr(clock, "startup_continuity", {}) or {}),
+                    "recent_events": self._journal_safe(clock.recent_events(3)),
                 }
             except Exception:
                 time_context = {}
@@ -182,13 +199,13 @@ class Deliberation:
         model = getattr(self.core, "self_model", None)
         if model is not None:
             try:
-                self_context = model.observe_live_state()
+                self_context = self._journal_safe(model.observe_live_state())
             except Exception:
                 self_context = {}
         mood = None
         if affect is not None:
             try:
-                mood = affect.mood()
+                mood = self._journal_safe(affect.mood())
             except Exception:
                 mood = None
         if "advise" in scores and not has_personal_state:
