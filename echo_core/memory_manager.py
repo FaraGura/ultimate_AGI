@@ -180,14 +180,17 @@ class MemoryManager:
             self.logger.error(f"Ошибка сохранения факта: {e}")
             return False
 
-    def remember_episode(self, user_text: str, echo_response: str, importance: float = 0.5) -> None:
-        """Сохраняет эпизод диалога и запускает консолидацию при накоплении."""
-        self.episodic.record_episode(user_text, echo_response, importance=importance)
+    def remember_episode(self, user_text: str, echo_response: str, importance: float = 0.5) -> Optional[str]:
+        """Сохраняет эпизод диалога и возвращает его стабильный ключ."""
+        episode_key = self.episodic.record_episode(user_text, echo_response, importance=importance)
+        if episode_key is None:
+            return None
         self._episode_counter += 1
 
         # Автоматическая консолидация при накоплении порога
         if self._episode_counter >= self._consolidation_threshold:
             self._try_consolidate()
+        return episode_key
 
     def consolidate(self) -> int:
         """Запускает консолидацию эпизодов в знания."""
