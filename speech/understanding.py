@@ -1580,13 +1580,18 @@ class Understanding:
             # («раньше X было выше, чем сейчас»), то «поэтому сейчас»
             # переносит противоположное состояние X в текущий период.
             comparative_pairs = {
-                "большой": "маленький", "маленький": "большой",
-                "высокий": "низкий", "низкий": "высокий",
-                "длинный": "короткий", "короткий": "длинный",
-                "широкий": "узкий", "узкий": "широкий",
-                "тяжёлый": "лёгкий", "легкий": "тяжёлый",
-                "лёгкий": "тяжёлый", "тяжелый": "лёгкий",
-                "быстрый": "медленный", "медленный": "быстрый",
+                "большой": "меньшее количество",
+                "маленький": "большее количество",
+                "высокий": "более низкий уровень",
+                "низкий": "более высокий уровень",
+                "длинный": "меньшая длина",
+                "короткий": "большая длина",
+                "широкий": "меньшая ширина",
+                "узкий": "большая ширина",
+                "тяжёлый": "меньшая масса", "тяжелый": "меньшая масса",
+                "лёгкий": "большая масса", "легкий": "большая масса",
+                "быстрый": "более низкая скорость",
+                "медленный": "более высокая скорость",
             }
             past_vs_now = bool(
                 cause_frame is not None
@@ -1602,9 +1607,9 @@ class Understanding:
                     continue
                 label = prop.s
                 if prop.rel == "HAS_PROPERTY" and consequence and past_vs_now:
-                    opposite = comparative_pairs.get(prop.o)
-                    if opposite:
-                        label = f"{opposite} {self._form(prop.s, 'gent')}"
+                    contrast = comparative_pairs.get(prop.o)
+                    if contrast:
+                        label = f"{contrast} {self._form(prop.s, 'gent')}"
                 if label not in cause_nodes:
                     cause_nodes.append(label)
             effect_keys = list(dict.fromkeys(
@@ -1620,10 +1625,9 @@ class Understanding:
             if cause_nodes and effect_props and (stored or links):
                 self.core._last_statement = None
                 self.affect.feel(+0.05, "я связала причину со следствием")
-                subjects = list(dict.fromkeys(prop.s for prop in effect_props if prop.s))
-                cause_label = ", ".join(cause_nodes)
-                effect_label = self._form(subjects[0], "gent") if subjects else ", ".join(subjects)
-                return f"Поняла причинную связь: {cause_label} влияет на размер {effect_label}. Сохранила и факты, и связь между ними."
+                cause_label = "; ".join(cause_nodes)
+                effect_label = "; ".join(effect_keys)
+                return f"Поняла причинную связь: «{cause_label}» связано со следствием «{effect_label}». Сохранила отдельные факты и связь между ними."
         parsed = self.parse_causal(t)
         if not parsed:
             return None
