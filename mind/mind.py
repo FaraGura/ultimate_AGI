@@ -274,7 +274,9 @@ class Mind:
             if a.mode == "deliberate":
                 t0 = time.time()
                 res = self.deliberation.think(a.claims)
-                a.thoughts, a.confidence = res["thoughts"], res["confidence"]
+                # Preserve pre-answer orientation; factual deliberation adds to it.
+                a.thoughts.extend(res["thoughts"])
+                a.confidence = res["confidence"]
                 reply = self.deliberation.amend(reply, res)
                 d["notes"] = bool(res["notes"])
                 d["ms"] = int((time.time() - t0) * 1000)
