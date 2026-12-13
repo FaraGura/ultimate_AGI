@@ -16,6 +16,7 @@ from utils.utils_embeddings import EmbeddingProvider
 from memory.memory_db import DatabaseManager
 from .self_state import SelfState
 from .self_model import SelfModel
+from .time_sense import TimeSense
 from .state_machine import StateMachine
 from .safety_filter import SafetyFilter
 from .causal_graph import CausalGraph, normalize
@@ -214,10 +215,13 @@ class EchoCore:
         self.levels = MemoryLevels(self)          # уровни памяти: эпизоды, навыки, знания…
         self.schemas = CoreSchemas(self)          # ядро: правила мира с переменными
         self.persons = Persons(self)              # люди: каждый собеседник — отдельная личность
+        # Единая временная шкала: календарное время, длительности и непрерывность запусков.
+        self.time_sense = TimeSense(self.db)
         # Единая модель собственного Я: связывает существующие подсистемы,
         # не подменяя их память, цели, состояние или карточки людей.
         self.self_model = SelfModel(
-            self.db, self.state, self.causal, self.goals_v2, self.episodic, self.persons
+            self.db, self.state, self.causal, self.goals_v2, self.episodic, self.persons,
+            time_sense=self.time_sense
         )
         self.understanding = Understanding(self)
         try:
@@ -280,6 +284,11 @@ class EchoCore:
                 self.logger.info(f"[MemoryGuard] Снимок выученного: {path}")
         except Exception as e:
             self.logger.error(f"[MemoryGuard] Не удалось сохранить снимок: {e}")
+        try:
+            if getattr(self, "time_sense", None):
+                self.time_sense.checkpoint()
+        except Exception as e:
+            self.logger.error(f"Ошибка сохранения временной отметки: {e}")
         try:
             self.episodic.stop()
         except Exception as e:
