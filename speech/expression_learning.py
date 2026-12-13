@@ -216,7 +216,7 @@ class ExpressionLearning:
         чтения файлов. Заголовки и фрагменты, которые парсер не понял,
         пропускаются; авторский текст не считается эталоном автоматически.
         """
-        sentence_pattern = re.compile(r"(?<=[.!?…])\\s+(?=[А-ЯЁA-Z«\"—])")
+        sentence_pattern = re.compile(r"(?<=[.!?…])\s+(?=[А-ЯЁA-Z«\"—])")
         sentences = [part.strip() for part in sentence_pattern.split(text or "") if part.strip()]
         saved = []
         for index, sentence in enumerate(sentences, 1):
