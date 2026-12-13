@@ -188,10 +188,21 @@ class ExpressionLearning:
                     for key in current_form
                     if current_form.get(key) != example_form.get(key)
                 }
+                feedback_rows = self.db.fetchall(
+                    """SELECT kind, evidence, evidence_source, confidence
+                       FROM speech_expression_feedback
+                       WHERE realization_id=? ORDER BY recorded_at""",
+                    (row[0],)
+                )
                 examples.append({
                     "id": row[0], "occurred_at": row[1], "source": row[2],
                     "author": row[3], "source_ref": row[4], "text": row[5],
-                    "form": example_form, "structural_differences": changed
+                    "form": example_form, "structural_differences": changed,
+                    "feedback": [
+                        {"kind": item[0], "evidence": item[1],
+                         "source": item[2], "confidence": item[3]}
+                        for item in feedback_rows
+                    ]
                 })
             return examples
         except Exception:
