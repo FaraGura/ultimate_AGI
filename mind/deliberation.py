@@ -315,8 +315,13 @@ class Deliberation:
         # воспоминания не превращает обычный разговор в продолжение задачи.
         def content_terms(value):
             if isinstance(value, dict):
-                value = " ".join(str(value.get(k, "")) for k in
-                                 ("description", "action", "object", "subject", "predicate", "value"))
+                # Goal metadata can carry the actual concept while its
+                # description contains only generic wording ("изучить концепт").
+                fields = ("description", "action", "object", "subject", "predicate",
+                          "value", "concept", "label", "title", "summary")
+                value = " ".join(str(value.get(k, "")) for k in fields)
+            elif isinstance(value, (list, tuple, set)):
+                value = " ".join(str(item) for item in value)
             if not isinstance(value, str):
                 return set()
             terms = set()
@@ -330,54 +335,81 @@ class Deliberation:
                 if lemma and lemma not in {
                     "это", "как", "что", "когда", "где", "для", "при", "про",
                     "быть", "мочь", "который", "мой", "твой", "наш", "ваш",
-                    "сейчас", "тогда", "очень", "просто", "уже", "ещё", "еще"
+                    "сейчас", "тогда", "очень", "просто", "уже", "ещё", "еще",
+                    "концепт", "связь", "связей", "изучить"
                 }:
                     terms.add(lemma)
             return terms
 
-        dialogue_terms = current_terms | content_terms(user_text)
+        # Смысловые опоры берутся из разобранной рамки (участники и сказуемое).
+        # Одного случайного совпадения в длинном тексте недостаточно: для
+        # контекста нужна опора в текущем смысле либо несколько общих понятий.
+        dialogue_terms = current_terms or content_terms(user_text)
         relevant_context = {"goals": [], "experiences": [], "temporal": []}
 
+        def relevance(record, require_subject=False):
+            record_terms = content_terms(record)
+            matched = dialogue_terms & record_terms
+            anchors = current_terms & matched
+            subject_terms = content_terms(record.get("subject", "")) if isinstance(record, dict) else set()
+            subject_match = bool(current_terms & subject_terms)
+            if require_subject and not subject_match and len(anchors) < 2:
+                return None
+            if not require_subject and not anchors and len(matched) < 2:
+                return None
+            # A subject/predicate match is stronger than incidental overlap.
+            strength = min(1.0, 0.55 * len(anchors) + 0.35 * len(matched - anchors))
+            if subject_match:
+                strength = min(1.0, strength + 0.25)
+            return {"matched": sorted(matched)[:5], "strength": round(strength, 2),
+                    "subject_match": subject_match}
+
         for goal in (self_context.get("active_goals") or []):
-            matched = dialogue_terms & content_terms(goal)
-            if matched:
+            match = relevance(goal)
+            if match:
                 relevant_context["goals"].append({
                     "description": goal.get("description", ""),
-                    "matched_terms": sorted(matched)[:5]
+                    "matched_terms": match["matched"],
+                    "relevance": match["strength"],
                 })
         for experience in (self_context.get("recent_experiences") or []):
-            matched = dialogue_terms & content_terms(experience)
-            if matched:
+            match = relevance(experience)
+            if match:
                 relevant_context["experiences"].append({
                     "description": experience.get("description", ""),
-                    "matched_terms": sorted(matched)[:5]
+                    "matched_terms": match["matched"],
+                    "relevance": match["strength"],
                 })
         for record_type in ("recent_occurrences", "recent_observations", "recent_events"):
             for record in (time_context.get(record_type) or []):
-                # Временная близость сама по себе не доказывает смысловую связь.
-                matched = dialogue_terms & content_terms(record)
-                if matched:
+                # Для временной записи важен тот же объект/участник или
+                # несколько совпавших смысловых опор; общий глагол не связывает события.
+                match = relevance(record, require_subject=True)
+                if match:
                     relevant_context["temporal"].append({
                         "kind": record_type,
-                        "matched_terms": sorted(matched)[:5],
+                        "matched_terms": match["matched"],
+                        "relevance": match["strength"],
                         "status": record.get("status"),
-                        "source": record.get("source")
+                        "source": record.get("source"),
                     })
 
-        context_signal = (
-            bool(relevant_context["goals"]) or
-            bool(relevant_context["experiences"]) or
-            bool(relevant_context["temporal"])
+        context_strength = max(
+            [item["relevance"] for key in relevant_context for item in relevant_context[key]],
+            default=0.0,
         )
+        context_signal = context_strength >= 0.55
         if context_signal and "continue" in scores:
-            scores["continue"] += 0.08
-            evidence += " Текущая реплика связана по содержанию с сохранённой целью, опытом или временной записью."
+            # Context is a tie-breaking hint, not a command to pursue an old goal.
+            scores["continue"] += min(0.12, 0.04 + context_strength * 0.06)
+            evidence += " Есть предметная связь с сохранённым контекстом; её сила зависит от совпадения смысловых опор."
             thoughts.append(
-                "Контекстная связь подтверждается общими смысловыми понятиями: "
+                "Сопоставила текущую смысловую рамку с памятью: "
                 f"цели — {len(relevant_context['goals'])}, "
                 f"опыт — {len(relevant_context['experiences'])}, "
-                f"временные записи — {len(relevant_context['temporal'])}. "
-                "Учитываю её как слабый сигнал, а не как обязательство продолжать старую тему."
+                f"временные записи — {len(relevant_context['temporal'])}; "
+                f"сильнейшая связь — {context_strength:.2f}. "
+                "Случайное совпадение слова не считается продолжением темы."
             )
         strategy = max(scores, key=scores.get)
         thoughts.append("Основание выбора: " + evidence)
