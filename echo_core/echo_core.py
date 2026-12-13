@@ -952,17 +952,18 @@ class EchoCore:
         focus = episode.get("listener", "OBJECT")
         self._trace("DUL", f"act={act}, focus={focus}")
 
-        frame = self._extract_and_link_frame(user_text, act)
-
-        # Сначала диалоговый домен (ожидания и активное обучение слову),
-        # и только потом «да/нет» как отзыв о последнем факте.
+        # Сначала диалоговый домен (ожидания и активное обучение слову).
+        # Если реплика завершает ожидание/объясняет слово, не записываем её
+        # параллельно как независимое событие личного опыта.
         dialogue_response = self.dialogue_controller.handle_dialogue(
             user_text, episode, act, had_expectation
         )
         if dialogue_response is not None:
             self._note("dialogue")
-            self._remember_episode(user_text, dialogue_response, frame, act)
+            self._remember_episode(user_text, dialogue_response, None, act)
             return dialogue_response
+
+        frame = self._extract_and_link_frame(user_text, act)
 
         if not self._teaching_by_ai and self.review.pending:
             answer = self.review.handle_answer(user_text, FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE)
