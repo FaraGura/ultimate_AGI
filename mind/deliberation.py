@@ -134,6 +134,9 @@ class Deliberation:
             subj in ("speaker", "self") or getattr(frame, "experiencer", None) is not None
         ))
 
+        hypothetical = getattr(frame, "mood", "indicative") == "conditional" if frame is not None else False
+        if hypothetical:
+            thoughts.append("В реплике есть условная/сослагательная форма: рассматриваю её как возможность, желание или предположение, а не как свершившийся факт.")
         if act == "question":
             scores = {"answer": 0.95, "clarify": 0.35, "acknowledge": 0.15, "advise": 0.05}
             evidence = "Есть прямой вопрос: приоритет — ответить по существу."
@@ -502,6 +505,7 @@ class Deliberation:
                 "history_size": len(history), "context_overlap": round(overlap, 3),
                 "dialogue_link": self._journal_safe(dialogue_link),
                 "question_focus": self._journal_safe(question_focus),
+                "hypothetical": hypothetical,
                 "previous_echo_text": previous_echo_text[:500] if dialogue_link["kind"] != "none" else "",
                 "context_relevance": self._journal_safe(relevant_context),
                 "energy_at_decision": round(energy, 3), "valence_at_decision": round(valence, 3),
