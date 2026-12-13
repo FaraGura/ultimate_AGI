@@ -1172,14 +1172,24 @@ class EchoCore:
         m = self._USER_NAME_SET.match(user_text)
         if m and not user_text.strip().endswith("?"):
             name = m.group(1).strip().capitalize()
-            self.db.execute(
-                "INSERT OR REPLACE INTO persistent_state (key, value) VALUES ('user_name', ?)", (name,)
-            )
+            # Не записываем имя только в legacy-ключ: Persons — единственный
+            # источник истины о текущем собеседнике и его личной памяти.
+            if getattr(self, "persons", None):
+                result = self.persons.introduce(name)
+                if not result.get("new"):
+                    return f"[DUL] А, {name}! Узнала тебя."
+            else:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO persistent_state (key, value) VALUES ('user_name', ?)", (name,)
+                )
             return f"[DUL] Приятно познакомиться, {name}. Я запомню."
         if self._USER_NAME_ASK.search(user_text.lower()):
-            row = self.db.fetchone("SELECT value FROM persistent_state WHERE key='user_name'")
-            if row and row[0]:
-                return f"[DUL] Тебя зовут {row[0]}."
+            name = self.persons.name_of(self.persons.current) if getattr(self, "persons", None) else None
+            if not name:
+                row = self.db.fetchone("SELECT value FROM persistent_state WHERE key='user_name'")
+                name = row[0] if row and row[0] else None
+            if name:
+                return f"[DUL] Тебя зовут {name}."
             return "[DUL] Ты ещё не говорил мне своё имя. Скажи: «Меня зовут …»"
         return None
 
