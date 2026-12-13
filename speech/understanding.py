@@ -1393,6 +1393,55 @@ class Understanding:
     def _effects_of(self, cause: str) -> List[str]:
         return self._out(cause, "CAUSES")
 
+    def _causal_paths_to(self, effect_key: str, max_depth: int = 4,
+                         limit: int = 3) -> List[List[str]]:
+        """Находит цепочки активных причинных связей, ведущие к эффекту."""
+        edges = self.db.fetchall(
+            "SELECT subject, object FROM learning_journal "
+            "WHERE relation='CAUSES' AND status='active' ORDER BY created"
+        )
+        want = set(normalize(effect_key).split())
+
+        def matches(candidate: str) -> bool:
+            candidate = normalize(candidate)
+            have = set(candidate.split())
+            return bool(candidate == normalize(effect_key) or
+                        (want and want <= have) or
+                        (len(want) >= 2 and len(want & have) >= 2))
+
+        incoming = {}
+        for subject, obj in edges:
+            incoming.setdefault(normalize(obj), []).append(normalize(subject))
+
+        # Начинаем с узлов, чьё следствие соответствует вопросу, и идём
+        # назад по графу. Повтор узла в одной цепи запрещён: циклы не объясняют.
+        frontier = [(normalize(obj), [normalize(obj)]) for _, obj in edges if matches(obj)]
+        paths = []
+        seen_paths = set()
+        while frontier and len(paths) < limit:
+            node, reverse_path = frontier.pop(0)
+            predecessors = incoming.get(node, [])
+            if not predecessors or len(reverse_path) > max_depth:
+                path = list(reversed(reverse_path))
+                signature = tuple(path)
+                if len(path) > 1 and signature not in seen_paths:
+                    seen_paths.add(signature)
+                    paths.append(path)
+                continue
+            extended = False
+            for predecessor in predecessors:
+                if predecessor in reverse_path:
+                    continue
+                extended = True
+                frontier.append((predecessor, reverse_path + [predecessor]))
+            if not extended:
+                path = list(reversed(reverse_path))
+                signature = tuple(path)
+                if len(path) > 1 and signature not in seen_paths:
+                    seen_paths.add(signature)
+                    paths.append(path)
+        return paths[:limit]
+
     def _why(self, t: str) -> Optional[str]:
         m = re.match(r"^\s*(?:а\s+)?(?:почему|отчего|из-за чего)\s+(.+?)\s*\??$", t.lower())
         if not m:
@@ -1404,6 +1453,17 @@ class Understanding:
         key = self.event_key(phrase)
         if not key:
             return None
+        paths = self._causal_paths_to(key)
+        if paths:
+            # Не называем дальнюю причину непосредственной: показываем
+            # всю найденную последовательность звеньев в правильном порядке.
+            path = paths[0]
+            self.set_topic(path[-2])
+            if len(path) > 2:
+                chain = " → ".join(path)
+                return f"По сохранённым знаниям, причинная цепочка такая: {chain}."
+            cause, effect = path[0], path[-1]
+            return f"{self._cap(effect)} связано с {self._form(cause, 'gent')}."
         found = self._causes_of(key)
         if not found:
             # объяснение через категорию: «почему кит дышит воздухом» → кит — млекопитающее…
@@ -1411,15 +1471,8 @@ class Understanding:
             by_state = schemas.explain_state(phrase) if schemas else None
             return self._why_by_category(phrase) or by_state or self._ask_why(phrase, key)
         cause, eff = found[0]
-        parts = [self._cap(self.render(eff)) + f" от {self._form(cause, 'gent')}."]
-        others = [c for c, _ in found[1:3]]
-        if others:
-            parts.append("А ещё от " + self._join([self._form(o, "gent") for o in others]) + ".")
-        deeper = [s_ for s_ in self._in(cause, "CAUSES") if s_ != cause][:2]
-        if deeper:
-            parts.append(f"А {cause} {'даёт' if len(deeper) == 1 else 'дают'} " + self._join(deeper) + ".")
         self.set_topic(cause)
-        return " ".join(parts)
+        return self._cap(self.render(eff)) + f" связано с {self._form(cause, 'gent')}."
 
     def _why_about_me(self, phrase: str) -> Optional[str]:
         """«Почему тебе нравятся собаки?», «Почему тебе грустно?» — объяснить себя."""
