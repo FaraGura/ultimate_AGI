@@ -227,6 +227,17 @@ class MemoryReview:
             except Exception as e:
                 self.core.logger.error(f"[Review] временное сопоставление: {e}")
 
+        if self_model is not None:
+            try:
+                followups = self_model.collect_sleep_followups()
+                if followups:
+                    parts.append(
+                        f"Оставила {len(followups)} просроченных прогнозов на проверку "
+                        "после пробуждения. Само наступление срока не считается подтверждением."
+                    )
+            except Exception as e:
+                self.core.logger.error(f"[Review] планирование проверки гипотез: {e}")
+
         question = self.generalize()
         parts.append(question if question else "Новых закономерностей в знаниях пока не выявила.")
         return " ".join(parts)
