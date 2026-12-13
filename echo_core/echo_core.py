@@ -1257,7 +1257,21 @@ class EchoCore:
 
     def _remember_episode(self, user_text: str, response: str, frame: Optional[dict], act: str) -> None:
         importance = self._episode_importance(frame, act)
-        self.memory.remember_episode(user_text, response, importance=importance)
+        episode_id = self.memory.remember_episode(user_text, response, importance=importance)
+        # Автобиографический индекс хранит ссылку на эпизод, а не копию диалога.
+        # Это даёт SelfModel непрерывную историю взаимодействий, не превращая
+        # каждую реплику в новую черту личности или подтверждённое убеждение.
+        self_model = getattr(self, "self_model", None)
+        if self_model is not None:
+            try:
+                self_model.record_experience(
+                    description=f"Диалоговый эпизод: {act or 'UNKNOWN'}",
+                    episode_id=episode_id,
+                    source="dialogue_episode",
+                    confidence=1.0 if episode_id is not None else 0.5,
+                )
+            except Exception as e:
+                self.logger.debug(f"Автобиографический индекс не обновлён ({e})")
         # Сохраняем сам эпизод независимо от речевого акта.
         # Но из одного высказанного мнения нельзя выводить закономерность мира.
         if frame and frame.get("action") and act != "REFLECTION":
