@@ -548,23 +548,38 @@ class Understanding:
                 and not any(k in f.sub for k in ("condition", "purpose"))
                 and self.temporal_reasoner is not None):
             temporal = self.temporal_reasoner.parse(text)
-            occurred_at = (
-                temporal["anchor_utc"]
-                if temporal and temporal["direction"] in ("past", "present")
-                else None
-            )
-            if not temporal or temporal["direction"] in ("past", "present"):
+            # A timeless/general statement is not automatically a dated event.
+            # Without an explicit temporal anchor, only a current STATE claim
+            # is treated as a report about the moment of speaking. Other
+            # relations require an explicit past/present temporal reference.
+            if temporal and temporal["direction"] in ("past", "present"):
+                occurred_at = temporal["anchor_utc"]
+                occurred_until = temporal.get("interval_end_utc")
+                precision = temporal.get("precision", "moment")
+                allowed_relations = {"EVENT", "STATE", "HAS_PROPERTY", "LOCATED_IN"}
+            elif temporal is None and f.tense != "past":
+                occurred_at = None
+                occurred_until = None
+                precision = "moment"
+                allowed_relations = {"STATE"}
+            else:
+                occurred_at = None
+                occurred_until = None
+                precision = None
+                allowed_relations = set()
+
+            if allowed_relations:
                 props = self.sem.props(f)
                 for prop in props:
-                    if prop.rel not in ("EVENT", "STATE", "HAS_PROPERTY", "LOCATED_IN"):
+                    if prop.rel not in allowed_relations:
                         continue
                     self.temporal_reasoner.time_sense.record_observation(
                         subject=prop.s,
                         predicate=prop.rel,
                         value=prop.o or "",
                         occurred_at=occurred_at,
-                        occurred_until=temporal.get("interval_end_utc") if temporal else None,
-                        time_precision=temporal.get("precision", "moment") if temporal else "moment",
+                        occurred_until=occurred_until,
+                        time_precision=precision,
                         source="user_statement",
                         confidence=0.65,
                         status="reported",
