@@ -1408,11 +1408,8 @@ class EchoCore:
                 (form, form),
             ):
                 return True
-            if self.db.fetchone(
-                "SELECT 1 FROM graph_nodes WHERE LOWER(node_id) = ? AND node_type IN ('concept', 'symbol', 'action', 'state', 'property') LIMIT 1",
-                (form,),
-            ):
-                return True
+        # Изолированный узел graph_nodes не доказывает, что слово изучено:
+        # он мог появиться как техническая/промежуточная запись без значения.
         return False
 
     def _find_unknown_word(self, user_text: str) -> Optional[str]:
