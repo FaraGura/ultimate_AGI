@@ -1385,7 +1385,24 @@ class EchoCore:
                         "AND object=? AND method='ai_teacher' AND status='active'",
                         (time.time(), normalize(source), relation, normalize(target)))
                     self._learn_fact(source, relation, target, method="confirmed_ai")
-                    return "[DUL] Спасибо! Теперь это не просто слова ИИ-учителя — ты подтвердил(а), я уверена."
+
+                # Максимальное доверие — только после подтверждения Сёмой.
+                # Имя используется как текущий маркер личности; цифровая подпись
+                # будет более надёжным способом проверки на будущих экземплярах.
+                current_name = self.persons.name_of(self.persons.current) if getattr(self, "persons", None) else None
+                is_sema = normalize(current_name or "") in {"сёма", "сема"}
+                if is_sema:
+                    self.db.execute(
+                        "UPDATE causal_edges SET confidence=1.0 WHERE source_concept=? "
+                        "AND target_concept=? AND relation_type=?",
+                        (normalize(source), normalize(target), relation))
+                    self.db.execute(
+                        "UPDATE graph_edges SET confidence_score=1.0, status='active' "
+                        "WHERE source_node_id=? AND target_node_id=? AND UPPER(relation_type)=UPPER(?)",
+                        (normalize(source), normalize(target), relation))
+                    return "[DUL] Спасибо! Ты подтвердила этот факт. Теперь моя уверенность — 1.0."
+                if from_ai:
+                    return "[DUL] Спасибо! Я сохранила источник и отметила, что факт подтвердил собеседник."
                 return f"[DUL] Отлично, я пометила этот факт как верный (уверенность: {new_conf:.1f})."
             elif status == "rejected":
                 self.awareness.mark(normalize(source), relation, normalize(target), "rejected")
