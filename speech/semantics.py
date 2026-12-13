@@ -187,7 +187,12 @@ class Semantics:
                 destination = self.node(target)
                 if not source or not destination:
                     continue
-                relation = "NEAR" if role == "near" else "LOCATED_IN" if role in ("place", "place2", "goal") else None
+                relation = (
+                    "NEAR" if role == "near"
+                    else "LOCATED_IN" if role in ("place", "place2", "goal")
+                    else "HAS" if role == "with"
+                    else None
+                )
                 if relation and not any(p.s == source and p.rel == relation and p.o == destination for p in out):
                     out.append(Prop(source, relation, destination, neg=neg, time=f.time))
         elif subj:
