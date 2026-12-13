@@ -1571,10 +1571,10 @@ class Understanding:
                     stored = bool(self.sem._store(prop, t)) or stored
                 except Exception as exc:
                     self.core.logger.debug(f"[Причинная память] факт не сохранён: {exc}")
-            consequence = bool(re.match(r"^\\s*(?:поэтому|по\\s+этому)\\b", t.lower()))
+            consequence = bool(re.match(r"^\s*(?:поэтому|по\s+этому)\b", t.lower()))
             comparative_now = bool(
                 cause_frame is not None
-                and re.search(r"\\bбольше\\b.*\\bчем\\s+сейчас\\b", cause_frame.raw.lower())
+                and re.search(r"\bбольше\b.*\bчем\s+сейчас\b", cause_frame.raw.lower())
             )
             cause_nodes = []
             for prop in cause_props:
