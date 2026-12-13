@@ -222,6 +222,12 @@ class Deliberation:
                 # автобиографическую часть SelfModel. Это связывает нынешний
                 # ответ с историей и намерениями Echo, не объявляя их чертами
                 # характера без достаточных оснований.
+                live = self_snapshot.get("live", {}) or {}
+                current_person = live.get("current_person") or {}
+                person_node = current_person.get("node")
+                relationship_notes = (self_snapshot.get("relationship_notes") or {}).get(
+                    person_node, []
+                ) if person_node else []
                 self_context = self._journal_safe({
                     "identity": self_snapshot.get("identity", {}),
                     "capabilities": self_snapshot.get("capabilities", {}),
@@ -231,7 +237,10 @@ class Deliberation:
                         item for item in (self_snapshot.get("intentions") or [])
                         if item.get("status") == "active"
                     ][-5:],
-                    "live": self_snapshot.get("live", {}),
+                    "active_goals": (live.get("active_goals") or [])[-5:],
+                    "current_person": current_person,
+                    "relationship_notes": relationship_notes[-5:],
+                    "live": live,
                 })
             except Exception:
                 self_context = {}
@@ -284,13 +293,23 @@ class Deliberation:
             identity = self_context.get("identity") or {}
             experiences = self_context.get("recent_experiences") or []
             intentions = self_context.get("active_intentions") or []
+            goals = self_context.get("active_goals") or []
+            person = self_context.get("current_person") or {}
+            relations = self_context.get("relationship_notes") or []
             thoughts.append(
                 "Сверяю ответ с устойчивой моделью себя: "
                 f"имя «{identity.get('name', 'не указано')}», "
-                f"доступно {len(experiences)} недавних автобиографических записей и "
-                f"{len(intentions)} активных намерений; это история и текущие обязательства, "
-                "а не заранее заданные черты личности."
+                f"{len(experiences)} недавних автобиографических записей, "
+                f"{len(intentions)} собственных активных намерений и {len(goals)} текущих целей. "
+                "Это история и текущие обязательства, а не заранее заданные черты личности."
             )
+            if person:
+                thoughts.append(
+                    "Учитываю контекст собеседника: "
+                    f"{person.get('name') or person.get('node') or 'личность не определена'}, "
+                    f"записей об отношениях и взаимодействии — {len(relations)}. "
+                    "Не вывожу личные качества человека из одной реплики."
+                )
         strategy = max(scores, key=scores.get)
         thoughts.append("Основание выбора: " + evidence)
         thoughts.append(f"Шаг 5. Выбираю тип реакции «{strategy}»; формулировка будет построена одним проходом.")
