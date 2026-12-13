@@ -265,6 +265,19 @@ class Mind:
                 trace = getattr(self.core, "reasoning_trace", None)
                 if trace is not None:
                     trace.extend(f"[Раздумье] {t}" for t in a.thoughts)
+        else:
+            # Не оставляем без внутреннего разбора социальные, учебные,
+            # уточняющие и прочие ответы без формализованных фактов.
+            t0 = time.time()
+            review = self.deliberation.think_dialogue(text, reply, a)
+            a.thoughts = review["thoughts"]
+            a.mode = "dialogue_review"
+            a.decision = {"mode": "dialogue_review",
+                          "history_size": review["history_size"],
+                          "ms": int((time.time() - t0) * 1000)}
+            trace = getattr(self.core, "reasoning_trace", None)
+            if trace is not None:
+                trace.extend(f"[Разбор диалога] {thought}" for thought in a.thoughts)
         if a.mechanism != "plan" and not any(st.mechanism == "plan" for st in a.steps):
             self.planner.pause()
         if a.mechanism not in ("learning", "fact_lookup", "metamemory", "dialogue", "feedback"):
