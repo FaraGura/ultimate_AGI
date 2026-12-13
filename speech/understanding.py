@@ -344,7 +344,7 @@ class Understanding:
     def _context_referent(self, pronoun: str):
         """Выбирает только однозначного совместимого участника по роли и давности."""
         # «им» неоднозначно: это и дательный падеж «он», и форма множественного числа.
-        plural = pronoun in ("они", "их", "ними", "ними", "ими", "них")
+        plural = pronoun in ("они", "их", "ними", "ими", "них")
         ambiguous_number = pronoun == "им"
         gender = {"он": "masc", "его": "masc", "ему": "masc", "него": "masc", "нему": "masc", "ним": "masc",
                   "она": "femn", "её": "femn", "ее": "femn", "ей": "femn", "ней": "femn", "неё": "femn", "нее": "femn",
