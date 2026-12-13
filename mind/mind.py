@@ -96,6 +96,21 @@ class Mind:
             plan = {"phase": "orientation", "strategy": "neutral",
                     "alternatives": ["acknowledge", "ask", "continue"],
                     "reasons": ["Планирование не удалось; безопаснее ответить нейтрально."]}
+        # Сравниваю новую формулировку с прежними выражениями той же мысли.
+        # Сопоставление строго опирается на извлечённый смысл; структурные
+        # различия фиксируются отдельно и пока не выдаются за оценку качества.
+        learner = getattr(self, "expression_learning", None)
+        if learner is not None:
+            try:
+                examples = learner.compare_text(text, limit=6, source="user")
+                if examples:
+                    plan["expression_comparisons"] = examples
+                    plan.setdefault("thoughts", []).append(
+                        f"Нашла {len(examples)} прежних выражений той же смысловой структуры; "
+                        "сравниваю их грамматическое устройство и происхождение, не копируя фразы."
+                    )
+            except Exception as e:
+                self.core.logger.debug(f"[Речь] сравнение выражений: {e}")
         self.current.decision = dict(plan)
         self.current.thoughts.extend(plan.get("thoughts", []))
         self.response_plan = plan
