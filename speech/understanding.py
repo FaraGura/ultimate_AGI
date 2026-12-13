@@ -557,7 +557,14 @@ class Understanding:
                 occurred_until = temporal.get("interval_end_utc")
                 precision = temporal.get("precision", "moment")
                 allowed_relations = {"EVENT", "STATE", "HAS_PROPERTY", "LOCATED_IN"}
-            elif temporal is None and f.tense != "past":
+            elif temporal is None and f.tense == "past":
+                # The event is known to have happened, but its calendar instant
+                # is unknown. Preserve the occurrence without fabricating a time.
+                occurred_at = None
+                occurred_until = None
+                precision = "unknown"
+                allowed_relations = {"EVENT"}
+            elif temporal is None:
                 occurred_at = None
                 occurred_until = None
                 precision = "moment"
@@ -572,6 +579,20 @@ class Understanding:
                 props = self.sem.props(f)
                 for prop in props:
                     if prop.rel not in allowed_relations:
+                        continue
+                    if prop.rel == "EVENT":
+                        self.temporal_reasoner.time_sense.record_occurrence(
+                            subject=prop.s,
+                            action=prop.o or "",
+                            object=prop.extra.get("object") or "",
+                            occurred_at=occurred_at,
+                            occurred_until=occurred_until,
+                            time_precision=precision,
+                            source="user_statement",
+                            confidence=0.65,
+                            status="reported",
+                            source_text=text,
+                        )
                         continue
                     self.temporal_reasoner.time_sense.record_observation(
                         subject=prop.s,
