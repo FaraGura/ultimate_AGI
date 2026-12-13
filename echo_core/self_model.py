@@ -472,9 +472,14 @@ class SelfModel:
         return queued
 
     def sleep_reflection_snapshot(self) -> dict:
-        """Return provisional reflections without promoting them to traits."""
+        """Return the complete sleep workspace without promoting candidates."""
         with self._lock:
-            return json.loads(json.dumps(self._data.get("sleep_reflections", {}), ensure_ascii=False))
+            snapshot = {
+                "decisions": self._data.get("sleep_reflections", {}),
+                "temporal": self._data.get("temporal_reflections", {}),
+                "followups": self._data.get("sleep_tasks", {}),
+            }
+            return json.loads(json.dumps(snapshot, ensure_ascii=False))
 
     def update_experience_outcome(self, episode_id: Any, outcome: str) -> bool:
         """Update an episode's action result only when later feedback arrives."""
