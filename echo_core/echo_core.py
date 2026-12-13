@@ -784,7 +784,9 @@ class EchoCore:
         if reply and not rest:
             if unknown_word:
                 reply = self._append_unknown_word_question(user_text, reply, unknown_word)
-            self.memory.remember_episode(user_text, reply, importance=0.6)
+            # Обычный ответ Understanding также должен попасть в автобиографию,
+            # а не только в эпизодическую память.
+            self._remember_episode(user_text, reply, {"importance": 0.6}, "UNDERSTANDING")
             self._safe_post(text, reply)
             return reply
         # Не склеиваем необработанные предложения обратно в одну реплику:
@@ -811,6 +813,9 @@ class EchoCore:
             response = reply + (" " + body if body else "")
         if unknown_word:
             response = self._append_unknown_word_question(user_text, response, unknown_word)
+        # Необработанные Understanding фрагменты тоже завершаются реальным ответом
+        # и должны иметь собственную запись в общей автобиографии.
+        self._remember_episode(user_text, response, {"importance": 0.6}, "UNDERSTANDING_FALLBACK")
         self._safe_post(text, response)
         return response
 
