@@ -186,6 +186,22 @@ class SelfModel:
             self._persist()
         return True
 
+    def recall_experience(self, episode_id: str) -> Optional[dict]:
+        """Resolve an autobiographical index entry to its original dialogue episode."""
+        if not episode_id or self.episodic_memory is None:
+            return None
+        with self._lock:
+            entries = [
+                item for item in self._data.get("autobiographical_index", [])
+                if str(item.get("episode_id") or "") == str(episode_id)
+            ]
+        if not entries:
+            return None
+        episode = self.episodic_memory.get_episode_by_key(str(episode_id))
+        if episode is None:
+            return None
+        return {"index_entry": dict(entries[-1]), "episode": episode}
+
     def record_intention(self, description: str, origin: str = "self_generated",
                          status: str = "active", confidence: float = 0.5,
                          goal_id: Any = None) -> bool:
