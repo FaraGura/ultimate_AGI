@@ -7,6 +7,7 @@ capabilities.
 """
 import json
 import time
+from datetime import datetime
 import uuid
 from threading import RLock
 from typing import Any, Dict, Optional
@@ -66,6 +67,7 @@ class SelfModel:
             "autobiographical_index": [],
             "decision_patterns": {},
             "sleep_reflections": {},
+            "temporal_reflections": {},
             "intentions": [],
             "relationship_notes": {},
             "self_observations": [],
@@ -324,6 +326,111 @@ class SelfModel:
                 self._data["last_reflection_at"] = max(x["timestamp"] for x in created)
                 self._persist()
             return created
+
+    @staticmethod
+    def _reflection_time(value):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                from datetime import timezone
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+        except (TypeError, ValueError):
+            return None
+
+    def reflect_on_temporal_observations(self, limit: int = 100,
+                                         min_confidence: float = 0.6) -> list:
+        """Compare sourced observations across time without flattening time into contradiction.
+
+        Simultaneous incompatible reports become conflict candidates; different
+        values at separated times become possible state changes. Neither is
+        promoted to fact automatically.
+        """
+        if self.time_sense is None:
+            return []
+        try:
+            observations = self.time_sense.find_observations(limit=limit)
+        except Exception:
+            return []
+
+        groups = {}
+        for item in observations:
+            try:
+                confidence = float(item.get("confidence", 0.0))
+            except (TypeError, ValueError):
+                confidence = 0.0
+            if confidence < min_confidence or item.get("status") == "hypothesis":
+                continue
+            key = (str(item.get("subject") or ""), str(item.get("predicate") or ""))
+            groups.setdefault(key, []).append(item)
+
+        created = []
+        with self._lock:
+            reflections = self._data.setdefault("temporal_reflections", {})
+            for (subject, predicate), items in groups.items():
+                items.sort(key=lambda x: (str(x.get("occurred_at") or ""), int(x.get("id") or 0)))
+                for index, left in enumerate(items):
+                    for right in items[index + 1:]:
+                        left_value = (str(left.get("value") or ""), bool(left.get("polarity", True)))
+                        right_value = (str(right.get("value") or ""), bool(right.get("polarity", True)))
+                        if left_value == right_value:
+                            continue
+
+                        left_start = self._reflection_time(left.get("occurred_at"))
+                        right_start = self._reflection_time(right.get("occurred_at"))
+                        if left_start is None or right_start is None:
+                            continue
+                        left_end = self._reflection_time(left.get("occurred_until")) or left_start
+                        right_end = self._reflection_time(right.get("occurred_until")) or right_start
+                        overlaps = left_start <= right_end and right_start <= left_end
+                        if overlaps:
+                            relation = "conflict_candidate"
+                            interpretation = (
+                                f"Есть несовместимые сообщения о свойстве «{predicate}» "
+                                f"объекта «{subject}» для пересекающегося времени."
+                            )
+                        else:
+                            relation = "change_candidate"
+                            interpretation = (
+                                f"Свойство «{predicate}» объекта «{subject}», возможно, "
+                                "изменилось между двумя моментами наблюдения."
+                            )
+
+                        evidence_ids = sorted([int(left["id"]), int(right["id"])])
+                        signature = f"{relation}:{evidence_ids[0]}:{evidence_ids[1]}"
+                        key = f"{subject}::{predicate}::{signature}"
+                        if key in reflections:
+                            continue
+                        confidence = min(float(left.get("confidence", 0.5)),
+                                         float(right.get("confidence", 0.5)))
+                        item = {
+                            "subject": subject,
+                            "predicate": predicate,
+                            "relation": relation,
+                            "interpretation": interpretation,
+                            "earlier_value": left.get("value", ""),
+                            "later_value": right.get("value", ""),
+                            "evidence_ids": evidence_ids,
+                            "sources": [left.get("source"), right.get("source")],
+                            "confidence": confidence,
+                            "status": "candidate",
+                            "timestamp": time.time(),
+                        }
+                        reflections[key] = item
+                        self._data.setdefault("self_observations", []).append({
+                            "description": interpretation,
+                            "source": "sleep_temporal_reflection",
+                            "confidence": confidence,
+                            "timestamp": item["timestamp"],
+                            "evidence_ids": evidence_ids,
+                            "status": "candidate",
+                        })
+                        created.append(dict(item))
+            if created:
+                self._data["self_observations"] = self._data["self_observations"][-_MAX_OBSERVATIONS:]
+                self._data["last_reflection_at"] = max(x["timestamp"] for x in created)
+                self._persist()
+        return created
 
     def sleep_reflection_snapshot(self) -> dict:
         """Return provisional reflections without promoting them to traits."""
