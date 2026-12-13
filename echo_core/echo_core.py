@@ -15,6 +15,7 @@ from utils.utils_logger import get_logger
 from utils.utils_embeddings import EmbeddingProvider
 from memory.memory_db import DatabaseManager
 from .self_state import SelfState
+from .self_model import SelfModel
 from .state_machine import StateMachine
 from .safety_filter import SafetyFilter
 from .causal_graph import CausalGraph, normalize
@@ -213,6 +214,11 @@ class EchoCore:
         self.levels = MemoryLevels(self)          # уровни памяти: эпизоды, навыки, знания…
         self.schemas = CoreSchemas(self)          # ядро: правила мира с переменными
         self.persons = Persons(self)              # люди: каждый собеседник — отдельная личность
+        # Единая модель собственного Я: связывает существующие подсистемы,
+        # не подменяя их память, цели, состояние или карточки людей.
+        self.self_model = SelfModel(
+            self.db, self.state, self.causal, self.goals_v2, self.episodic, self.persons
+        )
         self.understanding = Understanding(self)
         try:
             seeded = innate_knowledge.seed(self)
