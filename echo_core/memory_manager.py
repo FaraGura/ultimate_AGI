@@ -193,12 +193,15 @@ class MemoryManager:
         return episode_key
 
     def consolidate(self) -> int:
-        """Запускает консолидацию эпизодов в знания."""
+        """Сбрасывает буфер и анализирует накопленные эпизоды без потери исходников."""
+        # Sleep/автоматическая консолидация не должны пропускать записи,
+        # которые ещё находятся в асинхронном RAM-буфере.
+        self.episodic.flush()
         unconsolidated = self.episodic.get_unconsolidated(limit=50)
         if not unconsolidated:
             return 0
         count = self.consolidation_engine.run(unconsolidated)
-        self.logger.info(f"Консолидация: {count} кластеров")
+        self.logger.info(f"Анализ повторяющихся эпизодов: {count} групп-кандидатов")
         return count
 
     def _try_consolidate(self) -> None:
