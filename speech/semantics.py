@@ -171,6 +171,12 @@ class Semantics:
                     if key not in seen_modifiers:
                         out.append(Prop(holder, "HAS_PROPERTY", modifier, neg=key[2]))
                         seen_modifiers.add(key)
+        # Положение объекта может быть задано одной именной группой:
+        # «чашка на столе», без отдельного глагола.
+        if subj:
+            place = f.adj.get("place") or f.adj.get("place2")
+            if place is not None and place.kind != "wh":
+                out.append(Prop(subj, "LOCATED_IN", place.lemma, neg=neg, time=f.time))
         if f.deictic and not f.pred and f.subj is not None and (f.subj.kind == "person" or (
                 self.u.persons and f.subj.surface.capitalize() in self._names())) and f.nominal is None:
             return [Prop(self.speaker, "IDENTITY", f.subj.surface.capitalize(), neg=neg)]
@@ -192,12 +198,6 @@ class Semantics:
                     out.append(Prop(holder, "IS_A", tgt, neg=neg))
                 return out
         rel = self.expresses(f.pred) if f.pred else None
-        # Предложная группа места может описывать положение самого объекта
-        # даже без явного глагола: «чашка на столе».
-        if subj:
-            place = f.adj.get("place") or f.adj.get("place2")
-            if place is not None and place.kind != "wh":
-                out.append(Prop(subj, "LOCATED_IN", place.lemma, neg=neg, time=f.time))
         if rel == "NAME^":
             who = self.node(f.obj) or (self.speaker if f.obj and f.obj.kind == "speaker" else None)
             cands = [r for r in ([f.subj, f.nominal] + list(f.others)) if r is not None and r.kind in ("thing", "person")]
@@ -231,7 +231,7 @@ class Semantics:
         if rel == "LOCATED_IN" and subj:
             place = f.adj.get("place") or f.adj.get("place2") or f.adj.get("goal")
             if place is not None:
-                if not any(p.subject == subj and p.relation == "LOCATED_IN" and p.target == place.lemma for p in out):
+                if not any(p.s == subj and p.rel == "LOCATED_IN" and p.o == place.lemma for p in out):
                     out.append(Prop(subj, "LOCATED_IN", place.lemma, neg=neg))
             return out
         if rel in ("KNOWS", "WANTS", "FEARS") and subj:
