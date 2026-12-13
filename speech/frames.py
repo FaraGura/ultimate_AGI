@@ -539,8 +539,14 @@ class Parser:
         location_roles = {"place", "place2", "goal"}
         anchor = None
         if role in location_roles:
-            previous = next((item[3] for item in reversed(f.adjuncts) if item[0] in location_roles), None)
-            anchor = previous
+            # Не всякая следующая группа места описывает предыдущий объект.
+            # «на столе в комнате»: комната уточняет положение стола.
+            # «в комнате на столе»: оба места относятся к чашке.
+            previous = next(
+                (item for item in reversed(f.adjuncts) if item[0] in location_roles), None
+            )
+            if previous is not None and previous[1] == "на" and prep == "в":
+                anchor = previous[3]
         elif role == "near":
             anchor = next((item[3] for item in reversed(f.adjuncts) if item[0] in location_roles), None)
         f.adjuncts.append((role, prep, anchor, ref))
