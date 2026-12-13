@@ -137,6 +137,22 @@ class Semantics:
         out: List[Prop] = []
         subj = self.node(f.subj) if f.subj is not None and f.subj.kind != "wh" else None
         neg = f.neg
+        # Прилагательные внутри именной группы относятся к самому существительному:
+        # «пушистая кошка спит», «я вижу пушистую кошку». Не теряем их,
+        # даже если сказуемое описывает другое действие.
+        if f.act == "statement":
+            seen_modifiers = set()
+            for ref in (f.subj, f.obj, f.nominal):
+                if ref is None or ref.kind == "wh" or not ref.lemma:
+                    continue
+                holder = self.node(ref)
+                if not holder:
+                    continue
+                for modifier in getattr(ref, "mods", []) or []:
+                    key = (holder, modifier)
+                    if key not in seen_modifiers:
+                        out.append(Prop(holder, "HAS_PROPERTY", modifier, neg=neg))
+                        seen_modifiers.add(key)
         if f.deictic and not f.pred and f.subj is not None and (f.subj.kind == "person" or (
                 self.u.persons and f.subj.surface.capitalize() in self._names())) and f.nominal is None:
             return [Prop(self.speaker, "IDENTITY", f.subj.surface.capitalize(), neg=neg)]
