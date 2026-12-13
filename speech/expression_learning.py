@@ -57,7 +57,7 @@ class ExpressionLearning:
     def _json(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
-    def _meaning(self, frame) -> List[Dict[str, Any]]:
+    def _meaning(self, frame, source: str = "user") -> List[Dict[str, Any]]:
         """Смысловой ключ не содержит поверхностных словоформ и пунктуации."""
         u = getattr(self.core, "understanding", None)
         if u is None or getattr(u, "sem", None) is None or frame is None:
@@ -72,15 +72,23 @@ class ExpressionLearning:
             subject = prop.s
             # Участники нормализуются по референту, а не по местоимению:
             # «я» и «ты» остаются разными людьми, даже если фразы меняют перспективу.
+            # Parser разбирает текст с точки зрения входящего собеседника.
+            # При записи собственной реплики Echo перспектива инвертируется.
+            if source == "echo":
+                self_node, speaker_node = "@user", "@echo"
+            elif source == "book":
+                self_node, speaker_node = "@reader", "@author"
+            else:
+                self_node, speaker_node = "@echo", "@user"
             if subject == sem.SELF:
-                subject = "@echo"
+                subject = self_node
             elif subject == sem.speaker:
-                subject = "@user"
+                subject = speaker_node
             target = prop.o
             if target == sem.SELF:
-                target = "@echo"
+                target = self_node
             elif target == sem.speaker:
-                target = "@user"
+                target = speaker_node
             result.append({
                 "subject": normalize(str(subject or "")),
                 "relation": str(prop.rel or ""),
@@ -128,7 +136,7 @@ class ExpressionLearning:
             return None
         try:
             frame = u.sem.parser.parse(text)
-            meaning = self._meaning(frame)
+            meaning = self._meaning(frame, source=source)
             if not meaning:
                 return None
             form = self._form(frame, text)
@@ -150,7 +158,7 @@ class ExpressionLearning:
                 logger.debug(f"[Речь] не удалось сохранить речевой опыт: {exc}")
             return None
 
-    def compare_text(self, text: str, limit: int = 12) -> List[Dict[str, Any]]:
+    def compare_text(self, text: str, limit: int = 12, source: str = "user") -> List[Dict[str, Any]]:
         """Возвращает другие формулировки той же извлечённой мысли.
 
         Сходство здесь строго семантическое по текущему парсеру. Нет совпадения —
@@ -161,7 +169,7 @@ class ExpressionLearning:
             return []
         try:
             frame = u.sem.parser.parse(text)
-            meaning = self._meaning(frame)
+            meaning = self._meaning(frame, source=source)
             if not meaning:
                 return []
             key = self._json(meaning)
