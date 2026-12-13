@@ -151,9 +151,16 @@ class Semantics:
                     if key not in seen_modifiers:
                         out.append(Prop(subj, "HAS_PROPERTY", modifier, neg=bool(modifier_negated)))
                         seen_modifiers.add(key)
-            for ref in (f.subj, f.obj, f.nominal):
-                if ref is None or ref.kind == "wh" or not ref.lemma:
+            # Определения могут принадлежать не только главным ролям,
+            # но и существительным внутри предложных групп: «на деревянном столе».
+            refs = [f.subj, f.obj, f.nominal, f.experiencer]
+            refs.extend((f.adj or {}).values())
+            refs.extend(f.others or [])
+            seen_refs = set()
+            for ref in refs:
+                if ref is None or ref.kind == "wh" or not ref.lemma or id(ref) in seen_refs:
                     continue
+                seen_refs.add(id(ref))
                 holder = self.node(ref)
                 if not holder:
                     continue
@@ -185,6 +192,12 @@ class Semantics:
                     out.append(Prop(holder, "IS_A", tgt, neg=neg))
                 return out
         rel = self.expresses(f.pred) if f.pred else None
+        # Предложная группа места может описывать положение самого объекта
+        # даже без явного глагола: «чашка на столе».
+        if subj:
+            place = f.adj.get("place") or f.adj.get("place2")
+            if place is not None and place.kind != "wh":
+                out.append(Prop(subj, "LOCATED_IN", place.lemma, neg=neg, time=f.time))
         if rel == "NAME^":
             who = self.node(f.obj) or (self.speaker if f.obj and f.obj.kind == "speaker" else None)
             cands = [r for r in ([f.subj, f.nominal] + list(f.others)) if r is not None and r.kind in ("thing", "person")]
@@ -216,9 +229,10 @@ class Semantics:
                 out.append(Prop(subj, "CAN_DO", what, neg=neg))
             return out
         if rel == "LOCATED_IN" and subj:
-            place = f.adj.get("place") or f.adj.get("goal")
+            place = f.adj.get("place") or f.adj.get("place2") or f.adj.get("goal")
             if place is not None:
-                out.append(Prop(subj, "LOCATED_IN", place.lemma, neg=neg))
+                if not any(p.subject == subj and p.relation == "LOCATED_IN" and p.target == place.lemma for p in out):
+                    out.append(Prop(subj, "LOCATED_IN", place.lemma, neg=neg))
             return out
         if rel in ("KNOWS", "WANTS", "FEARS") and subj:
             what = f.obj.lemma if f.obj is not None and f.obj.kind != "wh" else f.xcomp
