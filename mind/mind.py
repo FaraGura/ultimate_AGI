@@ -283,9 +283,14 @@ class Mind:
             # Не превращаем многофактную реплику в длинный машинный пересказ.
             # Берём только смысловую опору, которую реально извлёк парсер.
             statement = rendered[0]
-            plan["applied_strategy"] = "continue"
-            plan["response_act"] = "semantic_reflection"
-            plan["response_evidence"] = statement[:240]
+            applied = {
+                "applied_strategy": "continue",
+                "response_act": "semantic_reflection",
+                "response_evidence": statement[:240],
+            }
+            plan.update(applied)
+            if self.current is not None:
+                self.current.decision.update(applied)
             return "[ПОНИМАНИЕ] То есть, " + statement + "."
         except Exception as exc:
             self.core.logger.debug(f"[Разум] применение стратегии продолжения: {exc}")
