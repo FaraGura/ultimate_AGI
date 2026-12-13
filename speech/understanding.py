@@ -548,15 +548,12 @@ class Understanding:
                 and not any(k in f.sub for k in ("condition", "purpose"))
                 and self.temporal_reasoner is not None):
             temporal = self.temporal_reasoner.parse(text)
-            if not temporal or temporal["direction"] == "present":
-                occurred_at = None
-            elif temporal["direction"] == "past" and temporal["precision"] != "day":
-                occurred_at = temporal["anchor_utc"]
-            else:
-                occurred_at = None
-            if (not temporal or
-                    (temporal["direction"] in ("past", "present")
-                     and temporal["precision"] != "day")):
+            occurred_at = (
+                temporal["anchor_utc"]
+                if temporal and temporal["direction"] in ("past", "present")
+                else None
+            )
+            if not temporal or temporal["direction"] in ("past", "present"):
                 props = self.sem.props(f)
                 for prop in props:
                     if prop.rel not in ("EVENT", "STATE", "HAS_PROPERTY", "LOCATED_IN"):
@@ -566,6 +563,8 @@ class Understanding:
                         predicate=prop.rel,
                         value=prop.o or "",
                         occurred_at=occurred_at,
+                        occurred_until=temporal.get("interval_end_utc") if temporal else None,
+                        time_precision=temporal.get("precision", "moment") if temporal else "moment",
                         source="user_statement",
                         confidence=0.65,
                         status="reported",
