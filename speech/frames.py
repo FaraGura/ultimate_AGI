@@ -104,6 +104,7 @@ class Frame:
     others: List[Ref] = field(default_factory=list)        # прочие участники (не попавшие в роли)
     deictic: bool = False        # «Это …» в начале: указание на присутствующего
     raw: str = ""
+    source_context: str = ""  # исходный контекст для анафорических/причинных продолжений
     words: List[str] = field(default_factory=list)
 
     def __repr__(self):
