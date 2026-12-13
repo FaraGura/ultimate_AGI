@@ -34,6 +34,7 @@ class Persons:
         self._migrate()
         self._repair_current_person()
         self._session_started = False
+        self._previous_last_seen = None
 
     # ─── перенос старого «собеседника» в личную карточку ───
     def _migrate(self):
@@ -182,9 +183,16 @@ class Persons:
                         return node
         return None
 
+    @property
+    def previous_last_seen(self) -> Optional[float]:
+        """Время последней встречи до начала текущей сессии."""
+        return self._previous_last_seen
+
     def touch(self):
         """Начало разговора: отметить встречу (один раз за сессию)."""
         if not self._session_started:
+            row = self.db.fetchone("SELECT last_seen FROM persons WHERE node=?", (self.current,))
+            self._previous_last_seen = float(row[0]) if row and row[0] else None
             self._session_started = True
             self.db.execute("UPDATE persons SET talks=talks+1 WHERE node=?", (self.current,))
         self.db.execute("UPDATE persons SET last_seen=? WHERE node=?", (time.time(), self.current))
