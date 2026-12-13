@@ -223,6 +223,37 @@ class EchoCore:
             self.db, self.state, self.causal, self.goals_v2, self.episodic, self.persons,
             time_sense=self.time_sense
         )
+        # Фиксируем границу запуска в общей временной линии и автобиографии.
+        # Интервал между запусками берётся только из системных UTC-отметок;
+        # он не трактуется как пережитое Эхо время.
+        try:
+            continuity = dict(getattr(self.time_sense, "startup_continuity", {}) or {})
+            resumed_at = continuity.get("resumed_at") or self.time_sense.now().get("utc")
+            self.time_sense.record_event(
+                "Запуск Echo",
+                occurred_at=resumed_at,
+                source="system_session",
+            )
+            previous_seen = continuity.get("previous_seen_at")
+            if previous_seen:
+                elapsed = continuity.get("elapsed_seconds")
+                if continuity.get("clock_moved_backwards"):
+                    note = (
+                        "При запуске системные часы оказались раньше последней "
+                        "сохранённой отметки; длительность перерыва ненадёжна."
+                    )
+                elif elapsed is not None:
+                    note = (
+                        "Возобновление после перерыва; по системным часам прошло "
+                        f"{max(0.0, float(elapsed)):.1f} секунд."
+                    )
+                else:
+                    note = "Возобновление после предыдущей сохранённой сессии."
+                self.self_model.set_identity_note(
+                    note, source="system_clock", confidence=1.0
+                )
+        except Exception as e:
+            self.logger.debug(f"[Непрерывность] отметка запуска не сохранена: {e}")
         self.understanding = Understanding(self)
         try:
             seeded = innate_knowledge.seed(self)
@@ -286,6 +317,20 @@ class EchoCore:
             self.logger.error(f"[MemoryGuard] Не удалось сохранить снимок: {e}")
         try:
             if getattr(self, "time_sense", None):
+                session_now = self.time_sense.now()
+                self.time_sense.record_event(
+                    "Завершение Echo",
+                    occurred_at=session_now.get("utc"),
+                    source="system_session",
+                )
+                if getattr(self, "self_model", None):
+                    elapsed = session_now.get("session_elapsed_seconds")
+                    self.self_model.set_identity_note(
+                        "Сессия завершена; длительность активной работы по "
+                        f"монотонным часам: {max(0.0, float(elapsed or 0.0)):.1f} секунд.",
+                        source="system_clock",
+                        confidence=1.0,
+                    )
                 self.time_sense.checkpoint()
         except Exception as e:
             self.logger.error(f"Ошибка сохранения временной отметки: {e}")
