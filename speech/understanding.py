@@ -370,40 +370,116 @@ class Understanding:
             return None, True
         return ordered[0][0], True
 
+    def _local_antecedent(self, text: str, pronoun_start: int, pronoun: str):
+        """Ищет явный антецедент перед местоимением в той же простой конструкции.
+
+        Локальная связь сильнее общей темы разговора, но не пересекает уже
+        встреченное личное сказуемое: в «лев увидел тигра, он…» нельзя
+        автоматически выбрать ни льва, ни тигра.
+        """
+        prefix = text[:pronoun_start]
+        # Ограничиваем поиск текущим предложением.
+        prefix = re.split(r"[.!?;]", prefix)[-1]
+        words = list(re.finditer(r"[А-Яа-яЁё-]+", prefix))
+        expected_plural = pronoun in ("они", "их", "ними", "них")
+        expected_gender = {
+            "он": "masc", "его": "masc", "ему": "masc", "него": "masc",
+            "нему": "masc", "ним": "masc", "нём": "masc", "нем": "masc",
+            "она": "femn", "её": "femn", "ее": "femn", "ей": "femn",
+            "ней": "femn", "неё": "femn", "нее": "femn",
+            "оно": "neut",
+        }.get(pronoun)
+        candidates = []
+        for match in words:
+            token = match.group(0)
+            if token.lower() in {
+                "он", "она", "оно", "они", "его", "её", "ее", "ему", "ей",
+                "им", "их", "него", "неё", "нее", "них", "нему", "ней",
+                "ним", "ними", "нём", "нем",
+            }:
+                continue
+            parses = self._parses(token)
+            noun = next((p for p in parses if p.tag.POS == "NOUN"), None)
+            if noun is None:
+                continue
+            gender = getattr(noun.tag, "gender", "") or ""
+            number = getattr(noun.tag, "number", "") or "sing"
+            if expected_gender and gender and gender != expected_gender:
+                continue
+            if pronoun != "им" and expected_plural != (number == "plur"):
+                continue
+            # Если между кандидатом и местоимением уже есть личный глагол,
+            # связь может пересекать границу двух разных участников.
+            between = prefix[match.end():]
+            finite_verb = False
+            for token_match in re.finditer(r"[А-Яа-яЁё-]+", between):
+                if any(p.tag.POS == "VERB" and "impr" not in p.tag for p in self._parses(token_match.group(0))):
+                    finite_verb = True
+                    break
+            if finite_verb:
+                continue
+            candidates.append((match.end(), noun.normal_form, gender, number))
+        if not candidates:
+            return None
+        # Самый близкий согласованный антецедент в одной конструкции.
+        return max(candidates, key=lambda item: item[0])[1]
+
     def resolve(self, text: str) -> str:
-        """Разрешает местоимение по недавним участникам диалога, если ссылка однозначна."""
-        if not self.morph:
+        """Разрешает личные местоимения по локальной грамматике и контексту.
+
+        Каждая ссылка разрешается отдельно; несколько местоимений в одной
+        реплике не подменяются одним общим объектом.
+        """
+        if not self.morph or not text:
             return text
-        third_person_refs = re.findall(
-            r"\b(он|она|оно|они|его|её|ее|ему|ей|им|него|неё|нее|них|нему|ней|ним|ними)\b",
-            text.lower(),
+        pattern = re.compile(
+            r"\\b(он|она|оно|они|его|её|ее|ему|ей|им|их|него|неё|нее|них|нему|ней|ним|ними|нём|нем)\\b",
+            re.IGNORECASE,
         )
-        # Не подменяем несколько ссылок одним объектом: их роли могут различаться.
-        if len(third_person_refs) != 1:
-            return text
-        pronoun = third_person_refs[0]
-        target, has_context_candidates = self._context_referent(pronoun)
-        # Topic — только запасной вариант при отсутствии подходящих участников.
-        # Если контекст содержит несколько равновероятных кандидатов, не угадываем.
-        if target is None and not has_context_candidates:
-            target = self.topic
-        if not target or " " in target:
-            return text
-        try:
-            tag = self.morph.parse(target)[0].tag
-            gender = "plur" if tag.number == "plur" else tag.gender
-        except Exception:
+        matches = list(pattern.finditer(text))
+        if not matches:
             return text
         out = text
+        # Замены справа налево сохраняют позиции ещё не обработанных слов.
+        for match in reversed(matches):
+            pronoun = match.group(0).lower()
+            # «его/её/их + существительное» обычно притяжательное употребление,
+            # а не самостоятельное дополнение; пока не превращаем его в объект.
+            tail = text[match.end():]
+            if pronoun in ("его", "её", "ее", "их"):
+                next_word = re.match(r"\\s+([А-Яа-яЁё-]+)", tail)
+                if next_word and any(p.tag.POS == "NOUN" for p in self._parses(next_word.group(1))):
+                    continue
+            target = self._local_antecedent(text, match.start(), pronoun)
+            has_context_candidates = False
+            if target is None:
+                target, has_context_candidates = self._context_referent(pronoun)
+            if target is None and not has_context_candidates:
+                target = self.topic
+            if not target or " " in target:
+                continue
+            try:
+                tag = self.morph.parse(target)[0].tag
+                gender = "plur" if tag.number == "plu" else tag.gender
+            except Exception:
+                continue
 
-        def nom(m):
-            g = self._PRON_NOM[m.group(0).lower()]
-            if g == "plur":
-                return self._form(target, "plur", "nomn")
-            return target if g == gender else m.group(0)
-        out = re.sub(r"\b(он|она|оно|они)\b", nom, out, flags=re.IGNORECASE)
-        for pattern, case in self._PRON_CASE:
-            out = re.sub(pattern, lambda m: f"{m.group(1)} {self._form(target, case)}", out, flags=re.IGNORECASE)
+            case = {
+                "его": "accs", "него": "gent", "неё": "gent", "нее": "gent",
+                "ему": "datv", "нему": "datv", "ей": "datv", "ней": "datv",
+                "им": "datv", "ним": "ablt", "ними": "ablt", "них": "gent",
+                "нём": "loct", "нем": "loct",
+            }.get(pronoun)
+            if pronoun in ("он", "она", "оно", "они"):
+                replacement = self._form(target, "plur", "nomn") if pronoun == "они" else (
+                    target if {"он": "masc", "она": "femn", "оно": "neut"}[pronoun] == gender
+                    else match.group(0)
+                )
+            elif case:
+                replacement = self._form(target, case)
+            else:
+                replacement = match.group(0)
+            out = out[:match.start()] + replacement + out[match.end():]
         return out
 
     # ═════════════ Главный вход ═════════════
