@@ -215,6 +215,18 @@ class MemoryReview:
             except Exception as e:
                 self.core.logger.error(f"[Review] внутреннее осмысление: {e}")
 
+        if self_model is not None:
+            try:
+                temporal_reflections = self_model.reflect_on_temporal_observations()
+                for item in temporal_reflections:
+                    parts.append(
+                        item["interpretation"] + " "
+                        "Сохранила это как гипотезу для дальнейшей проверки, "
+                        "а не как установленный факт."
+                    )
+            except Exception as e:
+                self.core.logger.error(f"[Review] временное сопоставление: {e}")
+
         question = self.generalize()
         parts.append(question if question else "Новых закономерностей в знаниях пока не выявила.")
         return " ".join(parts)
