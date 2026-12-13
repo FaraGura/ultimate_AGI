@@ -130,6 +130,19 @@ class Mind:
     def noted_since(self, mark: int) -> bool:
         return bool(self.current) and len(self.current.steps) > mark
 
+    def _record_expression_feedback(self, action: Action, kind: str,
+                                     evidence: str, confidence: float = 0.9):
+        learner = getattr(self, "expression_learning", None)
+        if learner is None:
+            return
+        refs = (action.decision or {}).get("speech_realizations") or {}
+        echo_id = refs.get("echo_id")
+        if echo_id is None:
+            return
+        learner.record_feedback(
+            echo_id, kind, evidence, "explicit_user_comprehension", confidence
+        )
+
     # ─── До ответа: реакция на моё прошлое действие ─────────────
     def perceive(self, text: str) -> Optional[str]:
         words = self._words(text)
@@ -149,7 +162,10 @@ class Mind:
         if frame is not None and frame.act == "question" and frame.subj is not None and frame.subj.kind == "self":
             return None         # «ты уверена? почему ты так ответила?» — это ещё не оценка
         if not last.makes_claims:
-            last.outcome = "ok"
+            if self._confused(words, neg) and len(words) <= 4:
+                self._record_expression_feedback(last, "misunderstood", text)
+                return self._explain_by_steps(last)
+            last.outcome = "unresolved"
             self.log.save(last)
             return None
 
@@ -160,6 +176,7 @@ class Mind:
             verdict = classify_feedback(self.lex, words, neg)
         if verdict is None:
             if self._confused(words, neg) and len(words) <= 4:
+                self._record_expression_feedback(last, "misunderstood", text)
                 return self._explain_by_steps(last)
             # Отсутствие возражения не является подтверждением.
             # Собеседник мог сменить тему, сообщить новый факт или просто продолжить разговор.
@@ -386,8 +403,13 @@ class Mind:
         learner = getattr(self, "expression_learning", None)
         if learner is not None:
             try:
-                learner.record_text(text, "user", author=a.person, action_id=a.id)
-                learner.record_text(strip_tag(reply), "echo", author="Echo", action_id=a.id)
+                user_sample = learner.record_text(text, "user", author=a.person, action_id=a.id)
+                echo_sample = learner.record_text(strip_tag(reply), "echo", author="Echo", action_id=a.id)
+                if user_sample is not None or echo_sample is not None:
+                    a.decision.setdefault("speech_realizations", {}).update({
+                        "user_id": user_sample, "echo_id": echo_sample
+                    })
+                    self.log.save(a)
             except Exception as e:
                 self.core.logger.debug(f"[Речь] запись речевого опыта: {e}")
         self.current = None
