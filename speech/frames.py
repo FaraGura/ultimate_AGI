@@ -515,7 +515,16 @@ class Parser:
 
     def _add_pp(self, f: Frame, prep: str, ref: Ref):
         case = ref.case or ("loct" if prep in ("о", "об", "обо") else "")
-        role = "near" if prep in ("рядом_с", "около", "возле") else PREP_ROLE.get((prep, case))
+        # «у» + родительный обычно выражает принадлежность («у кошки котёнок»),
+        # но после уже заданного места может уточнять положение этого места:
+        # «чашка на столе у окна» → стол NEAR окно.
+        previous_location = next(
+            (item[3] for item in reversed(f.adjuncts)
+             if item[0] in {"place", "place2", "goal"}), None
+        )
+        role = "near" if prep in ("рядом_с", "около", "возле") or (
+            prep == "у" and case == "gent" and previous_location is not None
+        ) else PREP_ROLE.get((prep, case))
         if not role:
             for (pr, cs), r in PREP_ROLE.items():
                 if pr == prep:
