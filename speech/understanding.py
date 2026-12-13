@@ -251,7 +251,7 @@ class Understanding:
     def _learn(self, subj, rel, obj, method=None, text=None):
         self.core._current_user_text = text or self.core._current_user_text
         method = method or self._method
-        conf = 0.6 if method == "ai_teacher" else None
+        conf = {"ai_teacher": 0.6, "tester": 0.75}.get(method)
         return self.core._learn_fact(subj, rel, obj, method=method, confidence=conf)
 
     def learn_causal(self, text: str, method: str = "ai_teacher") -> bool:
