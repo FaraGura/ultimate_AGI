@@ -78,6 +78,8 @@ class Persons:
 
         # Существующий именованный выбор важнее устаревшей legacy-копии имени.
         if current_exists and current != GENERIC:
+            if legacy_name and not self.name_of(current):
+                self.db.execute("UPDATE persons SET name=? WHERE node=?", (legacy_name, current))
             return
 
         # Если указатель отсутствует/сброшен на общий узел, восстанавливаем
@@ -127,10 +129,14 @@ class Persons:
         self.db.execute("DELETE FROM causal_edges WHERE source_concept=?", (old,))
 
     def _ensure(self, node: str, name: Optional[str], kind: str = "человек", first_met: float = None):
-        if not self.db.fetchone("SELECT 1 FROM persons WHERE node=?", (node,)):
+        row = self.db.fetchone("SELECT name FROM persons WHERE node=?", (node,))
+        if not row:
             now = time.time()
             self.db.execute("INSERT INTO persons (node, name, aliases, kind, first_met, last_seen, talks) "
                             "VALUES (?,?,?,?,?,?,0)", (node, name, "[]", kind, first_met or now, now))
+        elif name and not row[0]:
+            # Карточка могла появиться как безымянный узел до сохранения имени.
+            self.db.execute("UPDATE persons SET name=? WHERE node=?", (name, node))
 
     # ─── кто сейчас говорит ───
     @property
