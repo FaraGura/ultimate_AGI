@@ -120,7 +120,9 @@ class TemporalReasoner:
             "позавчера": -2, "вчера": -1, "сегодня": 0,
             "завтра": 1, "послезавтра": 2,
         }
-        local_now = datetime.now().astimezone()
+        # Use the same reference instant as relative-duration parsing; this also
+        # keeps replayed/anchored queries internally consistent.
+        local_now = now.astimezone()
         for token, shift in calendar_shifts.items():
             if token in tokens:
                 local_day = (local_now + timedelta(days=shift)).date()
