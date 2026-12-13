@@ -70,7 +70,8 @@ STOP_WORDS = {
     "такое", "такой", "такая", "такие", "такого", "такую", "таком",
     # вопросительные/служебные глаголы и предлоги — не предмет вопроса
     "может", "умеет", "умеют", "могут", "помнишь", "знаешь", "скажи",
-    "расскажи", "про", "насчёт", "насчет", "тебе", "мой", "моя", "моё",
+    "расскажи", "объясни", "напиши", "покажи", "выполни", "сделай",
+    "про", "насчёт", "насчет", "тебе", "мой", "моя", "моё",
 }
 
 # Факты, которым научил пользователь в чате, — самый надёжный источник.
@@ -1436,10 +1437,17 @@ class EchoCore:
         skill_name, _ = self.skills.parse_command(user_text)
         if skill_name:
             return None
+        names = {
+            str(getattr(understanding, "self_name", "") or "").lower(),
+            str(getattr(understanding, "display_name", "") or "").lower(),
+            str(getattr(understanding, "user_name", "") or "").lower(),
+        }
         words = re.findall(r"[А-Яа-яЁёA-Za-z-]+", user_text)
         content_words = self.pos_tagger.get_content_words(words)
         for word in content_words:
             clean = word.strip(".,!?():;\"'-").lower()
+            if clean in names:
+                continue
             lemma = self._lemmatize_word(clean)
             key = normalize(lemma)
             if len(key) < 3 or clean in STOP_WORDS or key in STOP_WORDS:
