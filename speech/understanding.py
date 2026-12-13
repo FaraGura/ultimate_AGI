@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Tuple
 
 from echo_core.causal_graph import normalize
 from speech.semantics import Prop
+from echo_core.temporal_reasoner import TemporalReasoner
 
 USER_NODE = "собеседник"
 PRONOUNS_1 = {"я", "мне", "меня", "мной", "мой", "моя", "моё", "мои"}
@@ -136,6 +137,7 @@ class Understanding:
         self.aw = core.awareness
         self.morph = core._get_morph_safe()
         self.affect = Affect(core)
+        self.temporal_reasoner = TemporalReasoner(getattr(core, "time_sense", None), self.morph) if getattr(core, "time_sense", None) else None
         self.topic: Optional[str] = None
         self.pending: Optional[Dict] = None
         self.history: deque = deque(maxlen=6)
@@ -538,6 +540,18 @@ class Understanding:
         if "cause" in f.sub or "condition" in f.sub:
             self.core._note("causal_learning")
             return self._causal_statement(text)
+
+        # Явные временные привязки сохраняются отдельно от времени,
+        # когда сообщение было получено. Будущие формулировки не записываются
+        # как свершившиеся события: для них нужен отдельный слой ожиданий.
+        if (f.act == "statement" and act != "REFLECTION"
+                and not any(k in f.sub for k in ("condition", "purpose"))
+                and self.temporal_reasoner is not None):
+            temporal = self.temporal_reasoner.parse(text)
+            if temporal and temporal["direction"] in ("past", "present"):
+                self.temporal_reasoner.time_sense.record_event(
+                    text, occurred_at=temporal["anchor_utc"], source="user_statement"
+                )
 
         # Конкретные события сохраняются в эпизодической памяти отдельно
         # от общих знаний. Мнения сюда не попадают: REFLECTION остановлен выше.
