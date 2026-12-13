@@ -267,7 +267,9 @@ class Mind:
         if a.makes_claims and a.intent == "answer":
             energy = self.affect.energy if self.affect is not None else 1.0
             d = decide(self.rel, a.mechanism, energy)
-            a.decision, a.mode, a.confidence = d, d["mode"], d["r_fast"]
+            pre_answer = dict(a.decision or {})
+            a.decision = {"pre_answer": pre_answer, **d}
+            a.mode, a.confidence = d["mode"], d["r_fast"]
             if a.mode == "deliberate":
                 t0 = time.time()
                 res = self.deliberation.think(a.claims)
@@ -289,7 +291,9 @@ class Mind:
             review = self.deliberation.think_dialogue(text, reply, a)
             a.thoughts.extend(review["thoughts"])
             a.mode = "dialogue_review"
-            a.decision = {"mode": "dialogue_review",
+            pre_answer = dict(a.decision or {})
+            a.decision = {"pre_answer": pre_answer,
+                          "mode": "dialogue_review",
                           "conversation_mode": review["mode"],
                           "explicit_goal": review["explicit_goal"],
                           "history_size": review["history_size"],
@@ -310,6 +314,7 @@ class Mind:
         except Exception as e:
             self.core.logger.error(f"[Разум] журнал: {e}")
         self.current = None
+        self.response_plan = None
         return reply
 
     @staticmethod
