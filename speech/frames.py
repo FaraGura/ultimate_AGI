@@ -255,6 +255,15 @@ class Parser:
                 case = self._pron_case(w)
                 ref = Ref(kind=kind, lemma=w, surface=w, case=case,
                           gender=THIRD.get(w, ""), number="plur" if THIRD.get(w) == "plur" or w in ("мы", "нас", "нам") else "sing")
+                # Определения могут стоять и перед местоимением:
+                # «умная я», «пушистый ты». Не теряем их при создании Ref.
+                if pending_mods:
+                    ref.mods = pending_mods
+                    ref.mods_negated = pending_mods_negated
+                    pending_mods, pending_mods_negated = [], []
+                if pending_owner:
+                    ref.owner = pending_owner
+                    pending_owner = None
                 if prep:
                     self._add_pp(f, prep, ref)
                     prep = None
