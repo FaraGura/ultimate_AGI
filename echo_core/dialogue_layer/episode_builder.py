@@ -83,7 +83,7 @@ class EpisodeBuilder:
                     "needs_confirmation": False,
                     "provenance": {"source_module": "episode_builder", "certainty_type": "inductive"},
                 }
-                self.state.clear_expectation()
+                # Сброс выполняется централизованно в ExpectationManager.
                 self.state.record_episode(episode)
                 return episode
 
