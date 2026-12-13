@@ -65,6 +65,7 @@ class SelfModel:
             "limitations": {},
             "autobiographical_index": [],
             "decision_patterns": {},
+            "sleep_reflections": {},
             "intentions": [],
             "relationship_notes": {},
             "self_observations": [],
@@ -255,6 +256,79 @@ class SelfModel:
         """Return aggregate evidence about decisions without scanning episodes."""
         with self._lock:
             return json.loads(json.dumps(self._data.get("decision_patterns", {}), ensure_ascii=False))
+
+    def reflect_on_decision_patterns(self, min_assessed: int = 3) -> list:
+        """Create evidence-backed sleep reflections from repeated decisions.
+
+        These are provisional observations, not personality traits or automatic
+        policy changes. A pattern is reconsidered only when its evidence counts
+        change, preventing every sleep cycle from duplicating the same thought.
+        """
+        with self._lock:
+            patterns = self._data.get("decision_patterns", {})
+            reflections = self._data.setdefault("sleep_reflections", {})
+            created = []
+            for key, pattern in patterns.items():
+                confirmed = int(pattern.get("confirmed", 0))
+                corrected = int(pattern.get("corrected", 0))
+                assessed = confirmed + corrected
+                if assessed < max(1, int(min_assessed)):
+                    continue
+
+                signature = f"{confirmed}:{corrected}:{int(pattern.get('delivered', 0))}"
+                previous = reflections.get(key, {})
+                if previous.get("signature") == signature:
+                    continue
+
+                if corrected > confirmed:
+                    interpretation = "В этих случаях мои ответы чаще требовали исправления, чем подтверждались."
+                    balance = "correction_heavy"
+                elif confirmed > corrected:
+                    interpretation = "В этих случаях мои ответы чаще подтверждались, чем исправлялись."
+                    balance = "confirmation_heavy"
+                else:
+                    interpretation = "В этих случаях подтверждения и исправления встречались одинаково часто."
+                    balance = "mixed"
+
+                evidence_ids = list(pattern.get("evidence_episode_ids") or [])
+                item = {
+                    "pattern_key": key,
+                    "intent": pattern.get("intent", "unknown"),
+                    "mechanism": pattern.get("mechanism", "unknown"),
+                    "mode": pattern.get("mode", "unknown"),
+                    "interpretation": interpretation,
+                    "balance": balance,
+                    "confirmed": confirmed,
+                    "corrected": corrected,
+                    "assessed": assessed,
+                    "delivered": int(pattern.get("delivered", 0)),
+                    "evidence_episode_ids": evidence_ids,
+                    "signature": signature,
+                    "status": "candidate",
+                    "timestamp": time.time(),
+                }
+                reflections[key] = item
+                self._data.setdefault("self_observations", []).append({
+                    "description": interpretation,
+                    "source": "sleep_reflection",
+                    "confidence": min(0.8, assessed / (assessed + 2.0)),
+                    "timestamp": item["timestamp"],
+                    "evidence_episode_ids": evidence_ids,
+                    "pattern_key": key,
+                    "status": "candidate",
+                })
+                created.append(dict(item))
+
+            if created:
+                self._data["self_observations"] = self._data["self_observations"][-_MAX_OBSERVATIONS:]
+                self._data["last_reflection_at"] = max(x["timestamp"] for x in created)
+                self._persist()
+            return created
+
+    def sleep_reflection_snapshot(self) -> dict:
+        """Return provisional reflections without promoting them to traits."""
+        with self._lock:
+            return json.loads(json.dumps(self._data.get("sleep_reflections", {}), ensure_ascii=False))
 
     def update_experience_outcome(self, episode_id: Any, outcome: str) -> bool:
         """Update an episode's action result only when later feedback arrives."""
