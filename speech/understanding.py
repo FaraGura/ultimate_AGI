@@ -1394,8 +1394,8 @@ class Understanding:
         return self._out(cause, "CAUSES")
 
     def _causal_paths_to(self, effect_key: str, max_depth: int = 4,
-                         limit: int = 3) -> List[List[str]]:
-        """Находит цепочки активных причинных связей, ведущие к эффекту."""
+                         limit: int = 3) -> List[Tuple[List[str], float]]:
+        """Находит причинные цепочки и оценивает их по самому слабому звену."""
         edges = self.db.fetchall(
             "SELECT subject, object FROM learning_journal "
             "WHERE relation='CAUSES' AND status='active' ORDER BY created"
@@ -1413,20 +1413,32 @@ class Understanding:
         for subject, obj in edges:
             incoming.setdefault(normalize(obj), []).append(normalize(subject))
 
-        # Начинаем с узлов, чьё следствие соответствует вопросу, и идём
-        # назад по графу. Повтор узла в одной цепи запрещён: циклы не объясняют.
         frontier = [(normalize(obj), [normalize(obj)]) for _, obj in edges if matches(obj)]
         paths = []
         seen_paths = set()
-        while frontier and len(paths) < limit:
+
+        def add_path(reverse_path):
+            path = list(reversed(reverse_path))
+            signature = tuple(path)
+            if len(path) < 2 or signature in seen_paths:
+                return
+            seen_paths.add(signature)
+            # Достоверность всей цепочки ограничена самым ненадёжным звеном.
+            confidences = []
+            for source, target in zip(path, path[1:]):
+                row = self.db.fetchone(
+                    "SELECT confidence FROM causal_edges "
+                    "WHERE source_concept=? AND target_concept=? AND relation_type='CAUSES'",
+                    (source, target),
+                )
+                confidences.append(float(row[0]) if row and row[0] is not None else 0.5)
+            paths.append((path, min(confidences) if confidences else 0.5))
+
+        while frontier and len(paths) < limit * 4:
             node, reverse_path = frontier.pop(0)
             predecessors = incoming.get(node, [])
-            if not predecessors or len(reverse_path) > max_depth:
-                path = list(reversed(reverse_path))
-                signature = tuple(path)
-                if len(path) > 1 and signature not in seen_paths:
-                    seen_paths.add(signature)
-                    paths.append(path)
+            if not predecessors or len(reverse_path) >= max_depth:
+                add_path(reverse_path)
                 continue
             extended = False
             for predecessor in predecessors:
@@ -1435,11 +1447,10 @@ class Understanding:
                 extended = True
                 frontier.append((predecessor, reverse_path + [predecessor]))
             if not extended:
-                path = list(reversed(reverse_path))
-                signature = tuple(path)
-                if len(path) > 1 and signature not in seen_paths:
-                    seen_paths.add(signature)
-                    paths.append(path)
+                add_path(reverse_path)
+
+        # Сначала выбираем наиболее надёжную цепочку, при равенстве — короткую.
+        paths.sort(key=lambda item: (item[1], -len(item[0])), reverse=True)
         return paths[:limit]
 
     def _why(self, t: str) -> Optional[str]:
@@ -1456,14 +1467,18 @@ class Understanding:
         paths = self._causal_paths_to(key)
         if paths:
             # Не называем дальнюю причину непосредственной: показываем
-            # всю найденную последовательность звеньев в правильном порядке.
-            path = paths[0]
+            # всю цепочку и учитываем надёжность её самого слабого звена.
+            path, confidence = paths[0]
             self.set_topic(path[-2])
+            if confidence < 0.8:
+                prefix = f"Предварительно (уверенность {confidence:.2f}): "
+            else:
+                prefix = "По сохранённым знаниям: "
             if len(path) > 2:
                 chain = " → ".join(path)
-                return f"По сохранённым знаниям, причинная цепочка такая: {chain}."
+                return f"{prefix}причинная цепочка выглядит так: {chain}."
             cause, effect = path[0], path[-1]
-            return f"{self._cap(effect)} связано с {self._form(cause, 'gent')}."
+            return f"{prefix}{self._cap(effect)} связано с {self._form(cause, 'gent')}."
         found = self._causes_of(key)
         if not found:
             # объяснение через категорию: «почему кит дышит воздухом» → кит — млекопитающее…
