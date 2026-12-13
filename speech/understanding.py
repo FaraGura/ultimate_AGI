@@ -424,7 +424,7 @@ class Understanding:
         # Самый близкий согласованный антецедент в одной конструкции.
         return max(candidates, key=lambda item: item[0])[1]
 
-    def resolve(self, text: str) -> str:
+    def resolve(self, text: str, preferred_focus=None) -> str:
         """Разрешает личные местоимения по локальной грамматике и контексту.
 
         Каждая ссылка разрешается отдельно; несколько местоимений в одной
@@ -452,6 +452,31 @@ class Understanding:
                     continue
             target = self._local_antecedent(text, match.start(), pronoun)
             has_context_candidates = False
+            # Внутри одной связной реплики явно удерживаем текущий предмет
+            # описания. Это сильнее старых участников диалога, но только при
+            # грамматическом совпадении рода/числа.
+            if target is None and preferred_focus is not None:
+                focus_lemma = normalize(getattr(preferred_focus, "lemma", "") or "")
+                pronoun_gender = {
+                    "он": "masc", "его": "masc", "ему": "masc", "него": "masc",
+                    "нему": "masc", "ним": "masc", "она": "femn", "её": "femn",
+                    "ее": "femn", "ей": "femn", "ней": "femn", "неё": "femn",
+                    "нее": "femn", "оно": "neut", "нём": "masc", "нем": "masc",
+                }.get(pronoun)
+                expected_plural = pronoun in ("они", "их", "ними", "ими", "них")
+                try:
+                    focus_tag = self.morph.parse(focus_lemma)[0].tag if focus_lemma else None
+                    focus_plural = bool(focus_tag and focus_tag.number == "plur")
+                    focus_gender = getattr(focus_tag, "gender", None) if focus_tag else None
+                    compatible = (
+                        focus_lemma
+                        and focus_plural == expected_plural
+                        and (not pronoun_gender or not focus_gender or focus_gender == pronoun_gender)
+                    )
+                    if compatible:
+                        target = focus_lemma
+                except Exception:
+                    pass
             if target is None:
                 target, has_context_candidates = self._context_referent(pronoun)
             if target is None and not has_context_candidates:
@@ -571,7 +596,7 @@ class Understanding:
                 if clause_index == len(remaining) - 1 and suffix:
                     clause_text += suffix
                 # Сначала восстанавливаем местоимения из текущего контекста.
-                resolved_clause = self.resolve(clause_text)
+                resolved_clause = self.resolve(clause_text, preferred_focus=discourse_focus)
                 parsed_frame = self.sem.parser.parse(resolved_clause)
                 # Эллиптическая часть описания («только больше», «ну и рычит»)
                 # наследует предмет описания, но самостоятельное новое подлежащее
