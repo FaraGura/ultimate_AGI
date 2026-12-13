@@ -1571,9 +1571,21 @@ class Understanding:
                     stored = bool(self.sem._store(prop, t)) or stored
                 except Exception as exc:
                     self.core.logger.debug(f"[Причинная память] факт не сохранён: {exc}")
-            cause_nodes = list(dict.fromkeys(
-                prop.s for prop in cause_props if prop.s
-            ))
+            consequence = bool(re.match(r"^\\s*(?:поэтому|по\\s+этому)\\b", t.lower()))
+            comparative_now = bool(
+                cause_frame is not None
+                and re.search(r"\\bбольше\\b.*\\bчем\\s+сейчас\\b", cause_frame.raw.lower())
+            )
+            cause_nodes = []
+            for prop in cause_props:
+                if not prop.s:
+                    continue
+                label = prop.s
+                if prop.rel == "HAS_PROPERTY" and prop.o == "большой" and comparative_now:
+                    amount = "меньшее" if consequence else "большее"
+                    label = f"{amount} количество {self._form(prop.s, 'gent')}"
+                if label not in cause_nodes:
+                    cause_nodes.append(label)
             effect_keys = list(dict.fromkeys(
                 " ".join(part for part in (prop.s, prop.o) if part)
                 for prop in effect_props if prop.s and prop.o
