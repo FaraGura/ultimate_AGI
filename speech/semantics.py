@@ -155,6 +155,10 @@ class Semantics:
             # но и существительным внутри предложных групп: «на деревянном столе».
             refs = [f.subj, f.obj, f.nominal, f.experiencer]
             refs.extend((f.adj or {}).values())
+            for _, _, anchor, target in (getattr(f, "adjuncts", []) or []):
+                if anchor is not None:
+                    refs.append(anchor)
+                refs.append(target)
             refs.extend(f.others or [])
             seen_refs = set()
             for ref in refs:
@@ -171,9 +175,23 @@ class Semantics:
                     if key not in seen_modifiers:
                         out.append(Prop(holder, "HAS_PROPERTY", modifier, neg=key[2]))
                         seen_modifiers.add(key)
-        # Положение объекта может быть задано одной именной группой:
-        # «чашка на столе», без отдельного глагола.
-        if subj:
+        # Обрабатываем все пространственные группы, сохраняя их вложенность:
+        # «чашка на столе рядом с окном»:
+        # чашка LOCATED_IN стол; стол NEAR окно.
+        adjuncts = getattr(f, "adjuncts", []) or []
+        if adjuncts:
+            for role, prep, anchor, target in adjuncts:
+                if target is None or target.kind == "wh":
+                    continue
+                source = self.node(anchor) if anchor is not None else subj
+                destination = self.node(target)
+                if not source or not destination:
+                    continue
+                relation = "NEAR" if role == "near" else "LOCATED_IN" if role in ("place", "place2", "goal") else None
+                if relation and not any(p.s == source and p.rel == relation and p.o == destination for p in out):
+                    out.append(Prop(source, relation, destination, neg=neg, time=f.time))
+        elif subj:
+            # Совместимость со старыми Frame без списка adjuncts.
             place = f.adj.get("place") or f.adj.get("place2")
             if place is not None and place.kind != "wh":
                 out.append(Prop(subj, "LOCATED_IN", place.lemma, neg=neg, time=f.time))
