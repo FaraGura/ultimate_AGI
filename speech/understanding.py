@@ -460,7 +460,7 @@ class Understanding:
                 continue
             try:
                 tag = self.morph.parse(target)[0].tag
-                gender = "plur" if tag.number == "plu" else tag.gender
+                gender = "plur" if tag.number == "plur" else tag.gender
             except Exception:
                 continue
 
