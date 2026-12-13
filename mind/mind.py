@@ -81,21 +81,18 @@ class Mind:
         # До выбора ответа Эхо сначала ориентируется в реплике и контексте.
         # Это не генератор цели: обычный разговор может не требовать никакой задачи.
         frame = self._frame(text)
-        history = list(getattr(u, "history", []) or []) if u is not None else []
-        if frame is None:
-            self.current.thoughts.append("Сначала нужно разобраться в самой реплике; пока не буду приписывать ей намерение.")
-        elif frame.act == "question":
-            self.current.thoughts.append("Перед ответом нужно определить, о чём именно спрашивают.")
-        elif frame.act == "command":
-            self.current.thoughts.append("Проверю, есть ли понятная просьба и что именно от меня требуется.")
-        else:
-            self.current.thoughts.append("Это может быть обычное сообщение или начало свободного разговора; явная цель необязательна.")
-        if history:
-            self.current.thoughts.append("Есть предыдущие реплики: проверю, важны ли они для понимания нынешней.")
-        else:
-            self.current.thoughts.append("Начинаю без доступной истории диалога; не буду выдумывать общий контекст.")
-        self.current.decision = {"phase": "orientation", "history_size": len(history),
-                                 "explicit_goal": frame is not None and frame.act in ("question", "command")}
+        # До запуска обработчиков выбираю не готовую фразу, а тип реакции.
+        # Это ограниченный последовательный процесс: контекст → варианты → выбор.
+        try:
+            plan = self.deliberation.prepare_dialogue(text, frame)
+        except Exception as e:
+            self.core.logger.debug(f"[Разум] предварительный план диалога: {e}")
+            plan = {"phase": "orientation", "strategy": "neutral",
+                    "alternatives": ["acknowledge", "ask", "continue"],
+                    "reasons": ["Планирование не удалось; безопаснее ответить нейтрально."]}
+        self.current.decision = dict(plan)
+        self.current.thoughts.extend(plan.get("thoughts", []))
+        self.response_plan = plan
 
     def note(self, mechanism: str, claims: Optional[List[Dict]] = None, detail: str = ""):
         if self.current is None:
