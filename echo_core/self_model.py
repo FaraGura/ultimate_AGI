@@ -64,6 +64,7 @@ class SelfModel:
             "capabilities": {},
             "limitations": {},
             "autobiographical_index": [],
+            "decision_patterns": {},
             "intentions": [],
             "relationship_notes": {},
             "self_observations": [],
@@ -199,12 +200,61 @@ class SelfModel:
         with self._lock:
             entries = self._data.get("autobiographical_index", [])
             for item in reversed(entries):
-                if str(item.get("episode_id") or "") == key:
-                    item["action_record"] = dict(action_record)
+                if str(item.get("episode_id") or "") != key:
+                    continue
+                previous = item.get("action_record")
+                if isinstance(previous, dict):
+                    # Повторное сохранение того же завершённого хода не должно
+                    # повторно увеличивать статистику наблюдений.
+                    item["action_record"] = {**previous, **dict(action_record)}
                     item["action_record_at"] = time.time()
                     self._persist()
                     return True
+                record = dict(action_record)
+                pattern_key = self._decision_pattern_key(record)
+                record["pattern_key"] = pattern_key
+                item["action_record"] = record
+                item["action_record_at"] = time.time()
+                patterns = self._data.setdefault("decision_patterns", {})
+                pattern = patterns.setdefault(pattern_key, {
+                    "intent": record.get("intent", "unknown"),
+                    "mechanism": record.get("mechanism", "unknown"),
+                    "mode": record.get("mode", "unknown"),
+                    "delivered": 0,
+                    "pending": 0,
+                    "confirmed": 0,
+                    "corrected": 0,
+                    "unassessed": 0,
+                    "evidence_episode_ids": [],
+                    "first_seen_at": time.time(),
+                    "last_seen_at": time.time(),
+                })
+                pattern["delivered"] = int(pattern.get("delivered", 0)) + 1
+                if record.get("outcome") == "pending":
+                    pattern["pending"] = int(pattern.get("pending", 0)) + 1
+                evidence = pattern.setdefault("evidence_episode_ids", [])
+                if key not in evidence:
+                    evidence.append(key)
+                    del evidence[:-12]
+                pattern["last_seen_at"] = time.time()
+                self._persist()
+                return True
         return False
+
+    @staticmethod
+    def _decision_pattern_key(record: dict) -> str:
+        """Stable grouping key; it groups observed behavior, not personality traits."""
+        parts = [
+            str(record.get("intent") or "unknown").strip().lower(),
+            str(record.get("mechanism") or "unknown").strip().lower(),
+            str(record.get("mode") or "unknown").strip().lower(),
+        ]
+        return "::".join(parts)
+
+    def decision_pattern_snapshot(self) -> dict:
+        """Return aggregate evidence about decisions without scanning episodes."""
+        with self._lock:
+            return json.loads(json.dumps(self._data.get("decision_patterns", {}), ensure_ascii=False))
 
     def update_experience_outcome(self, episode_id: Any, outcome: str) -> bool:
         """Update an episode's action result only when later feedback arrives."""
@@ -221,6 +271,18 @@ class SelfModel:
                 action = item.get("action_record")
                 if not isinstance(action, dict):
                     return False
+                previous_outcome = str(action.get("outcome") or "pending").lower()
+                if previous_outcome == "pending":
+                    pattern_key = action.get("pattern_key") or self._decision_pattern_key(action)
+                    pattern = self._data.setdefault("decision_patterns", {}).get(pattern_key)
+                    if pattern is not None:
+                        pattern["pending"] = max(0, int(pattern.get("pending", 0)) - 1)
+                        if outcome in {"confirmed", "corrected"}:
+                            pattern[outcome] = int(pattern.get(outcome, 0)) + 1
+                        elif outcome == "unresolved":
+                            # Смена темы — отсутствие оценки, а не неудача ответа.
+                            pattern["unassessed"] = int(pattern.get("unassessed", 0)) + 1
+                        pattern["last_seen_at"] = time.time()
                 action["outcome"] = outcome
                 action["outcome_updated_at"] = time.time()
                 self._persist()
