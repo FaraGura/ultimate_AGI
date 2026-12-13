@@ -577,7 +577,7 @@ class Understanding:
                 # наследует предмет описания, но самостоятельное новое подлежащее
                 # никогда не подменяется прежним фокусом.
                 continuation = re.match(
-                    r"^\\s*(?:ну\\s+и|и\\s+ещ[её]|а\\s+ещ[её]|только|и)\\b",
+                    r"^\s*(?:ну\s+и|и\s+ещ[её]|а\s+ещ[её]|только|и)\b",
                     clause_text.lower(),
                 )
                 if (parsed_frame.subj is None and discourse_focus is not None
