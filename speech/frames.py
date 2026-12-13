@@ -61,6 +61,7 @@ class Ref:
     gender: str = ""
     case: str = ""
     mods: List[str] = field(default_factory=list)     # прилагательные-определения (леммы)
+    mods_negated: List[bool] = field(default_factory=list)  # отрицание относится к конкретному определению
     owner: Optional[str] = None  # speaker | self | lemma владельца
     anim: bool = False
     name: bool = False
@@ -187,6 +188,7 @@ class Parser:
         prep = None
         cand_nom, cand_obj, cand_dat = [], [], []
         pending_mods: List[str] = []
+        pending_mods_negated: List[bool] = []
         nouns: List[Ref] = []
         pending_owner = None
         dash = False
@@ -202,6 +204,17 @@ class Parser:
                 f.copula = True
                 continue
             if w == "не":
+                # «не пушистая кошка»: отрицание относится к определению,
+                # а не ко всему предложению. «я не вижу пушистую кошку»
+                # по-прежнему отрицает сказуемое.
+                look = i + 1
+                while look < len(words) and words[look] in DEGREE:
+                    look += 1
+                if look < len(words):
+                    next_pos = str(self._best(words[look]).tag.POS or "")
+                    if next_pos in ("ADJF", "PRTF") and self._next_noun(words, look) is not None:
+                        pending_mods_negated.append(True)
+                        continue
                 f.neg = True
                 continue
             if w in WH or w == "ли":
@@ -286,11 +299,15 @@ class Parser:
                     f.copula = True
                     f.pred = f.pred if f.pred in COPULA_VERBS else ""
                 continue
-            if pos in ("ADJF", "PRTF", "NUMR", "ADJS"):
+            if pos == "NUMR":
+                # Числительное — количество, не качественное свойство объекта.
+                continue
+            if pos in ("ADJF", "PRTF", "ADJS"):
                 # определение к следующему существительному или именная часть
                 nxt = self._next_noun(words, i)
                 if nxt is not None and not (dash and not cand_nom):
                     pending_mods.append(self._adj_lemma(p))
+                    pending_mods_negated.append(False)
                 else:
                     f.nominal = f.nominal or Ref(kind="thing", lemma=self._adj_lemma(p), surface=w)
                     if not f.pred:
@@ -299,8 +316,9 @@ class Parser:
             if pos == "NOUN" or (w in names) or w.capitalize() in self.known_names() or re.match(r"^[a-z]", w):
                 ref = self._noun_ref(w, p, names)
                 ref.mods = pending_mods
+                ref.mods_negated = pending_mods_negated
                 ref.owner = pending_owner
-                pending_mods, pending_owner = [], None
+                pending_mods, pending_mods_negated, pending_owner = [], [], None
                 if prep:
                     self._add_pp(f, prep, ref)
                     prep = None
