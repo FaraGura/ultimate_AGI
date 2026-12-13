@@ -702,13 +702,12 @@ class EchoCore:
         mind = getattr(self, "mind", None)
         if mind is None or self._teaching_by_ai:
             return self._understand_and_respond(user_text)
-        # Ответ на вопрос Эхо о незнакомом слове должен попасть в PendingTeach,
-        # а новая неизвестная лексема — не потеряться из-за раннего ответа Mind.
+        # Ответ на вопрос Эхо о незнакомом слове должен попасть в PendingTeach.
         if self.dialogue_controller.pending_teach.is_active():
             return self._understand_and_respond(user_text)
+        # Запоминаем кандидата до ранней реакции Mind, чтобы она не скрыла
+        # неизвестную лексику от механизма обучения.
         unknown_word = self._find_unknown_word(user_text)
-        if unknown_word:
-            return self._understand_and_respond(user_text, unknown_word=unknown_word)
         try:
             mind.begin(user_text)
             early = mind.perceive(user_text)
@@ -716,6 +715,9 @@ class EchoCore:
             self.logger.error(f"[Разум] perceive: {e}", exc_info=True)
             early = None
         if early:
+            # Даже ранний ответ Mind не должен терять обнаруженную новую лексику.
+            if unknown_word:
+                early = self._append_unknown_word_question(user_text, early, unknown_word)
             # Mind может ответить до основного речевого конвейера; участники
             # этой реплики всё равно должны попасть в краткий контекст диалога.
             try:
@@ -729,7 +731,7 @@ class EchoCore:
             self._safe_post(user_text, early)
             response = early
         else:
-            response = self._understand_and_respond(user_text)
+            response = self._understand_and_respond(user_text, unknown_word=unknown_word)
         try:
             return mind.finish(user_text, response)
         except Exception as e:
