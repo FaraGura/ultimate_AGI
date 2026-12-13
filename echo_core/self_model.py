@@ -477,7 +477,10 @@ class SelfModel:
                 subject = self._causal_match_text(observation.get("subject"))
                 predicate = self._causal_match_text(observation.get("predicate"))
                 value = self._causal_match_text(observation.get("value"))
-                observed_forms = {value, " ".join(x for x in (subject, predicate, value) if x)}
+                observed_forms = {
+                    " ".join(x for x in (subject, value) if x),
+                    " ".join(x for x in (subject, predicate, value) if x),
+                }
                 observed_forms.discard("")
                 for source, target, edge_confidence, evidence_count in edges:
                     target_norm = self._causal_match_text(target)
