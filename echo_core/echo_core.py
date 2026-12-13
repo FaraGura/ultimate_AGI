@@ -634,18 +634,19 @@ class EchoCore:
         return random.choice(examples) if examples else random.choice(["Привет.", "Здравствуй.", "Рада тебя видеть."])
 
     def _extract_unknown_words(self, text: str) -> list:
-        words = text.split()
+        words = re.findall(r"[А-Яа-яЁёA-Za-z-]+", text or "")
+        content_words = self.pos_tagger.get_content_words(words)
         unknown = []
-        for w in words:
-            clean = w.strip(".,!?():;\"'-").lower()
-            if len(clean) < 3 or clean in STOP_WORDS:
+        seen = set()
+        for word in content_words:
+            clean = word.lower()
+            lemma = self._lemmatize_word(clean)
+            key = normalize(lemma)
+            if len(key) < 3 or clean in STOP_WORDS or key in STOP_WORDS or key in seen:
                 continue
-            if self.causal.is_axiom(clean):
-                continue
-            forms = {normalize(clean), normalize(self._lemmatize_word(clean))}
-            if not any(self.db.fetchone("SELECT 1 FROM graph_nodes WHERE LOWER(node_id) = ?", (f,))
-                       for f in forms):
-                unknown.append(clean)
+            seen.add(key)
+            if not self._is_known_word(clean):
+                unknown.append(lemma)
         return unknown
 
     def _lemmatize_word(self, word: str) -> str:
@@ -701,6 +702,13 @@ class EchoCore:
         mind = getattr(self, "mind", None)
         if mind is None or self._teaching_by_ai:
             return self._understand_and_respond(user_text)
+        # Ответ на вопрос Эхо о незнакомом слове должен попасть в PendingTeach,
+        # а новая неизвестная лексема — не потеряться из-за раннего ответа Mind.
+        if self.dialogue_controller.pending_teach.is_active():
+            return self._understand_and_respond(user_text)
+        unknown_word = self._find_unknown_word(user_text)
+        if unknown_word:
+            return self._understand_and_respond(user_text, unknown_word=unknown_word)
         try:
             mind.begin(user_text)
             early = mind.perceive(user_text)
@@ -734,12 +742,18 @@ class EchoCore:
         if mind is not None:
             mind.note(mechanism, claims, detail)
 
-    def _understand_and_respond(self, user_text: str) -> str:
-        """Сначала понять (кто, о ком, что делает, как это оценить), потом отвечать.
-        Что понимание не разобрало, уходит в обычный конвейер (_respond)."""
+    def _understand_and_respond(self, user_text: str, unknown_word: str = None) -> str:
+        """Сначала понять реплику, затем ответить; неизвестные слова не теряются,
+        даже если основной речевой разбор успешно обработал предложение."""
         u = getattr(self, "understanding", None)
         if self._teaching_by_ai or u is None:
             return self._respond(user_text)
+        # Активное объяснение — отдельный диалоговый контекст. Не даём Understanding
+        # перехватить ответ до того, как его обработает PendingTeach.
+        if self.dialogue_controller.pending_teach.is_active():
+            return self._respond(user_text)
+        if unknown_word is None:
+            unknown_word = self._find_unknown_word(user_text)
         self._current_user_text = user_text.strip()
         text = u.resolve(user_text)
         try:
@@ -748,30 +762,46 @@ class EchoCore:
             self.logger.error(f"[Понимание] {e}", exc_info=True)
             reply, rest = None, None
         if reply and not rest:
+            if unknown_word:
+                reply = self._append_unknown_word_question(user_text, reply, unknown_word)
             self.memory.remember_episode(user_text, reply, importance=0.6)
             self._safe_post(text, reply)
             return reply
         # Не склеиваем необработанные предложения обратно в одну реплику:
-        # иначе речевой акт первого предложения может изменить обработку второго
-        # (например, мнение в начале блокирует факт в конце).
+        # иначе речевой акт первого предложения может изменить обработку второго.
         fallback_texts = [
             part.strip() for part in re.split(r"(?<=[.!?;])\s+", rest or text)
             if part.strip()
         ]
         fallback_replies = []
-        for fallback_text in fallback_texts:
-            fallback_response = self._respond(fallback_text)
-            try:
-                fallback_response = u.repair(fallback_text, fallback_response)
-            except Exception as e:
-                self.logger.error(f"[Понимание] repair: {e}")
-            fallback_replies.append(fallback_response)
+        self._defer_unknown_word_prompt = bool(unknown_word)
+        try:
+            for fallback_text in fallback_texts:
+                fallback_response = self._respond(fallback_text)
+                try:
+                    fallback_response = u.repair(fallback_text, fallback_response)
+                except Exception as e:
+                    self.logger.error(f"[Понимание] repair: {e}")
+                fallback_replies.append(fallback_response)
+        finally:
+            self._defer_unknown_word_prompt = False
         response = " ".join(fallback_replies)
         if reply:
             body = response.split("]", 1)[1].strip() if response.startswith("[") and "]" in response[:16] else response
             response = reply + (" " + body if body else "")
+        if unknown_word:
+            response = self._append_unknown_word_question(user_text, response, unknown_word)
         self._safe_post(text, response)
         return response
+
+    def _append_unknown_word_question(self, user_text: str, response: str, word: str) -> str:
+        """Добавляет один учебный вопрос к обычному ответу, не заменяя сам ответ."""
+        if not word or self.dialogue_controller.pending_teach.is_active():
+            return response
+        self.dialogue_controller.pending_teach.start_teaching(word)
+        self._note("ask_unknown", detail=word)
+        question = self.curiosity_engine.compose_unknown_word_question(word)
+        return f"{response.strip()} {question}".strip()
 
     def _safe_post(self, text: str, response: str):
         try:
@@ -1096,7 +1126,8 @@ class EchoCore:
                 search_result = self._semantic_search(user_text)
 
         frame_is_empty = not (frame and (frame.get("action") or (frame.get("actor") and frame.get("object"))))
-        if frame_is_empty and not self.is_greeting(user_text) and not search_result:
+        if (frame_is_empty and not self.is_greeting(user_text) and not search_result
+                and not getattr(self, "_defer_unknown_word_prompt", False)):
             unknown = self._find_unknown_word(user_text)
             if unknown:
                 question = self.curiosity_engine.compose_unknown_word_question(unknown)
@@ -1327,45 +1358,75 @@ class EchoCore:
                 f"{conclusion.get('source')} -> {conclusion.get('target')}, статус={status}"
             )
 
+    def _is_known_word(self, word: str) -> bool:
+        """Слово известно, если оно есть в языковом ядре или участвует в сохранённом знании.
+        Само по себе случайное наличие записи в graph_nodes больше не считается достаточным."""
+        clean = (word or "").strip(".,!?():;\"'-").lower()
+        if not clean:
+            return False
+        lemma = self._lemmatize_word(clean)
+        forms = {normalize(clean), normalize(lemma), normalize(stem(clean)), normalize(stem(lemma))}
+        forms.discard("")
+        if any(self.causal.is_axiom(form) for form in forms):
+            return True
+
+        kernel = set()
+        for dictionary in (
+            getattr(self.conceptual, "kernel_symbols", {}),
+            getattr(self.conceptual, "kernel_actions", {}),
+            getattr(self.conceptual, "kernel_states", {}),
+        ):
+            for value in dictionary.keys():
+                value_norm = normalize(value)
+                kernel.add(value_norm)
+                kernel.add(normalize(self._lemmatize_word(value_norm)))
+        if forms & kernel:
+            return True
+
+        for form in forms:
+            if self.db.fetchone(
+                "SELECT 1 FROM causal_edges WHERE LOWER(source_concept) = ? OR LOWER(target_concept) = ? LIMIT 1",
+                (form, form),
+            ):
+                return True
+            if self.db.fetchone(
+                "SELECT 1 FROM graph_edges WHERE LOWER(source_node_id) = ? OR LOWER(target_node_id) = ? LIMIT 1",
+                (form, form),
+            ):
+                return True
+            if self.db.fetchone(
+                "SELECT 1 FROM graph_nodes WHERE LOWER(node_id) = ? AND node_type IN ('concept', 'symbol', 'action', 'state', 'property') LIMIT 1",
+                (form,),
+            ):
+                return True
+        return False
+
     def _find_unknown_word(self, user_text: str) -> Optional[str]:
         if not user_text or not user_text.strip():
             return None
-        words = user_text.split()
-        if not words:
+        if self.is_greeting(user_text):
             return None
-        content_words = self.pos_tagger.get_content_words(words)
-        if not content_words:
-            return None
-        kernel = set()
-        for d in (getattr(self.conceptual, "kernel_symbols", {}),
-                  getattr(self.conceptual, "kernel_actions", {}),
-                  getattr(self.conceptual, "kernel_states", {})):
-            kernel.update(k.lower() for k in d.keys())
-        candidates = sorted((w.strip(".,!?():;\"'-") for w in content_words), key=lambda w: len(w), reverse=True)
-        for word in candidates:
-            w = word.lower()
-            w_stemmed = stem(w)
-            if len(w_stemmed) < 3:
-                continue
-            if w in kernel or w_stemmed in kernel:
-                continue
-            if w in STOP_WORDS:
-                continue
-            # Проверка по точному совпадению
-            if self.db.fetchone("SELECT 1 FROM graph_nodes WHERE LOWER(node_id) = ? LIMIT 1", (normalize(w),)):
-                continue
-            # Проверка по лемме
+        # Не превращаем короткий социальный вопрос «как дела?» в урок лексики.
+        understanding = getattr(self, "understanding", None)
+        if understanding is not None:
             try:
-                morph = _get_morph()
-                lemma = morph.parse(w)[0].normal_form
-                if lemma != w and self.db.fetchone("SELECT 1 FROM graph_nodes WHERE LOWER(node_id) = ? LIMIT 1", (normalize(lemma),)):
-                    continue
+                if understanding.means(user_text.strip().lower()) == "вопрос о делах":
+                    return None
             except Exception:
                 pass
-            # Проверка по стеммеру
-            if self.db.fetchone("SELECT 1 FROM graph_nodes WHERE LOWER(node_id) = ? LIMIT 1", (w_stemmed,)):
+        skill_name, _ = self.skills.parse_command(user_text)
+        if skill_name:
+            return None
+        words = re.findall(r"[А-Яа-яЁёA-Za-z-]+", user_text)
+        content_words = self.pos_tagger.get_content_words(words)
+        for word in content_words:
+            clean = word.strip(".,!?():;\"'-").lower()
+            lemma = self._lemmatize_word(clean)
+            key = normalize(lemma)
+            if len(key) < 3 or clean in STOP_WORDS or key in STOP_WORDS:
                 continue
-            return word
+            if not self._is_known_word(clean):
+                return lemma
         return None
 
     def _build_answer_from_facts(self, concept: str) -> Optional[str]:
