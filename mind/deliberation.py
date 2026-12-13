@@ -86,6 +86,69 @@ class Deliberation:
                 out.append(m)
         return out[:3]
 
+    # ─── Разбор диалогового ответа ───────────────────────────────
+    def think_dialogue(self, user_text: str, reply: str, action) -> Dict:
+        """Проверяет не факты, а ход разговора: что от меня ждут и каким путём я ответила.
+
+        Это начальный общий контур. Он фиксирует реальные признаки фразы и
+        выбранный механизм, но не изображает проверку смысла там, где её пока нет.
+        """
+        thoughts: List[str] = []
+        u = getattr(self.core, "understanding", None)
+        frame = None
+        reply_frame = None
+        if u is not None:
+            try:
+                frame = u.sem.parser.parse(user_text)
+                reply_frame = u.sem.parser.parse(reply)
+            except Exception:
+                frame = reply_frame = None
+
+        if frame is None:
+            thoughts.append("Не удалось построить смысловую рамку реплики; не буду приписывать ей точное намерение.")
+        elif frame.act == "question":
+            target = frame.subj.lemma if frame.subj and frame.subj.lemma else ""
+            if frame.obj and frame.obj.lemma:
+                target = (target + " " + frame.obj.lemma).strip()
+            detail = ", ".join(x for x in (frame.wh, frame.wh_role, frame.pred, target) if x)
+            thoughts.append("Это вопрос собеседника" + (f" ({detail})" if detail else "") + ". Сначала нужно понять, на какую часть вопроса отвечать.")
+        elif frame.act == "command":
+            detail = ", ".join(x for x in (frame.pred, frame.xcomp) if x)
+            thoughts.append("Это просьба или команда" + (f" ({detail})" if detail else "") + ". Нужно отличить требуемое действие от простого обсуждения.")
+        else:
+            detail = ", ".join(x for x in (frame.subj.lemma if frame.subj else "", frame.pred) if x)
+            thoughts.append("Это сообщение или утверждение" + (f" ({detail})" if detail else "") + ". Не следует автоматически превращать его в вопрос или учебное задание.")
+
+        history = list(getattr(u, "history", []) or []) if u is not None else []
+        if history:
+            thoughts.append(f"В рабочем контексте есть {len(history)} недавних реплик; их нужно учитывать, если нынешняя фраза зависит от предыдущей.")
+        else:
+            thoughts.append("В доступной истории Understanding нет предыдущих реплик; неоднозначные ссылки нельзя уверенно разрешать по контексту.")
+
+        mechanism = action.mechanism
+        description = MECHANISMS.get(mechanism, ("answer", "неизвестный механизм"))[1]
+        thoughts.append(f"Фактически выбранный путь ответа: {description}.")
+        if mechanism == "admit":
+            thoughts.append("Я не нашла достаточной опоры для ответа; лучше признать пробел, чем выдумывать содержание.")
+        elif mechanism in ("ask_unknown", "plan"):
+            thoughts.append("Я выбрала уточнение или пошаговое продолжение, а не выдачу неподтверждённого факта.")
+        elif mechanism == "social":
+            thoughts.append("Я распознала социальный жест; ответ должен учитывать его значение и состояние собеседника.")
+        elif action.claims:
+            thoughts.append("В ответе есть проверяемые утверждения; для них нужна отдельная проверка происхождения и связей.")
+        else:
+            thoughts.append("В ответе нет выделенных проверяемых утверждений; фактическую уверенность пока оценить нечем.")
+
+        if not (reply or "").strip():
+            thoughts.append("Ответ пустой: ход нельзя считать завершённым.")
+        elif reply_frame is not None and reply_frame.act == "question":
+            thoughts.append("Моя реплика сама содержит вопрос; это может быть уточнение или приглашение продолжить разговор, а не прямой ответ.")
+        else:
+            thoughts.append("Сформирована содержательная реплика; её фактическая проверка не подменяет проверку того, насколько она отвечает собеседнику.")
+
+        return {"thoughts": thoughts, "mode": "dialogue_review", "frame": frame,
+                "reply_frame": reply_frame, "history_size": len(history)}
+
     # ─── Сам внутренний диалог ──────────────────────────────────
     def think(self, claims: List[Dict]) -> Dict:
         thoughts: List[str] = []
