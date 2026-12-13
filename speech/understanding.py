@@ -512,6 +512,8 @@ class Understanding:
         mind = getattr(self.core, "mind", None)
         mark = mind.mark() if mind else 0
         r = self._interpret_inner(f, text)
+        if r is not None and mind and f.act == "statement":
+            r = mind.shape_learning_reply(f, text, r)
         if r is not None and mind and not mind.noted_since(mark):
             mind.note("learning" if f.act == "statement" else "core")
         return r
