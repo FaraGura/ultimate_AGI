@@ -38,6 +38,7 @@ class SelfModel:
         self.goal_manager = goal_manager
         self.episodic_memory = episodic_memory
         self.persons = persons
+        self.time_sense = time_sense
         self._lock = RLock()
         self.db.execute(
             """CREATE TABLE IF NOT EXISTS self_model_state (
