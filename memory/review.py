@@ -229,6 +229,18 @@ class MemoryReview:
 
         if self_model is not None:
             try:
+                causal_reflections = self_model.reflect_on_causal_evidence()
+                for item in causal_reflections:
+                    parts.append(
+                        item["interpretation"] + " "
+                        "Это кандидатное объяснение, опирающееся на ранее сохранённую связь. "
+                        "Альтернативные причины и условия пока не проверены."
+                    )
+            except Exception as e:
+                self.core.logger.error(f"[Review] причинное осмысление: {e}")
+
+        if self_model is not None:
+            try:
                 followups = self_model.collect_sleep_followups()
                 if followups:
                     parts.append(
