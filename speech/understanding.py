@@ -464,11 +464,24 @@ class Understanding:
             except Exception:
                 continue
 
-            case = {
+            # Падеж некоторых форм определяется предлогом:
+            # «о нём», «к нему», «с ним», «у него», «про него».
+            before = text[:match.start()]
+            previous_word = re.findall(r"[А-Яа-яЁё-]+", before.lower())
+            prep = previous_word[-1] if previous_word else ""
+            prep_case = {
+                "про": "accs", "на": "accs", "за": "accs", "через": "accs",
+                "о": "loct", "об": "loct", "обо": "loct", "в": "loct", "при": "loct",
+                "у": "gent", "от": "gent", "для": "gent", "без": "gent",
+                "из": "gent", "около": "gent", "возле": "gent",
+                "к": "datv", "ко": "datv", "по": "datv",
+                "с": "ablt", "со": "ablt", "над": "ablt", "под": "ablt", "перед": "ablt",
+            }
+            case = prep_case.get(prep) or {
                 "его": "accs", "него": "gent", "неё": "gent", "нее": "gent",
                 "ему": "datv", "нему": "datv", "ей": "datv", "ней": "datv",
-                "им": "datv", "ним": "ablt", "ними": "ablt", "них": "gent",
-                "нём": "loct", "нем": "loct",
+                "им": "datv", "их": "accs", "ним": "ablt", "ними": "ablt",
+                "них": "gent", "нём": "loct", "нем": "loct",
             }.get(pronoun)
             if pronoun in ("он", "она", "оно", "они"):
                 replacement = self._form(target, "plur", "nomn") if pronoun == "они" else (
