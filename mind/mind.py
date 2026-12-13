@@ -257,6 +257,40 @@ class Mind:
         end = aw._say(c["s"], c["rel"], c["o"], bool(c["verdict"]))
         return f"[ПОНИМАНИЕ] Объясню по шагам. {steps} Значит, {end}. Какой шаг непонятен?"
 
+    def shape_learning_reply(self, frame, source_text: str, reply: str) -> str:
+        """Применяет выбранный до ответа речевой акт к подтверждённому смыслу.
+
+        Не меняет сохранение знаний и не придумывает позицию собеседника.
+        Пока исполняется только безопасное смысловое продолжение: краткое
+        переформулирование реально построенных семантических пропозиций.
+        """
+        plan = getattr(self, "response_plan", None) or {}
+        strategy = plan.get("strategy")
+        if strategy != "continue" or strip_tag(reply).strip().lower() != "поняла.":
+            return reply
+        u = self.u
+        if u is None or frame is None:
+            return reply
+        try:
+            props = u.sem.props(frame)
+            rendered = []
+            for prop in props:
+                phrase = u.sem.say(prop).strip()
+                if phrase and phrase not in rendered:
+                    rendered.append(phrase)
+            if not rendered:
+                return reply
+            # Не превращаем многофактную реплику в длинный машинный пересказ.
+            # Берём только смысловую опору, которую реально извлёк парсер.
+            statement = rendered[0]
+            plan["applied_strategy"] = "continue"
+            plan["response_act"] = "semantic_reflection"
+            plan["response_evidence"] = statement[:240]
+            return "[ПОНИМАНИЕ] То есть, " + statement + "."
+        except Exception as exc:
+            self.core.logger.debug(f"[Разум] применение стратегии продолжения: {exc}")
+            return reply
+
     # ─── Ответ готов: последствия, раздумье, журнал ─────────────
     def finish(self, text: str, reply: str) -> str:
         a = self.current
