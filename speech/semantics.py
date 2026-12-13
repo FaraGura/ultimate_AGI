@@ -366,6 +366,37 @@ class Semantics:
             return "prediction", u._what_if(text)
         if wh == "почему":
             return "causal", u._why(text)
+        # «Когда это произошло?» — ищем сохранённые экземпляры событий и
+        # наблюдений. Время записи не подменяет время самого события.
+        if wh == "когда" and f.subj is not None:
+            clock = getattr(self.core, "time_sense", None)
+            subject = self.node(f.subj) or getattr(f.subj, "lemma", "")
+            if clock is not None and subject:
+                occurrences = clock.recent_occurrences(
+                    subject=subject,
+                    action=f.pred if f.pred and f.pred not in ("быть", "есть") else None,
+                    limit=12,
+                )
+                observations = clock.find_observations(subject=subject, limit=12)
+                records = []
+                for item in occurrences:
+                    if item.get("occurred_at"):
+                        records.append((item["occurred_at"], item.get("status", "reported"),
+                                        item.get("source", ""), item.get("action", "")))
+                for item in observations:
+                    records.append((item["occurred_at"], item.get("status", "reported"),
+                                    item.get("source", ""), item.get("predicate", "")))
+                records.sort(key=lambda item: item[0], reverse=True)
+                if records:
+                    stamp, status, source, event = records[0]
+                    try:
+                        local_stamp = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone()
+                        shown = local_stamp.strftime("%d.%m.%Y в %H:%M")
+                    except (TypeError, ValueError):
+                        shown = stamp
+                    certainty = "зафиксировано наблюдение" if status == "observed" else "сохранено сообщение"
+                    return "temporal", f"Временная память: {certainty} о «{event or f.pred or subject}» — {shown}. Источник: {source or 'не указан'}."
+                return "temporal", f"У меня пока нет сохранённого времени события, связанного с «{subject}»."
         # «Какая кошка?», «Какие свойства у металла?» — запрос свойств
         # конкретного понятия. Берём только действующие факты из Awareness,
         # чтобы не возвращать отвергнутые или неподтверждённые записи.
