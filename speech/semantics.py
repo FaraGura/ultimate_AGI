@@ -148,10 +148,12 @@ class Semantics:
                 holder = self.node(ref)
                 if not holder:
                     continue
-                for modifier in getattr(ref, "mods", []) or []:
-                    key = (holder, modifier)
+                modifiers = getattr(ref, "mods", []) or []
+                modifier_negation = getattr(ref, "mods_negated", []) or []
+                for index, modifier in enumerate(modifiers):
+                    key = (holder, modifier, bool(modifier_negation[index]) if index < len(modifier_negation) else False)
                     if key not in seen_modifiers:
-                        out.append(Prop(holder, "HAS_PROPERTY", modifier, neg=neg))
+                        out.append(Prop(holder, "HAS_PROPERTY", modifier, neg=key[2]))
                         seen_modifiers.add(key)
         if f.deictic and not f.pred and f.subj is not None and (f.subj.kind == "person" or (
                 self.u.persons and f.subj.surface.capitalize() in self._names())) and f.nominal is None:
