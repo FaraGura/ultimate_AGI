@@ -557,6 +557,8 @@ class Understanding:
         discourse_focus = None
         self._dialogue_turn += 1
         for sentence_index, (clauses, suffix, sentence_act) in enumerate(sentence_entries):
+            # Запятые могут разделять части одного описания, а не независимые
+            # утверждения. Разбираем их последовательно, сохраняя общий фокус.
             remaining = [
                 clause for clause_index, clause in enumerate(clauses)
                 if (sentence_index, clause_index) not in consumed
@@ -564,24 +566,35 @@ class Understanding:
             ]
             if not remaining:
                 continue
-            clause_text = ", ".join(remaining)
-            clause_text = clause_text.rstrip()
-            if suffix:
-                clause_text += suffix
-            # Каждое предложение разрешает местоимения после предыдущих:
-            # сущности первой фразы становятся доступными второй, третьей и т.д.
-            resolved_clause = self.resolve(clause_text)
-            parsed_frame = self.sem.parser.parse(resolved_clause)
-            # Короткое продолжение без выраженного подлежащего («ну и рычит громче»)
-            # наследует тему текущего описания, но только при явной связке-продолжении.
-            if (parsed_frame.subj is None and parsed_frame.pred
-                    and re.match(r"^\\s*(?:ну\\s+и|и\\s+ещ[её]|а\\s+ещ[её])\\b", clause_text.lower())
-                    and discourse_focus is not None):
-                parsed_frame.subj = discourse_focus
-            self._remember_frame_referents(parsed_frame)
-            if parsed_frame.subj is not None and getattr(parsed_frame.subj, "kind", None) in ("thing", "person"):
-                discourse_focus = parsed_frame.subj
-            frames.append((parsed_frame, resolved_clause, sentence_act))
+            for clause_index, clause in enumerate(remaining):
+                clause_text = clause.strip()
+                if clause_index == len(remaining) - 1 and suffix:
+                    clause_text += suffix
+                # Сначала восстанавливаем местоимения из текущего контекста.
+                resolved_clause = self.resolve(clause_text)
+                parsed_frame = self.sem.parser.parse(resolved_clause)
+                # Эллиптическая часть описания («только больше», «ну и рычит»)
+                # наследует предмет описания, но самостоятельное новое подлежащее
+                # никогда не подменяется прежним фокусом.
+                continuation = re.match(
+                    r"^\\s*(?:ну\\s+и|и\\s+ещ[её]|а\\s+ещ[её]|только|и)\\b",
+                    clause_text.lower(),
+                )
+                if (parsed_frame.subj is None and discourse_focus is not None
+                        and continuation
+                        and (parsed_frame.pred or parsed_frame.nominal
+                             or parsed_frame.nominal_properties or parsed_frame.adjuncts
+                             or parsed_frame.adj)):
+                    parsed_frame.subj = discourse_focus
+                self._remember_frame_referents(parsed_frame)
+                if parsed_frame.subj is not None and getattr(parsed_frame.subj, "kind", None) in ("thing", "person"):
+                    discourse_focus = parsed_frame.subj
+                # Именная фраза, вводящая тему («А лев»), задаёт фокус,
+                # но сама по себе не является завершённым утверждением.
+                if (parsed_frame.pred or parsed_frame.nominal or parsed_frame.nominal_properties
+                        or parsed_frame.adjuncts or parsed_frame.wh
+                        or parsed_frame.act in ("question", "command")):
+                    frames.append((parsed_frame, resolved_clause, sentence_act))
 
         replies, leftovers = [], []
         for fr, ct, frame_act in frames:
