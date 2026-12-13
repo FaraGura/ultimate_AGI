@@ -533,6 +533,12 @@ class Understanding:
             r = mind.reflect(f, text)
             if r is not None:
                 return r
+        # «бы» выражает возможное/желаемое, а не свершившееся.
+        # Не превращаем «я бы пошёл» или «это могло бы случиться» в факт;
+        # реплика остаётся в эпизоде разговора для последующего уточнения.
+        if getattr(f, "mood", "indicative") == "conditional":
+            self.core._note("dialogue", detail="conditional_statement")
+            return None
         if f.act in ("question", "command"):
             r = sem.answer(f, text)
             if r is None and f.sub.get("condition") is not None and re.search(r"\b(значит|означает)\b", text.lower()):
