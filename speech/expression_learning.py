@@ -142,7 +142,7 @@ class ExpressionLearning:
             form = self._form(frame, text)
             meaning_json = self._json(meaning)
             meaning_key = self._json(meaning)
-            self.db.execute(
+            cursor = self.db.execute(
                 """INSERT INTO speech_realizations
                    (occurred_at, source, author, source_ref, text, meaning_key,
                     meaning_json, form_json, action_id)
@@ -150,8 +150,7 @@ class ExpressionLearning:
                 (time.time(), source, str(author or ""), str(source_ref or ""),
                  text, meaning_key, meaning_json, self._json(form), action_id)
             )
-            row = self.db.fetchone("SELECT last_insert_rowid()")
-            return int(row[0]) if row else None
+            return int(cursor.lastrowid) if cursor.lastrowid is not None else None
         except Exception as exc:
             logger = getattr(self.core, "logger", None)
             if logger:
