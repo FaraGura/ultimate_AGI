@@ -556,7 +556,7 @@ class Understanding:
                 occurred_at = temporal["anchor_utc"]
                 occurred_until = temporal.get("interval_end_utc")
                 precision = temporal.get("precision", "moment")
-                allowed_relations = {"EVENT", "STATE", "HAS_PROPERTY", "LOCATED_IN"}
+                allowed_relations = {"EVENT", "PROCESS", "STATE", "HAS_PROPERTY", "LOCATED_IN"}
             elif temporal is None and f.tense == "past":
                 # The event is known to have happened, but its calendar instant
                 # is unknown. Preserve the occurrence without fabricating a time.
@@ -564,6 +564,13 @@ class Understanding:
                 occurred_until = None
                 precision = "unknown"
                 allowed_relations = {"EVENT"}
+            elif temporal is None and f.tense == "pres":
+                # Настоящий глагол — сообщение о процессе в момент речи.
+                # Это не утверждение о способности и не доказательство датированного начала.
+                occurred_at = self.temporal_reasoner.time_sense.now()["utc"]
+                occurred_until = None
+                precision = "moment"
+                allowed_relations = {"PROCESS", "STATE"}
             elif temporal is None:
                 occurred_at = None
                 occurred_until = None
@@ -580,7 +587,7 @@ class Understanding:
                 for prop in props:
                     if prop.rel not in allowed_relations:
                         continue
-                    if prop.rel == "EVENT":
+                    if prop.rel in ("EVENT", "PROCESS"):
                         self.temporal_reasoner.time_sense.record_occurrence(
                             subject=prop.s,
                             action=prop.o or "",
