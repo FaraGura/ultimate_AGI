@@ -1406,6 +1406,12 @@ class EchoCore:
             return None
         if self.is_greeting(user_text):
             return None
+        try:
+            act = self.episode_builder.speech_act.classify(user_text)
+            if act in ("GREETING", "CONFIRMATION", "DENIAL"):
+                return None
+        except Exception:
+            pass
         # Не превращаем короткий социальный вопрос «как дела?» в урок лексики.
         understanding = getattr(self, "understanding", None)
         if understanding is not None:
