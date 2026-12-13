@@ -714,6 +714,8 @@ class Understanding:
             self.core._note("causal_learning")
             return self._causal_statement(text, f)
 
+        future_temporal_claim = False
+        future_hypothesis_stored = False
         # Временные утверждения превращаем не только в текстовые события,
         # но и в типизированные записи: объект -> отношение/состояние -> значение.
         # Будущее не записываем как свершившийся факт; гипотезы получат отдельный статус.
@@ -735,6 +737,7 @@ class Understanding:
             elif temporal and temporal["direction"] == "future":
                 # Будущее сохраняется как проверяемое ожидание, а не как факт.
                 # Это позволяет позже сопоставить прогноз с наблюдаемым исходом.
+                future_temporal_claim = True
                 occurred_at = temporal["anchor_utc"]
                 occurred_until = temporal.get("interval_end_utc")
                 precision = temporal.get("precision", "moment")
@@ -772,7 +775,7 @@ class Understanding:
                     if prop.rel not in allowed_relations:
                         continue
                     if prop.rel in ("EVENT", "PROCESS"):
-                        self.temporal_reasoner.time_sense.record_occurrence(
+                        saved = self.temporal_reasoner.time_sense.record_occurrence(
                             subject=prop.s,
                             action=prop.o or "",
                             object=prop.extra.get("object") or "",
@@ -784,8 +787,10 @@ class Understanding:
                             status=temporal_status,
                             source_text=text,
                         )
+                        if future_temporal_claim and saved:
+                            future_hypothesis_stored = True
                         continue
-                    self.temporal_reasoner.time_sense.record_observation(
+                    saved = self.temporal_reasoner.time_sense.record_observation(
                         subject=prop.s,
                         predicate=prop.rel,
                         value=prop.o or "",
@@ -798,6 +803,8 @@ class Understanding:
                         source_text=text,
                         polarity=not prop.neg,
                     )
+                    if future_temporal_claim and saved:
+                        future_hypothesis_stored = True
                 if (temporal and temporal["direction"] in ("past", "present")
                         and temporal["precision"] != "day"):
                     self.temporal_reasoner.time_sense.record_event(
@@ -811,6 +818,13 @@ class Understanding:
             event_reply = self._episode_statement(text)
             if event_reply is not None:
                 return event_reply
+
+        # Прогноз не должен одновременно попадать в обычный граф как
+        # безвременное знание: иначе запрос о будущем может получить его как факт.
+        if future_temporal_claim:
+            if future_hypothesis_stored:
+                return self._done("Сохранила это как ожидание на указанное время. Пока не считаю его свершившимся фактом.")
+            return self._done("Я распознала указание на будущее, но пока не смогла выделить содержание для проверки.")
 
         return sem.learn(f, text)
 
