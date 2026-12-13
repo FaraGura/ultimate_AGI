@@ -327,6 +327,8 @@ class Understanding:
         """Учитывает участников реплики, даже если Mind перехватил её до handle()."""
         if not text or not self.morph:
             return
+        if self.persons:
+            self.persons.touch()
         self._dialogue_turn += 1
         for sentence in re.split(r"(?<=[.!?;])\s+", text.strip()):
             sentence = sentence.strip()
