@@ -331,8 +331,8 @@ class Semantics:
             u.affect.feel(+0.04, "я узнала новую причину")
             return f"Поняла причину: {u._say_cause(p.s, p.o)}."
         rel = ("NOT_" + p.rel) if p.neg and not p.rel.startswith("NOT_") else p.rel
-        if not self.is_person(p.s) and p.rel in ("IS_A", "CAN_DO", "LOCATED_IN"):
-            return None     # классификацию, способности и местоположение мира подтверждает общий механизм знаний
+        if not self.is_person(p.s) and p.rel in ("IS_A", "CAN_DO", "LOCATED_IN", "NEAR"):
+            return None     # классификацию, способности и пространственные отношения мира подтверждает общий механизм знаний
         # Наблюдаемое свойство конкретного объекта — самостоятельное знание.
         # Не отбрасываем его только потому, что субъект не является человеком:
         # «кошка пушистая», «пушистая кошка спит».
