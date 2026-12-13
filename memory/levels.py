@@ -89,6 +89,14 @@ class MemoryLevels:
         event_cols = [r[1] for r in self.db.fetchall("PRAGMA table_info(events)")]
         if "perspective" not in event_cols:
             self.db.execute("ALTER TABLE events ADD COLUMN perspective TEXT DEFAULT 'unknown'")
+        if "last_decay_at" not in event_cols:
+            self.db.execute("ALTER TABLE events ADD COLUMN last_decay_at REAL")
+        # Для старых событий начинаем отсчёт с момента миграции:
+        # не применяем задним числом многократное ослабление.
+        self.db.execute(
+            "UPDATE events SET last_decay_at=? WHERE last_decay_at IS NULL",
+            (time.time(),)
+        )
         # Один ход диалога может повторно пройти через обработчик при повторной
         # маршрутизации. ID хода делает такую запись идемпотентной; старые строки
         # остаются без ID и не требуют разрушительной миграции.
@@ -464,9 +472,23 @@ class MemoryLevels:
                     (actor, action, obj)
                 )
         self.core._last_statement = None
-        # угасание: каждый сон ослабляет эпизоды, кроме недавно вспоминавшихся
-        self.db.execute("UPDATE events SET strength = strength * 0.9 WHERE consolidated=0")
-        cutoff = time.time() - 30 * 86400
+        # Угасание привязано ко времени, а не к числу запусков сна.
+        # 0.9 за сутки: повторный запуск сна через минуту почти не меняет силу.
+        now = time.time()
+        decay_rows = self.db.fetchall(
+            "SELECT id, strength, last_decay_at FROM events WHERE consolidated=0"
+        )
+        for event_id, strength, last_decay_at in decay_rows:
+            previous = float(last_decay_at or now)
+            elapsed_days = max(0.0, (now - previous) / 86400.0)
+            if elapsed_days <= 0:
+                continue
+            decayed = max(0.0, float(strength or 0.0) * (0.9 ** elapsed_days))
+            self.db.execute(
+                "UPDATE events SET strength=?, last_decay_at=? WHERE id=? AND consolidated=0",
+                (decayed, now, event_id)
+            )
+        cutoff = now - 30 * 86400
         cur = self.db.fetchall("SELECT id FROM events WHERE strength < 0.3 AND created < ? AND consolidated=0", (cutoff,))
         for (eid,) in cur:
             self.db.execute("UPDATE events SET consolidated=2 WHERE id=?", (eid,))   # 2 = угасло (не удалено)
