@@ -202,6 +202,17 @@ class Semantics:
         if f.copula and f.nominal is not None:
             nom = f.nominal
             holder = subj or (self.speaker if (f.subj is None and nom.name) else None)
+            # «X как Y» — сравнение, а не утверждение «X является Y».
+            # Сохраняем отношение сходства отдельно, не записывая ложную
+            # классификацию вроде «лев IS_A кошка».
+            comparison = re.search(r"\\bкак\\s+([а-яё-]+)", (f.raw or "").lower())
+            if comparison and holder:
+                candidate = comparison.group(1)
+                parsed = self.morph.parse(candidate)[:3] if self.morph else []
+                noun = next((item for item in parsed if item.tag.POS == "NOUN"), None)
+                if noun is not None:
+                    out.append(Prop(holder, "SIMILAR_TO", noun.normal_form))
+                    return out
             if nom.name or (self.u.persons and nom.surface.capitalize() in self._names()):
                 if holder in (self.speaker,) or holder is None or (f.subj and f.subj.kind == "speaker"):
                     out.append(Prop(self.speaker, "IDENTITY", nom.surface.capitalize() if nom.surface else nom.lemma,
