@@ -769,7 +769,7 @@ class Understanding:
                             occurred_until=occurred_until,
                             time_precision=precision,
                             source="user_statement",
-                            confidence=0.65,
+                            confidence=0.85,
                             status="reported",
                             source_text=text,
                         )
@@ -782,7 +782,7 @@ class Understanding:
                         occurred_until=occurred_until,
                         time_precision=precision,
                         source="user_statement",
-                        confidence=0.65,
+                        confidence=0.85,
                         status="reported",
                         source_text=text,
                         polarity=not prop.neg,
