@@ -541,6 +541,7 @@ class Understanding:
         # Иначе два простых предложения с одинаковым речевым актом склеиваются
         # в один текст, а Parser видит только одну из пропозиций.
         frames = []
+        discourse_focus = None
         self._dialogue_turn += 1
         for sentence_index, (clauses, suffix, sentence_act) in enumerate(sentence_entries):
             remaining = [
@@ -554,9 +555,20 @@ class Understanding:
             clause_text = clause_text.rstrip()
             if suffix:
                 clause_text += suffix
-            parsed_frame = self.sem.parser.parse(clause_text)
+            # Каждое предложение разрешает местоимения после предыдущих:
+            # сущности первой фразы становятся доступными второй, третьей и т.д.
+            resolved_clause = self.resolve(clause_text)
+            parsed_frame = self.sem.parser.parse(resolved_clause)
+            # Короткое продолжение без выраженного подлежащего («ну и рычит громче»)
+            # наследует тему текущего описания, но только при явной связке-продолжении.
+            if (parsed_frame.subj is None and parsed_frame.pred
+                    and re.match(r"^\\s*(?:ну\\s+и|и\\s+ещ[её]|а\\s+ещ[её])\\b", clause_text.lower())
+                    and discourse_focus is not None):
+                parsed_frame.subj = discourse_focus
             self._remember_frame_referents(parsed_frame)
-            frames.append((parsed_frame, clause_text, sentence_act))
+            if parsed_frame.subj is not None and getattr(parsed_frame.subj, "kind", None) in ("thing", "person"):
+                discourse_focus = parsed_frame.subj
+            frames.append((parsed_frame, resolved_clause, sentence_act))
 
         replies, leftovers = [], []
         for fr, ct, frame_act in frames:
