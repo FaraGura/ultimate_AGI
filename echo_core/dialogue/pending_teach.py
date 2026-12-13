@@ -80,8 +80,19 @@ class PendingTeach:
             if self._matches_concept(item.get("subject", ""), concept)
         ]
 
+        # Допускаем обычную словарную форму «понятие — определение» без слова «это».
+        if not matched:
+            dash_definition = re.match(
+                r"^\s*(.+?)(?:\s*[—–]\s*|\s+-\s+)(.+?)\s*[.!?]?\s*$", user_text
+            )
+            if dash_definition and self._matches_concept(dash_definition.group(1), concept):
+                matched = [{
+                    "subject": dash_definition.group(1).strip(),
+                    "relation": "IS_A",
+                    "object": dash_definition.group(2).strip(),
+                }]
+
         if matched:
-            self._pending_concept = None
             saved = []
             for extracted in matched:
                 fact = self.core._learn_fact(extracted["subject"], extracted["relation"],
@@ -89,13 +100,16 @@ class PendingTeach:
                 if fact:
                     saved.append(fact)
             if saved:
+                # Снимаем ожидание только после успешной записи знания.
+                self._pending_concept = None
                 self.core._last_statement = dict(saved[0])
                 text = "; ".join(self.core._fact_to_text(f) for f in saved)
                 return self._continue_or_finish(
                     user_text, f"[DUL] Я запомнила: {text}.",
                     taught={concept} | {f["source"] for f in saved}
                 )
-            return f"[DUL] Не получилось сохранить объяснение «{concept}»."
+            # Не теряем контекст обучения: пользователь может дать другое объяснение.
+            return f"[DUL] Не получилось сохранить объяснение «{concept}». Попробуй сформулировать иначе."
 
         # «Это растение» может быть ответом-фрагментом на только что заданный вопрос.
         # Связываем указательное "это" с ожидаемым понятием через Frame, а не шаблон фразы.
@@ -108,14 +122,14 @@ class PendingTeach:
                 definition = referent.lemma if referent is not None else None
                 if not definition:
                     return None
-                self._pending_concept = None
                 if self.core._capture_object_teaching(concept, definition):
+                    self._pending_concept = None
                     return self._continue_or_finish(
                         user_text,
                         f"[DUL] Спасибо, я поняла: «{concept}» — это {definition}.",
                         taught={concept}
                     )
-                return f"[DUL] Не получилось сохранить объяснение «{concept}»."
+                return f"[DUL] Не получилось сохранить объяснение «{concept}». Попробуй сформулировать иначе."
         except Exception as e:
             self.core.logger.debug(f"[DUL] Не удалось связать ответ с ожидаемым понятием: {e}")
 

@@ -36,7 +36,9 @@ class EpisodeBuilder:
                         "needs_confirmation": False,
                         "provenance": {"source_module": "episode_builder", "certainty_type": "inductive"},
                     }
-                    self.state.clear_expectation()
+                    # Сброс ожидания выполняет ExpectationManager после обработки
+                    # эпизода. Здесь нельзя менять состояние до чтения pending_belief:
+                    # clear может восстановить вложенное ожидание.
                     self.state.record_episode(episode)
                     return episode
 
@@ -65,7 +67,9 @@ class EpisodeBuilder:
                     "needs_confirmation": False,
                     "provenance": {"source_module": "episode_builder", "certainty_type": "inductive"},
                 }
-                self.state.clear_expectation()
+                # EpisodeBuilder только фиксирует смысл ответа. Состоянием ожиданий
+                # управляет ExpectationManager, иначе вложенное ожидание будет
+                # восстановлено и тут же ошибочно прочитано как подтверждаемое.
                 self.state.record_episode(episode)
                 return episode
 
@@ -79,7 +83,7 @@ class EpisodeBuilder:
                     "needs_confirmation": False,
                     "provenance": {"source_module": "episode_builder", "certainty_type": "inductive"},
                 }
-                self.state.clear_expectation()
+                # Сброс выполняется централизованно в ExpectationManager.
                 self.state.record_episode(episode)
                 return episode
 

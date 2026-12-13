@@ -139,6 +139,10 @@ class Understanding:
         self.topic: Optional[str] = None
         self.pending: Optional[Dict] = None
         self.history: deque = deque(maxlen=6)
+        # Недавние сущности диалога с грамматической ролью и давностью.
+        # Это не долговременные знания: ссылки живут только в текущем разговоре.
+        self._referents: deque = deque(maxlen=24)
+        self._dialogue_turn = 0
         try:
             from runtime.working_memory import WorkingMemory
             self.wm = WorkingMemory()
@@ -271,31 +275,131 @@ class Understanding:
                 self.wm.set_topic(self.topic)
                 self.wm.conversation_context = self.wm.conversation_context[-7:]   # ёмкость ~7 элементов
 
+    def _remember_frame_referents(self, frame, _depth: int = 0):
+        """Запоминает участников текущего смыслового кадра и вложенных ситуаций."""
+        if frame is None or _depth > 4:
+            return
+        roles = (
+            (getattr(frame, "subj", None), 5.0),
+            (getattr(frame, "nominal", None), 4.5),
+            (getattr(frame, "obj", None), 4.0),
+            (getattr(frame, "experiencer", None), 3.5),
+        )
+        refs = [(ref, salience) for ref, salience in roles]
+        adj = getattr(frame, "adj", None) or {}
+        others = getattr(frame, "others", None) or []
+        if isinstance(adj, dict):
+            refs.extend((ref, 2.0) for ref in adj.values())
+        if isinstance(others, (list, tuple)):
+            refs.extend((ref, 2.0) for ref in others)
+
+        for ref, salience in refs:
+            if ref is None or getattr(ref, "kind", None) not in ("thing", "person"):
+                continue
+            lemma = normalize(getattr(ref, "lemma", "") or "")
+            if not lemma or lemma in PRONOUNS_1 | PRONOUNS_2 or len(lemma) < 2:
+                continue
+            try:
+                tag = self.morph.parse(lemma)[0].tag if self.morph else None
+                gender = getattr(tag, "gender", "") if tag else ""
+                number = getattr(ref, "number", "") or (
+                    "plur" if getattr(tag, "number", "") == "plur" else "sing"
+                )
+            except Exception:
+                gender = getattr(ref, "gender", "") or ""
+                number = getattr(ref, "number", "") or "sing"
+            self._referents.append({
+                "lemma": lemma,
+                "gender": gender or getattr(ref, "gender", ""),
+                "number": number,
+                "salience": salience,
+                "turn": self._dialogue_turn,
+            })
+
+        # Условие, причина и цель — самостоятельные смысловые ситуации.
+        # Их участники тоже могут стать предметом следующей реплики.
+        subframes = getattr(frame, "sub", None) or {}
+        if isinstance(subframes, dict):
+            for subframe in subframes.values():
+                self._remember_frame_referents(subframe, _depth + 1)
+
+    def observe_dialogue_context(self, text: str):
+        """Учитывает участников реплики, даже если Mind перехватил её до handle()."""
+        if not text or not self.morph:
+            return
+        self._dialogue_turn += 1
+        for sentence in re.split(r"(?<=[.!?;])\s+", text.strip()):
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+            try:
+                self._remember_frame_referents(self.sem.parser.parse(sentence))
+            except Exception as e:
+                self.core.logger.debug(f"[Контекст диалога] не удалось разобрать участников: {e}")
+
+    def _context_referent(self, pronoun: str):
+        """Выбирает только однозначного совместимого участника по роли и давности."""
+        # «им» неоднозначно: это и дательный падеж «он», и форма множественного числа.
+        plural = pronoun in ("они", "их", "ними", "них")
+        ambiguous_number = pronoun == "им"
+        gender = {"он": "masc", "его": "masc", "ему": "masc", "него": "masc", "нему": "masc", "ним": "masc",
+                  "она": "femn", "её": "femn", "ее": "femn", "ей": "femn", "ней": "femn", "неё": "femn", "нее": "femn",
+                  "оно": "neut"}.get(pronoun)
+        ranked = {}
+        for item in self._referents:
+            if not ambiguous_number and plural != (item["number"] == "plur"):
+                continue
+            if gender and item["gender"] and item["gender"] != gender:
+                continue
+            age = max(0, self._dialogue_turn - item["turn"])
+            score = item["salience"] - min(age, 8) * 0.25
+            lemma = item["lemma"]
+            ranked[lemma] = max(score, ranked.get(lemma, float("-inf")))
+        if not ranked:
+            return None, False
+        ordered = sorted(ranked.items(), key=lambda pair: pair[1], reverse=True)
+        # Небольшого перевеса роли недостаточно, чтобы считать ссылку однозначной:
+        # например, в «кот увидел пса — он…» оба участника остаются возможными.
+        # Наличие неоднозначных кандидатов важно отличать от полного отсутствия
+        # контекста: во втором случае допустим старый topic fallback, в первом — нет.
+        if len(ordered) > 1 and ordered[0][1] - ordered[1][1] < 1.25:
+            return None, True
+        return ordered[0][0], True
+
     def resolve(self, text: str) -> str:
-        """«А она умеет плавать?» → «А кошка умеет плавать?» (если речь шла о кошке)."""
-        if not self.topic or not self.morph or " " in self.topic:
+        """Разрешает местоимение по недавним участникам диалога, если ссылка однозначна."""
+        if not self.morph:
             return text
-        # Один текущий topic может разрешить только одну однозначную ссылку.
-        # Если в реплике несколько местоимений третьего лица, они могут
-        # обозначать разных участников — не подменяем их одним и тем же объектом.
         third_person_refs = re.findall(
             r"\b(он|она|оно|они|его|её|ее|ему|ей|им|него|неё|нее|них|нему|ней|ним|ними)\b",
             text.lower(),
         )
+        # Не подменяем несколько ссылок одним объектом: их роли могут различаться.
         if len(third_person_refs) != 1:
             return text
-        tag = self.morph.parse(self.topic)[0].tag
-        gender = "plur" if tag.number == "plur" else tag.gender
+        pronoun = third_person_refs[0]
+        target, has_context_candidates = self._context_referent(pronoun)
+        # Topic — только запасной вариант при отсутствии подходящих участников.
+        # Если контекст содержит несколько равновероятных кандидатов, не угадываем.
+        if target is None and not has_context_candidates:
+            target = self.topic
+        if not target or " " in target:
+            return text
+        try:
+            tag = self.morph.parse(target)[0].tag
+            gender = "plur" if tag.number == "plur" else tag.gender
+        except Exception:
+            return text
         out = text
 
         def nom(m):
             g = self._PRON_NOM[m.group(0).lower()]
             if g == "plur":
-                return self._form(self.topic, "plur", "nomn")
-            return self.topic if g == gender else m.group(0)
+                return self._form(target, "plur", "nomn")
+            return target if g == gender else m.group(0)
         out = re.sub(r"\b(он|она|оно|они)\b", nom, out, flags=re.IGNORECASE)
         for pattern, case in self._PRON_CASE:
-            out = re.sub(pattern, lambda m: f"{m.group(1)} {self._form(self.topic, case)}", out, flags=re.IGNORECASE)
+            out = re.sub(pattern, lambda m: f"{m.group(1)} {self._form(target, case)}", out, flags=re.IGNORECASE)
         return out
 
     # ═════════════ Главный вход ═════════════
@@ -354,6 +458,7 @@ class Understanding:
         # Иначе два простых предложения с одинаковым речевым актом склеиваются
         # в один текст, а Parser видит только одну из пропозиций.
         frames = []
+        self._dialogue_turn += 1
         for sentence_index, (clauses, suffix, sentence_act) in enumerate(sentence_entries):
             remaining = [
                 clause for clause_index, clause in enumerate(clauses)
@@ -366,7 +471,9 @@ class Understanding:
             clause_text = clause_text.rstrip()
             if suffix:
                 clause_text += suffix
-            frames.append((self.sem.parser.parse(clause_text), clause_text, sentence_act))
+            parsed_frame = self.sem.parser.parse(clause_text)
+            self._remember_frame_referents(parsed_frame)
+            frames.append((parsed_frame, clause_text, sentence_act))
 
         replies, leftovers = [], []
         for fr, ct, frame_act in frames:
