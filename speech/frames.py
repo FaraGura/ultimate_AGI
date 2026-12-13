@@ -240,6 +240,12 @@ class Parser:
                         continue
                 f.neg = True
                 continue
+            if w == "чем" and any(
+                    token in {"больше", "меньше", "крупнее", "мельче", "выше", "ниже",
+                              "длиннее", "короче", "тяжелее", "легче", "шире", "уже"}
+                    for token in words[:i]):
+                # «больше ..., чем сейчас» — часть сравнения, не вопросительное слово.
+                continue
             if w in WH or w == "ли":
                 if w in WH:
                     ref = Ref(kind="wh", lemma=WH[w], surface=w, case=self._wh_case(w))
