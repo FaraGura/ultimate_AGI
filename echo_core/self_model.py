@@ -206,6 +206,27 @@ class SelfModel:
                     return True
         return False
 
+    def update_experience_outcome(self, episode_id: Any, outcome: str) -> bool:
+        """Update an episode's action result only when later feedback arrives."""
+        if episode_id is None:
+            return False
+        outcome = str(outcome or "").strip().lower()
+        if outcome not in {"confirmed", "corrected", "unresolved"}:
+            return False
+        key = str(episode_id)
+        with self._lock:
+            for item in reversed(self._data.get("autobiographical_index", [])):
+                if str(item.get("episode_id") or "") != key:
+                    continue
+                action = item.get("action_record")
+                if not isinstance(action, dict):
+                    return False
+                action["outcome"] = outcome
+                action["outcome_updated_at"] = time.time()
+                self._persist()
+                return True
+        return False
+
     def recall_experience(self, episode_id: str) -> Optional[dict]:
         """Resolve an autobiographical index entry to its original dialogue episode."""
         if not episode_id or self.episodic_memory is None:
