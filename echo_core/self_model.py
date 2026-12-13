@@ -186,6 +186,26 @@ class SelfModel:
             self._persist()
         return True
 
+    def enrich_experience(self, episode_id: Any, action_record: dict) -> bool:
+        """Attach a completed decision/action to its existing dialogue episode.
+
+        The episode remains the source of the full conversation. This index stores
+        only a compact account of what Echo chose and actually delivered; a
+        pending user outcome is never rewritten as success.
+        """
+        if episode_id is None or not isinstance(action_record, dict):
+            return False
+        key = str(episode_id)
+        with self._lock:
+            entries = self._data.get("autobiographical_index", [])
+            for item in reversed(entries):
+                if str(item.get("episode_id") or "") == key:
+                    item["action_record"] = dict(action_record)
+                    item["action_record_at"] = time.time()
+                    self._persist()
+                    return True
+        return False
+
     def recall_experience(self, episode_id: str) -> Optional[dict]:
         """Resolve an autobiographical index entry to its original dialogue episode."""
         if not episode_id or self.episodic_memory is None:
