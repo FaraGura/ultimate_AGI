@@ -83,7 +83,7 @@ class PendingTeach:
         # Допускаем обычную словарную форму «понятие — определение» без слова «это».
         if not matched:
             dash_definition = re.match(
-                r"^\s*(.+?)\s*[—–]\s*(.+?)\s*[.!?]?\s*$", user_text
+                r"^\s*(.+?)(?:\s*[—–]\s*|\s+-\s+)(.+?)\s*[.!?]?\s*$", user_text
             )
             if dash_definition and self._matches_concept(dash_definition.group(1), concept):
                 matched = [{
