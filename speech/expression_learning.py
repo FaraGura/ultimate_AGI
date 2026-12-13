@@ -207,24 +207,6 @@ class ExpressionLearning:
         except Exception:
             return []
 
-    def ingest_book_text(self, text: str, author: str = "",
-                         source_ref: str = "") -> List[int]:
-        """Добавляет предложения книги как отдельные речевые события.
-
-        Это пока интерфейс для будущего книжного читателя, а не сам механизм
-        чтения файлов. Заголовки и фрагменты, которые парсер не понял,
-        пропускаются; авторский текст не считается эталоном автоматически.
-        """
-        sentence_pattern = re.compile(r"(?<=[.!?…])\s+(?=[А-ЯЁA-Z«\"—])")
-        sentences = [part.strip() for part in sentence_pattern.split(text or "") if part.strip()]
-        saved = []
-        for index, sentence in enumerate(sentences, 1):
-            ref = f"{source_ref}#sentence={index}" if source_ref else f"sentence={index}"
-            item_id = self.record_text(sentence, "book", author=author, source_ref=ref)
-            if item_id is not None:
-                saved.append(item_id)
-        return saved
-
     def record_feedback(self, realization_id: int, kind: str, evidence: str,
                         evidence_source: str, confidence: float) -> bool:
         """Сохраняет явное свидетельство; не превращает его автоматически в оценку."""
