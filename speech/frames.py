@@ -189,6 +189,7 @@ class Parser:
         cand_nom, cand_obj, cand_dat = [], [], []
         pending_mods: List[str] = []
         pending_mods_negated: List[bool] = []
+        pending_modifier_negation = False
         nouns: List[Ref] = []
         pending_owner = None
         dash = False
@@ -213,7 +214,7 @@ class Parser:
                 if look < len(words):
                     next_pos = str(self._best(words[look]).tag.POS or "")
                     if next_pos in ("ADJF", "PRTF") and self._next_noun(words, look) is not None:
-                        pending_mods_negated.append(True)
+                        pending_modifier_negation = True
                         continue
                 f.neg = True
                 continue
@@ -307,7 +308,8 @@ class Parser:
                 nxt = self._next_noun(words, i)
                 if nxt is not None and not (dash and not cand_nom):
                     pending_mods.append(self._adj_lemma(p))
-                    pending_mods_negated.append(False)
+                    pending_mods_negated.append(pending_modifier_negation)
+                    pending_modifier_negation = False
                 else:
                     f.nominal = f.nominal or Ref(kind="thing", lemma=self._adj_lemma(p), surface=w)
                     if not f.pred:
