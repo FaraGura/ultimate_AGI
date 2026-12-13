@@ -107,7 +107,7 @@ class Frame:
                 f"subj={self.subj}", f"pred={self.pred}({self.pred_pos},{self.tense},{self.person})",
                 f"obj={self.obj}" if self.obj else "", f"nom={self.nominal}" if self.nominal else "",
                 f"exp={self.experiencer}" if self.experiencer else "", f"xcomp={self.xcomp}" if self.xcomp else "",
-                f"adj={self.adj}" if self.adj else "", f"time={self.time}" if self.time else "",
+                f"adj={self.adj}" if self.adj else "", f"adjuncts={self.adjuncts}" if self.adjuncts else "", f"time={self.time}" if self.time else "",
                 f"sub={list(self.sub)}" if self.sub else ""]
         return "Frame(" + " ".join(b for b in bits if b) + ")"
 
@@ -239,7 +239,7 @@ class Parser:
             p = self._best(w)
             pos = str(p.tag.POS) if p.tag.POS else ""
             if w == "рядом":
-                pending_spatial_relation = "near"
+                pending_spatial_relation = "near" if i + 1 < len(words) and words[i + 1] in ("с", "со") else None
                 continue
             if pos == "PREP" or w in ("из-за",):
                 prep = "рядом_с" if pending_spatial_relation == "near" and w in ("с", "со") else w
@@ -515,7 +515,7 @@ class Parser:
 
     def _add_pp(self, f: Frame, prep: str, ref: Ref):
         case = ref.case or ("loct" if prep in ("о", "об", "обо") else "")
-        role = "near" if prep == "рядом_с" else PREP_ROLE.get((prep, case))
+        role = "near" if prep in ("рядом_с", "около", "возле") else PREP_ROLE.get((prep, case))
         if not role:
             for (pr, cs), r in PREP_ROLE.items():
                 if pr == prep:
