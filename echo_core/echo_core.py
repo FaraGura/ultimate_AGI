@@ -1402,6 +1402,15 @@ class EchoCore:
             return True
 
         for form in forms:
+            # learning_journal — долговременный журнал фактов и словарных связей.
+            # Старые/импортированные записи могут присутствовать там до появления
+            # соответствующего ребра в одном из графов.
+            if self.db.fetchone(
+                "SELECT 1 FROM learning_journal WHERE status = 'active' "
+                "AND (LOWER(subject) = ? OR LOWER(object) = ?) LIMIT 1",
+                (form, form),
+            ):
+                return True
             if self.db.fetchone(
                 "SELECT 1 FROM causal_edges WHERE LOWER(source_concept) = ? OR LOWER(target_concept) = ? LIMIT 1",
                 (form, form),
