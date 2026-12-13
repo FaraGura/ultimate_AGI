@@ -1533,10 +1533,10 @@ class Understanding:
         # Контекст строится из обеих сторон разговора. Иначе сущности,
         # которые ввела сама Эхо вопросом или объяснением, недоступны
         # для местоимений в следующем ответе пользователя.
-        echo_text = re.sub(r"^\\s*\\[[^\\]]+\\]\\s*", "", response or "").strip()
+        echo_text = re.sub(r"^\s*\[[^\]]+\]\s*", "", response or "").strip()
         if echo_text and self.morph:
             self._dialogue_turn += 1
-            for sentence in re.split(r"(?<=[.!?;])\\s+", echo_text):
+            for sentence in re.split(r"(?<=[.!?;])\s+", echo_text):
                 sentence = sentence.strip()
                 if not sentence:
                     continue
