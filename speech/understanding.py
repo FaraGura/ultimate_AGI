@@ -455,7 +455,7 @@ class Understanding:
             # Внутри одной связной реплики явно удерживаем текущий предмет
             # описания. Это сильнее старых участников диалога, но только при
             # грамматическом совпадении рода/числа.
-            if target is None and preferred_focus is not None:
+            if target is None and preferred_focus is not None and pronoun != "им":
                 focus_lemma = normalize(getattr(preferred_focus, "lemma", "") or "")
                 pronoun_gender = {
                     "он": "masc", "его": "masc", "ему": "masc", "него": "masc",
