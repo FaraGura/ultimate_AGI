@@ -605,7 +605,10 @@ class Understanding:
                     clause_text += suffix
                 # Сначала восстанавливаем местоимения из текущего контекста.
                 resolved_clause = self.resolve(clause_text, preferred_focus=discourse_focus)
-                parsed_frame = self.sem.parser.parse(resolved_clause)
+                parse_input = re.sub(
+                    r"^\s*по\s+этому\b", "поэтому", resolved_clause, flags=re.IGNORECASE
+                )
+                parsed_frame = self.sem.parser.parse(parse_input)
                 # «Поэтому ...» продолжает причинную мысль предыдущего
                 # предложения. Причина остаётся отдельной рамкой, а новое
                 # следствие разбирается самостоятельно.
@@ -1586,8 +1589,8 @@ class Understanding:
                 self.affect.feel(+0.05, "я связала причину со следствием")
                 subjects = list(dict.fromkeys(prop.s for prop in effect_props if prop.s))
                 cause_label = ", ".join(cause_nodes)
-                effect_label = ", ".join(subjects)
-                return f"Поняла причинную связь: {cause_label} влияет на {effect_label}. Сохранила и факты, и связь между ними."
+                effect_label = self._form(subjects[0], "gent") if subjects else ", ".join(subjects)
+                return f"Поняла причинную связь: {cause_label} влияет на размер {effect_label}. Сохранила и факты, и связь между ними."
         parsed = self.parse_causal(t)
         if not parsed:
             return None
