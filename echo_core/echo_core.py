@@ -882,11 +882,29 @@ class EchoCore:
         # Сохранение результата находится ВНЕ try генерации. Ошибка записи
         # не должна подменять уже сформированный ответ сообщением об ошибке.
         # При сбое записи ход останется processing и будет повторён при старте.
-        self.db.execute(
-            "UPDATE dialogue_outbox SET status='ready', response=?, "
-            "error_text=?, updated_at=? WHERE turn_id=?",
-            (response, error_text, time.time(), turn_id),
-        )
+        save_error = None
+        for attempt in range(3):
+            try:
+                self.db.execute(
+                    "UPDATE dialogue_outbox SET status='ready', response=?, "
+                    "error_text=?, updated_at=? WHERE turn_id=?",
+                    (response, error_text, time.time(), turn_id),
+                )
+                save_error = None
+                break
+            except Exception as exc:
+                save_error = exc
+                if attempt < 2:
+                    time.sleep(0.15 * (attempt + 1))
+        if save_error is not None:
+            # Даже если диск/SQLite временно недоступен, не выбрасываем уже
+            # сформированный ответ: показываем его сейчас. Запись останется
+            # processing и будет повторно обработана при следующем запуске.
+            self.logger.error(
+                f"[Диалог] Ответ {turn_id} не удалось закрепить в outbox "
+                f"после 3 попыток: {save_error}",
+                exc_info=True,
+            )
         return response
 
     def acknowledge_dialogue_delivery(self, turn_id: str):
