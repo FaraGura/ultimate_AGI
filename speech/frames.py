@@ -195,13 +195,66 @@ class Parser:
             })
         return evidence
 
-    def _best(self, w: str, prefer=None):
+    def _best(self, w: str, prefer=None, context_words=None, index=None):
+        """Выбирает морфологический разбор с учётом локального согласования.
+
+        Порядок pymorphy остаётся резервом: контекст влияет только при наличии
+        грамматического свидетельства, а не через словарь конкретных слов.
+        """
         ps = self.morph.parse(w)[:5]
+        if not ps:
+            return None
+
+        # Сохраняем прежний приоритет явно запрошенной части речи.
         if prefer:
-            for p in ps:
-                if p.tag.POS in prefer:
-                    return p
-        return ps[0]
+            preferred = [p for p in ps if p.tag.POS in prefer]
+            if preferred:
+                ps = preferred
+
+        if context_words is None or index is None:
+            return ps[0]
+
+        def agreement(left, right):
+            lp, rp = left.tag.POS, right.tag.POS
+            if (lp in ("ADJF", "PRTF") and rp == "NOUN") or (rp in ("ADJF", "PRTF") and lp == "NOUN"):
+                fields = ("case", "number", "gender")
+            else:
+                return False
+            compared = 0
+            for field in fields:
+                lv, rv = getattr(left.tag, field, None), getattr(right.tag, field, None)
+                if lv and rv:
+                    compared += 1
+                    if lv != rv:
+                        return False
+            return compared >= 1
+
+        neighbors = []
+        for neighbor_index in (index - 1, index + 1):
+            if 0 <= neighbor_index < len(context_words):
+                neighbor_word = context_words[neighbor_index]
+                if neighbor_word and neighbor_word[0].isalpha():
+                    try:
+                        neighbors.append(self.morph.parse(neighbor_word)[:3])
+                    except Exception:
+                        pass
+
+        scored = []
+        for order, candidate in enumerate(ps):
+            score = float(getattr(candidate, "score", 0.0) or 0.0)
+            for alternatives in neighbors:
+                if any(agreement(candidate, other) for other in alternatives):
+                    score += 0.15
+            # Предлог задаёт падежную рамку; используем уже имеющуюся
+            # грамматическую модель управления, не перечень слов-исключений.
+            if index > 0:
+                previous = context_words[index - 1]
+                allowed_cases = {case for prep, case in PREP_ROLE if prep == previous}
+                candidate_case = getattr(candidate.tag, "case", None)
+                if candidate_case and candidate_case in allowed_cases:
+                    score += 0.20
+            scored.append((score, -order, candidate))
+        return max(scored, key=lambda item: (item[0], item[1]))[2]
 
     def _simple(self, low: str, raw: str) -> Frame:
         f = Frame(raw=raw)
@@ -299,8 +352,8 @@ class Parser:
             if w in DEGREE:
                 f.degree.append(w)
                 continue
-            p = self._best(w)
-            pos = str(p.tag.POS) if p.tag.POS else ""
+            p = self._best(w, context_words=words, index=i)
+            pos = str(p.tag.POS) if p and p.tag.POS else ""
             if w == "рядом":
                 pending_spatial_relation = "near" if i + 1 < len(words) and words[i + 1] in ("с", "со") else None
                 continue
