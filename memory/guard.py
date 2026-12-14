@@ -131,6 +131,110 @@ class MemoryGuard:
                 pass
 
 
+    # ─── 3. Проверка и подготовка восстановления ─────────────────
+    def inspect_backups(self):
+        """Проверяет резервные копии, не открывая их для записи и не меняя рабочую БД."""
+        reports = []
+        pattern = os.path.join(self.backup_dir, "memory_*.db")
+        for path in sorted(glob.glob(pattern), reverse=True):
+            report = {
+                "path": path,
+                "name": os.path.basename(path),
+                "created_at": datetime.fromtimestamp(os.path.getmtime(path)).isoformat(timespec="seconds"),
+                "size_bytes": os.path.getsize(path),
+                "integrity_ok": False,
+                "life_history": "unavailable",
+                "life_history_records": 0,
+                "damaged_episode_keys": [],
+                "errors": [],
+            }
+            conn = None
+            try:
+                conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+                check = conn.execute("PRAGMA quick_check").fetchone()
+                if not check or check[0] != "ok":
+                    report["errors"].append("sqlite_quick_check_failed")
+                else:
+                    report["integrity_ok"] = True
+
+                tables = {r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )}
+                if "life_history" in tables:
+                    import hashlib
+                    rows = conn.execute(
+                        "SELECT episode_key, user_text, echo_response, content_hash FROM life_history"
+                    ).fetchall()
+                    damaged = []
+                    for key, user_text, echo_response, expected in rows:
+                        payload = (str(user_text or "") + "\\\\0" + str(echo_response or "")).encode("utf-8")
+                        actual = hashlib.sha256(payload).hexdigest()
+                        if actual != expected:
+                            damaged.append(str(key))
+                    report["life_history_records"] = len(rows)
+                    report["damaged_episode_keys"] = damaged[:20]
+                    report["life_history"] = "ok" if not damaged else "damaged"
+                else:
+                    report["life_history"] = "not_present_in_backup"
+            except Exception as exc:
+                report["integrity_ok"] = False
+                report["errors"].append(str(exc))
+            finally:
+                if conn is not None:
+                    conn.close()
+            report["restorable_candidate"] = (
+                report["integrity_ok"] and report["life_history"] in ("ok", "not_present_in_backup")
+            )
+            reports.append(report)
+        return reports
+
+    def prepare_recovery_candidate(self, backup_name: str):
+        """Копирует выбранную проверенную БД в отдельный файл; рабочую БД не заменяет."""
+        name = os.path.basename(str(backup_name or ""))
+        if name != backup_name or not name.startswith("memory_") or not name.endswith(".db"):
+            raise ValueError("Укажите имя резервной копии memory_*.db без пути.")
+        source = os.path.join(self.backup_dir, name)
+        if not os.path.isfile(source):
+            raise FileNotFoundError("Резервная копия не найдена.")
+
+        reports = {item["name"]: item for item in self.inspect_backups()}
+        report = reports.get(name)
+        if not report or not report.get("restorable_candidate"):
+            raise ValueError("Копия не прошла проверку; подготовка восстановления отменена.")
+
+        import shutil
+        recovery_dir = os.path.join(self.backup_dir, "recovery_candidates")
+        os.makedirs(recovery_dir, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        candidate = os.path.join(recovery_dir, f"candidate_{stamp}_{name}")
+        temp = candidate + ".part"
+        try:
+            shutil.copy2(source, temp)
+            conn = sqlite3.connect(f"file:{temp}?mode=ro", uri=True)
+            try:
+                check = conn.execute("PRAGMA quick_check").fetchone()
+                if not check or check[0] != "ok":
+                    raise RuntimeError("Проверка подготовленной копии не пройдена.")
+            finally:
+                conn.close()
+            os.replace(temp, candidate)
+        except Exception:
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
+            raise
+
+        return {
+            "candidate_path": candidate,
+            "source_backup": source,
+            "source_created_at": report["created_at"],
+            "source_life_history": report["life_history"],
+            "active_database_changed": False,
+            "requires_explicit_switch": True,
+        }
+
+
 def restore_learned(core, snapshot_path: str) -> int:
     """Заново учит Эхо всему из снимка (только активные факты). Возвращает число фактов."""
     with open(snapshot_path, encoding="utf-8") as f:
