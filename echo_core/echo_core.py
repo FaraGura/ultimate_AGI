@@ -1129,7 +1129,7 @@ class EchoCore:
                 self.causal.add_edge(name, aff, relation='enables', confidence=0.7)
                 self.hypothesis_engine.add_observation(name, aff, 'enables')
                 fact = self._learn_fact(name, "CAN_DO", aff, method="command")
-                response = (f"Хорошо, я запомнила, что {fact['source']} может {fact['target']}."
+                response = (f"Хорошо: {fact['source']} может {fact['target']}."
                             if fact else "Не получилось сохранить. Формат: научи: птица - летать")
                 self.memory.remember_episode(user_text, response, importance=0.9)
                 return response
