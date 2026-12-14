@@ -130,10 +130,12 @@ class EpisodicMemory:
         )
         return len(payload)
 
-    def get_life_history_index(self) -> List[Dict[str, Any]]:
-        """Return lightweight references to every protected autobiographical episode."""
+    def get_life_history_index(self, limit: int = 500) -> List[Dict[str, Any]]:
+        """Return a bounded working index; the complete source remains in life_history."""
         rows = self.db.fetchall(
-            "SELECT episode_key, created, importance FROM life_history ORDER BY created, episode_key"
+            "SELECT episode_key, created, importance FROM life_history "
+            "ORDER BY created DESC, episode_key DESC LIMIT ?",
+            (max(1, int(limit)),)
         )
         return [
             {"episode_id": row[0], "created": row[1], "importance": row[2]}
