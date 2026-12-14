@@ -718,7 +718,7 @@ class Deliberation:
         if frame is None or u is None:
             result["limitations"].append("semantic_frame_unavailable")
             return result
-        if strategy not in ("continue", "align", "answer"):
+        if strategy not in ("continue", "align", "answer", "acknowledge"):
             result["limitations"].append("strategy_does_not_call_for_contentful_continuation")
             return result
         try:
