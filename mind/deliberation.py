@@ -312,6 +312,8 @@ class Deliberation:
                     "active_goals": (live.get("active_goals") or [])[-5:],
                     "decision_patterns": recent_patterns,
                     "position_changes": (self_snapshot.get("position_changes") or [])[-8:],
+                    "position_history": (self_snapshot.get("position_history") or [])[-12:],
+                    "memory_safety": self_snapshot.get("memory_safety") or {},
                     "self_reflections": (self_snapshot.get("self_observations") or [])[-6:],
                     "sleep_reflections": {
                         key: list((sleep_workspace.get(key) or {}).values())[-5:]
@@ -391,6 +393,10 @@ class Deliberation:
                 f"{len(self_context.get('self_reflections') or [])} самонаблюдений. "
                 "Это свидетельства для размышления, а не заранее заданные черты личности."
             )
+            thoughts.append(
+                "Автобиографическая память защищена: личные события не считаются ненужными "
+                "и не подвергаются автоматическому угасанию или удалению."
+            )
             if person:
                 thoughts.append(
                     "Учитываю контекст собеседника: "
@@ -440,7 +446,8 @@ class Deliberation:
             "self_reflections": [], "temporal_reflections": [],
             "causal_reflections": [], "followups": [],
             "decision_reflections": [], "position_changes": [],
-            "decision_patterns": [],
+            "position_history": [], "decision_patterns": [],
+            "memory_safety": {},
         }
 
         def relevance(record, require_subject=False):
@@ -557,6 +564,24 @@ class Deliberation:
                     "relevance": round(match["strength"] * 0.65, 2),
                     "status": record.get("status", "observed_change"),
                 })
+        for record in (self_context.get("position_history") or []):
+            match = relevance(record)
+            if match:
+                relevant_context["position_history"].append({
+                    "subject": record.get("subject", ""),
+                    "predicate": record.get("predicate", ""),
+                    "value": record.get("value", ""),
+                    "polarity": record.get("polarity", True),
+                    "evidence": record.get("evidence", ""),
+                    "matched_terms": match["matched"],
+                    "relevance": round(match["strength"] * 0.55, 2),
+                })
+        relevant_context["memory_safety"] = {
+            "life_history_deletion": (self_context.get("memory_safety") or {}).get(
+                "life_history_deletion", "disabled_by_policy"
+            ),
+            "automatic_life_pruning": False,
+        }
         for record in (self_context.get("decision_patterns") or []):
             match = relevance(record)
             if match:
@@ -586,6 +611,7 @@ class Deliberation:
                 f"отложенные проверки — {len(relevant_context['followups'])}, "
                 f"выводы о решениях — {len(relevant_context['decision_reflections'])}, "
                 f"изменения прежних позиций — {len(relevant_context['position_changes'])}, "
+                f"свидетельства прежних позиций — {len(relevant_context['position_history'])}, "
                 f"самонаблюдения — {len(relevant_context['self_reflections'])}, "
                 f"поведенческие шаблоны — {len(relevant_context['decision_patterns'])}; "
                 f"сильнейшая связь — {context_strength:.2f}. "
