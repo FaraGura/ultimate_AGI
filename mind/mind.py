@@ -57,6 +57,8 @@ class Mind:
         self.current: Optional[Action] = None
         self._contradicted = False
         self._hedged = False
+        self._response_frame = None
+        self.response_plan = None
 
     # ═════════════ Вспомогательное ═════════════
     @property
@@ -96,6 +98,7 @@ class Mind:
             except Exception as e:
                 self.core.logger.debug(f"[Разум] разрешение контекста перед планированием: {e}")
         frame = self._frame(resolved_text)
+        self._response_frame = frame
         # До запуска обработчиков выбираю не готовую фразу, а тип реакции.
         # План получает исходную реплику и Frame с восстановленными ссылками.
         try:
@@ -354,7 +357,7 @@ class Mind:
         plan = getattr(self, "response_plan", None) or {}
         strategy = plan.get("strategy")
         generic_ack = strip_tag(reply).strip().casefold().rstrip(".!?… ")
-        if strategy not in ("continue", "align") or generic_ack not in {"поняла", "понятно"}:
+        if strategy not in ("continue", "align", "answer") or generic_ack not in {"поняла", "понятно"}:
             return reply
         u = self.u
         thought = plan.get("response_thought") or {}
@@ -462,6 +465,15 @@ class Mind:
                 reply = self.deliberation.repair_unresolved_reply(text, reply, a)
             except Exception as e:
                 self.core.logger.debug(f"[Разговор] проверка ответа: {e}")
+            # Последняя проверка выполняется здесь, а не только в одном
+            # ответвлении EchoCore: ранние ответы и ответы Understanding
+            # тоже могут получить содержательное выражение уже собранной мысли.
+            try:
+                reply = self.shape_learning_reply(
+                    self._response_frame or self._frame(text), text, reply
+                )
+            except Exception as e:
+                self.core.logger.debug(f"[Разговор] итоговое выражение мысли: {e}")
             a.thoughts.extend(review["thoughts"])
             a.mode = "dialogue_review"
             pre_answer = dict(a.decision or {})
@@ -560,6 +572,7 @@ class Mind:
         self.core._last_episode_id = None
         self.current = None
         self.response_plan = None
+        self._response_frame = None
         return reply
 
     @staticmethod
