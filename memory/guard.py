@@ -167,7 +167,7 @@ class MemoryGuard:
                     ).fetchall()
                     damaged = []
                     for key, user_text, echo_response, expected in rows:
-                        payload = (str(user_text or "") + "\\\\0" + str(echo_response or "")).encode("utf-8")
+                        payload = (str(user_text or "") + "\\0" + str(echo_response or "")).encode("utf-8")
                         actual = hashlib.sha256(payload).hexdigest()
                         if actual != expected:
                             damaged.append(str(key))
