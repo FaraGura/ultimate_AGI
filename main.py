@@ -93,6 +93,7 @@ class AssistantGUI:
         self._dialogue_queue = queue.Queue()
         self._dialogue_queue_lock = threading.Lock()
         self._dialogue_worker_active = False
+        self._pending_response_callbacks = 0
         self._history, self._hist_pos = [], 0
         self.llm_thread = None
         self.llm_stop_event = threading.Event()
@@ -393,7 +394,18 @@ class AssistantGUI:
                 response = f"[ОШИБКА] Не удалось обработать эту реплику: {exc}"
             finally:
                 self._dialogue_queue.task_done()
-            self.root.after(0, self._show_response, response, teaching_mode)
+            with self._dialogue_queue_lock:
+                self._pending_response_callbacks += 1
+            self.root.after(0, self._deliver_queued_response, response, teaching_mode)
+
+    def _deliver_queued_response(self, response, teaching_mode):
+        try:
+            self._show_response(response, teaching_mode)
+        finally:
+            with self._dialogue_queue_lock:
+                self._pending_response_callbacks = max(
+                    0, self._pending_response_callbacks - 1
+                )
 
     def _show_response(self, response, teaching_mode=False):
         ranges = self.chat.tag_ranges("thinking")
@@ -593,7 +605,11 @@ class AssistantGUI:
         # Оставляем Tk event loop активным: worker должен успеть передать
         # каждый ответ в окно, а EchoCore — завершить все ходы до закрытия БД.
         with self._dialogue_queue_lock:
-            active = self._dialogue_worker_active or not self._dialogue_queue.empty()
+            active = (
+                self._dialogue_worker_active
+                or not self._dialogue_queue.empty()
+                or self._pending_response_callbacks > 0
+            )
         if active:
             self.root.after(100, self._finish_close_when_idle)
             return
