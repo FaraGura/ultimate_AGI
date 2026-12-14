@@ -160,9 +160,12 @@ class TimeSense:
                VALUES (?, ?, ?, ?, ?)""",
             (sequence, description, _iso(occurred), _iso(recorded), str(source or "unspecified")),
         )
+        # last_seen_utc — отметка контрольной точки сессии, а не
+        # время последнего события. Иначе любое событие внутри работы
+        # подменяет границу между запусками и искажает оценку перерыва.
         self.db.execute(
-            "UPDATE temporal_state SET last_sequence=?, last_seen_utc=? WHERE id=1",
-            (sequence, _iso(recorded)),
+            "UPDATE temporal_state SET last_sequence=? WHERE id=1",
+            (sequence,),
         )
         return {
             "sequence": sequence,
