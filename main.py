@@ -123,7 +123,9 @@ class AssistantGUI:
         self._build_input(main)
 
         self._welcome()
-        self._recover_dialogue_turns()
+        # Восстановление запускается уже внутри Tk event loop: worker не
+        # обращается к root.after до старта mainloop.
+        self.root.after(0, self._recover_dialogue_turns)
         self.refresh_panel()
         self.check_proactive_queue()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
