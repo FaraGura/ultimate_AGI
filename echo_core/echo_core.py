@@ -1300,6 +1300,25 @@ class EchoCore:
             return frame
         actor = (frame.get("actor") or "user").strip()
         target = (frame.get("object") or frame.get("action")).strip()
+        # Содержание сообщения не даёт права выдумывать время самого события.
+        # Сохраняем его как сообщённое событие: recorded_at фиксирует момент
+        # рассказа, а occurred_at остаётся неизвестным до отдельного уточнения.
+        clock = getattr(self, "time_sense", None)
+        if clock is not None:
+            try:
+                clock.record_occurrence(
+                    subject=actor or "user",
+                    action=frame.get("action") or "",
+                    object=target or "",
+                    occurred_at=None,
+                    time_precision="unknown",
+                    source="user_statement",
+                    confidence=USER_TEACH_CONFIDENCE,
+                    status="reported",
+                    source_text=user_text[:1000],
+                )
+            except Exception as e:
+                self.logger.debug(f"Временное событие не сохранено: {e}")
         if actor and target and actor != target:
             try:
                 self.causal.add_edge(actor, target, relation="personal_experience", confidence=0.3)
@@ -1331,6 +1350,19 @@ class EchoCore:
                     occurred_at=occurred_at,
                     time_precision="moment",
                     source="internal_dialogue",
+                    confidence=1.0,
+                    status="observed",
+                    source_text=f"episode:{episode_id}",
+                )
+                # Отдельно отмечаем сам факт общения со стороны собеседника.
+                # Это время произнесения реплики, а не время описанного в ней события.
+                clock.record_occurrence(
+                    subject="user",
+                    action="dialogue_turn",
+                    object=act or "UNKNOWN",
+                    occurred_at=occurred_at,
+                    time_precision="moment",
+                    source="dialogue_interaction",
                     confidence=1.0,
                     status="observed",
                     source_text=f"episode:{episode_id}",
