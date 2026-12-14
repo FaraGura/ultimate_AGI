@@ -210,9 +210,11 @@ class ShadowLearning:
             (time.time(),),
         )
         while True:
+            from_queue = True
             try:
                 task_id = self._queue.get(timeout=0.25)
             except queue.Empty:
+                from_queue = False
                 task_id = self._next_pending()
                 if task_id is None:
                     if self._stopping.is_set():
@@ -225,15 +227,8 @@ class ShadowLearning:
             except Exception as exc:
                 self.logger.error(f"[Теневое мышление] ошибка фонового цикла: {exc}")
             finally:
-                if task_id is not None and not self._queue.empty():
-                    # task_done вызывается только для элемента, извлечённого из очереди.
-                    pass
-                # get() из очереди требует task_done; при подборе из SQLite — нет.
-                # Это различие отмечается локально ниже в следующей итерации.
-                try:
+                if from_queue:
                     self._queue.task_done()
-                except ValueError:
-                    pass
 
     def recent_tasks(self, limit=50, status=None):
         try:
