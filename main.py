@@ -12,6 +12,7 @@
   Ctrl+L — очистить чат, Ctrl+B — скрыть/показать панель, Esc — очистить поле.
 """
 import os
+import queue
 import threading
 import time
 import tkinter as tk
@@ -86,6 +87,13 @@ class AssistantGUI:
         self.core = EchoCore()
         self.core.gui_callbacks["clear_chat"] = lambda: self.root.after(0, self.clear_chat)
         self._busy = False
+        self._closing = False
+        # Входящие реплики хранятся в FIFO-очереди. Пока Эхо отвечает,
+        # новые сообщения принимаются и ждут своей очереди, а не отбрасываются.
+        self._dialogue_queue = queue.Queue()
+        self._dialogue_queue_lock = threading.Lock()
+        self._dialogue_worker_active = False
+        self._pending_response_callbacks = 0
         self._history, self._hist_pos = [], 0
         self.llm_thread = None
         self.llm_stop_event = threading.Event()
@@ -341,7 +349,7 @@ class AssistantGUI:
 
     def send_message(self):
         text = self.entry.get("1.0", tk.END).strip()
-        if not text or text == PLACEHOLDER or self._busy:
+        if not text or text == PLACEHOLDER or self._closing:
             return
         if getattr(self, "_in_lesson", False):
             self._system("Эхо сейчас на уроке в Классе — дождись конца урока или останови его.")
@@ -350,37 +358,88 @@ class AssistantGUI:
         self._history.append(text)
         self._hist_pos = len(self._history)
         self._user_msg(text)
-        self._set_busy(True)
         self.chat.insert(tk.END, "Эхо думает…\n", "thinking")
         self.chat.see(tk.END)
-        # Снимок ручного режима учителя берётся в UI-потоке. Фоновое
-        # обучение LM Studio работает в другом потоке и не влияет на чат.
+        # Режим фиксируется для конкретной реплики в момент отправки.
         teaching_mode = bool(self.core._teaching_by_ai)
+        start_worker = False
+        with self._dialogue_queue_lock:
+            self._dialogue_queue.put((text, teaching_mode))
+            if not self._dialogue_worker_active:
+                self._dialogue_worker_active = True
+                start_worker = True
+        self._set_busy(True)
+        if start_worker:
+            threading.Thread(target=self._process_dialogue_queue, daemon=True).start()
 
-        def work():
+    def _process_dialogue_queue(self):
+        """Последовательно обрабатывает все принятые сообщения без потери порядка."""
+        while True:
+            try:
+                text, teaching_mode = self._dialogue_queue.get_nowait()
+            except queue.Empty:
+                # Проверка и снятие флага под тем же lock, что и постановка:
+                # новая реплика либо попадёт в эту очередь, либо запустит worker.
+                with self._dialogue_queue_lock:
+                    if self._dialogue_queue.empty():
+                        self._dialogue_worker_active = False
+                        self._pending_response_callbacks += 1
+                        schedule_idle = True
+                    else:
+                        schedule_idle = False
+                if schedule_idle:
+                    self.root.after(0, self._deliver_dialogue_idle)
+                    return
+                continue
             try:
                 response = self.core.generate_response(text, teaching_mode=teaching_mode)
-            except Exception as e:
-                response = f"[ОШИБКА] {e}"
-            self.root.after(0, self._show_response, response)
+            except Exception as exc:
+                # Ошибка одного хода не останавливает очередь и не скрывает её
+                # от пользователя: для этой реплики показывается явная ошибка.
+                response = f"[ОШИБКА] Не удалось обработать эту реплику: {exc}"
+            finally:
+                self._dialogue_queue.task_done()
+            with self._dialogue_queue_lock:
+                self._pending_response_callbacks += 1
+            self.root.after(0, self._deliver_queued_response, response, teaching_mode)
 
-        threading.Thread(target=work, daemon=True).start()
+    def _deliver_queued_response(self, response, teaching_mode):
+        try:
+            self._show_response(response, teaching_mode)
+        finally:
+            with self._dialogue_queue_lock:
+                self._pending_response_callbacks = max(
+                    0, self._pending_response_callbacks - 1
+                )
 
-    def _show_response(self, response):
+    def _deliver_dialogue_idle(self):
+        try:
+            self._set_busy(False)
+        finally:
+            with self._dialogue_queue_lock:
+                self._pending_response_callbacks = max(
+                    0, self._pending_response_callbacks - 1
+                )
+
+    def _show_response(self, response, teaching_mode=False):
         ranges = self.chat.tag_ranges("thinking")
         if ranges:
-            self.chat.delete(ranges[-2], ranges[-1])
-        if self.core._teaching_by_ai and response in ("ok", ""):
+            # Ответы выдаются FIFO, поэтому закрываем самый ранний индикатор.
+            self.chat.delete(ranges[0], ranges[1])
+        if teaching_mode and response in ("ok", ""):
             response = ("[DUL] Приняла факты от ИИ-учителя (с пониженным доверием)." if response == "ok"
                         else "[DUL] В этом тексте я не нашла фактов.")
         label, color, body = split_badge(response or "…")
         self._echo_msg(body, label, color)
-        self._set_busy(False)
         self.refresh_panel()
 
     def _set_busy(self, busy):
         self._busy = busy
-        self.send_btn.set_enabled(not busy)
+        # Во время обычного ответа отправка остаётся доступной: сообщение
+        # будет добавлено в FIFO. Во время урока ввод по-прежнему блокируется.
+        self.send_btn.set_enabled(
+            not getattr(self, "_in_lesson", False) and not self._closing
+        )
         self.dot.config(fg=C["warn"] if busy else C["ok"])
 
     # ─── Панель памяти ───────────────────────────────────────────
@@ -544,10 +603,31 @@ class AssistantGUI:
         self.refresh_panel()
 
     def on_close(self):
-        """Сохраняет память на диск перед выходом."""
+        """Не закрывает БД, пока принятые сообщения ещё обрабатываются."""
+        if self._closing:
+            return
+        self._closing = True
+        self.send_btn.set_enabled(False)
         try:
             if self.llm_thread and self.llm_thread.is_alive():
                 self.llm_stop_event.set()
+        except Exception:
+            pass
+        self._finish_close_when_idle()
+
+    def _finish_close_when_idle(self):
+        # Оставляем Tk event loop активным: worker должен успеть передать
+        # каждый ответ в окно, а EchoCore — завершить все ходы до закрытия БД.
+        with self._dialogue_queue_lock:
+            active = (
+                self._dialogue_worker_active
+                or not self._dialogue_queue.empty()
+                or self._pending_response_callbacks > 0
+            )
+        if active:
+            self.root.after(100, self._finish_close_when_idle)
+            return
+        try:
             self.core.shutdown()
         finally:
             self.root.destroy()

@@ -1,13 +1,14 @@
-"""Фоновый теневой анализ обычных реплик.
+"""Независимый фоновый контур размышления над завершёнными ходами диалога.
 
-Поток не отвечает собеседнику и не записывает кандидаты в подтверждённый граф.
-Он сохраняет исходную реплику, происхождение и извлечённые кандидаты отдельно.
-Оценки KnowledgeExtractor остаются эвристическими, а модальность не угадывается.
+Основной поток передаёт сюда неизменяемый снимок хода и сразу продолжает общение.
+Фоновые задачи сохраняются в SQLite, не отменяются новой репликой и не меняют
+подтверждённые знания. Извлечённые сведения остаются кандидатами с происхождением.
 """
 import json
 import queue
 import threading
 import time
+import uuid
 
 
 class ShadowLearning:
@@ -17,6 +18,20 @@ class ShadowLearning:
         self.logger = logger
         self._queue = queue.Queue(maxsize=max_queue)
         self._stopping = threading.Event()
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS shadow_thought_tasks (
+                   id TEXT PRIMARY KEY,
+                   payload_json TEXT NOT NULL,
+                   status TEXT NOT NULL DEFAULT 'pending',
+                   created_at REAL NOT NULL,
+                   updated_at REAL NOT NULL,
+                   error_text TEXT NOT NULL DEFAULT ''
+               )"""
+        )
+        self.db.execute(
+            """CREATE INDEX IF NOT EXISTS idx_shadow_thought_tasks_status
+               ON shadow_thought_tasks(status, created_at)"""
+        )
         self.db.execute(
             """CREATE TABLE IF NOT EXISTS shadow_observations (
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -29,10 +44,10 @@ class ShadowLearning:
                    source_role TEXT NOT NULL DEFAULT 'interlocutor',
                    modality TEXT NOT NULL DEFAULT 'unclassified',
                    confidence_basis TEXT NOT NULL DEFAULT 'extractor_heuristic',
-                   error_text TEXT NOT NULL DEFAULT ''
+                   error_text TEXT NOT NULL DEFAULT '',
+                   turn_id TEXT NOT NULL DEFAULT ''
                )"""
         )
-        # Безопасная миграция старой таблицы: существующие записи сохраняются.
         columns = {
             row[1] for row in self.db.fetchall("PRAGMA table_info(shadow_observations)")
         }
@@ -42,6 +57,7 @@ class ShadowLearning:
             "modality": "TEXT NOT NULL DEFAULT 'unclassified'",
             "confidence_basis": "TEXT NOT NULL DEFAULT 'extractor_heuristic'",
             "error_text": "TEXT NOT NULL DEFAULT ''",
+            "turn_id": "TEXT NOT NULL DEFAULT ''",
         }
         for name, definition in migrations.items():
             if name not in columns:
@@ -52,96 +68,371 @@ class ShadowLearning:
             "CREATE INDEX IF NOT EXISTS idx_shadow_observations_status "
             "ON shadow_observations(status, created_at)"
         )
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_shadow_observations_turn "
+            "ON shadow_observations(turn_id) WHERE turn_id <> ''"
+        )
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS shadow_reflections (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   task_id TEXT NOT NULL,
+                   reflection_type TEXT NOT NULL,
+                   current_candidate_json TEXT NOT NULL,
+                   related_observation_id INTEGER,
+                   related_candidate_json TEXT NOT NULL DEFAULT '{}',
+                   note TEXT NOT NULL DEFAULT '',
+                   created_at REAL NOT NULL,
+                   FOREIGN KEY(task_id) REFERENCES shadow_thought_tasks(id)
+               )"""
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_shadow_reflections_task "
+            "ON shadow_reflections(task_id, created_at)"
+        )
         self._thread = threading.Thread(
-            target=self._run, name="EchoShadowLearning", daemon=True
+            target=self._run, name="EchoShadowThinking", daemon=True
         )
         self._thread.start()
 
-    def submit(self, text):
-        """Быстро передаёт реплику в очередь; не задерживает выдачу ответа."""
-        value = str(text or "").strip()
-        if not value or self._stopping.is_set():
+    @staticmethod
+    def _json_safe(value, depth=0):
+        """Ограничивает снимок простыми данными и не переносит живые объекты Mind."""
+        if depth > 5:
+            return "[depth-limit]"
+        if value is None or isinstance(value, (str, int, float, bool)):
+            if isinstance(value, str):
+                return value[:4000]
+            return value
+        if isinstance(value, dict):
+            return {
+                str(k)[:80]: ShadowLearning._json_safe(v, depth + 1)
+                for k, v in list(value.items())[:40]
+                if isinstance(k, (str, int, float, bool))
+            }
+        if isinstance(value, (list, tuple, set)):
+            return [ShadowLearning._json_safe(v, depth + 1) for v in list(value)[:40]]
+        return str(value)[:500]
+
+    def submit_turn(self, snapshot):
+        """Надёжно фиксирует задачу до возврата; тяжёлый анализ остаётся фоновым."""
+        if self._stopping.is_set() or not isinstance(snapshot, dict):
+            return False
+        payload = self._json_safe(snapshot)
+        user_text = str(payload.get("user_text") or "").strip()
+        if not user_text:
+            return False
+        task_id = str(payload.get("turn_id") or uuid.uuid4().hex)
+        payload["turn_id"] = task_id
+        try:
+            # Сначала долговечная запись в SQLite. Небольшая задержка допустима:
+            # принятый ход не должен исчезнуть при заполненной RAM-очереди
+            # или аварийном завершении процесса до запуска worker.
+            self._persist_task(payload)
+        except Exception as exc:
+            self.logger.error(
+                f"[Теневое мышление] не удалось сохранить задачу {task_id}: {exc}"
+            )
             return False
         try:
-            self._queue.put_nowait((value, time.time()))
-            return True
+            # Очередь здесь только будит worker. Если она заполнена, задача
+            # уже сохранена со статусом pending и будет подобрана опросом БД.
+            self._queue.put_nowait(task_id)
         except queue.Full:
-            self.logger.warning("[Теневое обучение] очередь заполнена; реплика пропущена")
-            return False
+            self.logger.warning(
+                "[Теневое мышление] очередь сигналов заполнена; "
+                f"задача {task_id} сохранена и ожидает обработки в SQLite"
+            )
+        return True
 
-    def _save_observation(self, source_text, candidates, status, created_at,
-                          error_text=""):
+    def submit(self, text):
+        """Совместимость со старой точкой вызова: создаёт упрощённую задачу."""
+        value = str(text or "").strip()
+        if not value:
+            return False
+        return self.submit_turn({
+            "turn_id": uuid.uuid4().hex,
+            "user_text": value,
+            "echo_reply": "",
+            "initial_thoughts": [],
+            "action": {"source": "legacy_submit"},
+            "created_at": time.time(),
+        })
+
+    def _persist_task(self, payload):
+        task_id = str(payload.get("turn_id") or uuid.uuid4().hex)
+        now = time.time()
+        self.db.execute(
+            """INSERT OR IGNORE INTO shadow_thought_tasks
+               (id, payload_json, status, created_at, updated_at, error_text)
+               VALUES (?, ?, 'pending', ?, ?, '')""",
+            (task_id, json.dumps(payload, ensure_ascii=False), now, now),
+        )
+        return task_id
+
+    def _next_pending(self):
+        row = self.db.fetchone(
+            "SELECT id FROM shadow_thought_tasks WHERE status='pending' "
+            "ORDER BY created_at, id LIMIT 1"
+        )
+        return row[0] if row else None
+
+    def _save_observation(self, payload, candidates, status, error_text=""):
         now = time.time()
         self.db.execute(
             """INSERT INTO shadow_observations
                (source_text, candidates_json, status, created_at, analyzed_at,
-                source_kind, source_role, modality, confidence_basis, error_text)
-               VALUES (?, ?, ?, ?, ?, 'dialogue_user', 'interlocutor',
-                       'unclassified', 'extractor_heuristic', ?)""",
-            (source_text, json.dumps(candidates, ensure_ascii=False),
-             status, created_at, now, error_text[:1000]),
+                source_kind, source_role, modality, confidence_basis, error_text, turn_id)
+               VALUES (?, ?, ?, ?, ?, 'dialogue_turn', 'interlocutor',
+                       'unclassified', 'extractor_heuristic', ?, ?)""",
+            (
+                str(payload.get("user_text") or ""),
+                json.dumps(candidates, ensure_ascii=False),
+                status,
+                float(payload.get("created_at") or now),
+                now,
+                str(error_text)[:1000],
+                str(payload.get("turn_id") or ""),
+            ),
         )
 
-    def _run(self):
-        # После stop() продолжаем разбирать очередь до маркера завершения.
-        while True:
-            try:
-                item = self._queue.get(timeout=0.25)
-            except queue.Empty:
-                if self._stopping.is_set():
-                    break
-                continue
-            try:
-                if item is None:
-                    break
-                source_text, created_at = item
-                try:
-                    extracted = self.extractor.extract_all(source_text)
-                    safe_candidates = []
-                    for candidate in extracted or []:
-                        if not isinstance(candidate, dict):
-                            continue
-                        safe_candidates.append({
-                            key: candidate.get(key)
-                            for key in ("subject", "relation", "object", "type", "confidence")
-                        })
-                    status = "candidate" if safe_candidates else "no_candidate"
-                    self._save_observation(source_text, safe_candidates, status, created_at)
-                except Exception as exc:
-                    self._save_observation(
-                        source_text, [], "analysis_error", created_at, str(exc)
-                    )
-                    self.logger.error(
-                        f"[Теневое обучение] ошибка анализа реплики: {exc}"
-                    )
-            except Exception as exc:
-                self.logger.error(f"[Теневое обучение] ошибка записи: {exc}")
-            finally:
-                self._queue.task_done()
+    @staticmethod
+    def _candidate_key(candidate):
+        return tuple(
+            str(candidate.get(key) or "").strip().casefold()
+            for key in ("subject", "relation", "object")
+        )
 
-    def recent_observations(self, limit=50, status=None):
-        """Возвращает журнал теневых наблюдений; не меняет подтверждённую память."""
+    def _compare_with_history(self, task_id, candidates):
+        """Сопоставляет новые кандидаты с прошлым опытом, не меняя базу знаний."""
+        reflections = []
+        for candidate in candidates:
+            subject, relation, obj = self._candidate_key(candidate)
+            if not subject or not relation or not obj:
+                continue
+            rows = self.db.fetchall(
+                """SELECT id, candidates_json FROM shadow_observations
+                   WHERE status='candidate' AND turn_id<>(
+                       SELECT turn_id FROM shadow_thought_tasks WHERE id=?
+                   )
+                   ORDER BY analyzed_at DESC LIMIT 200""",
+                (task_id,),
+            )
+            for observation_id, raw in rows:
+                try:
+                    previous_candidates = json.loads(raw or "[]")
+                except (TypeError, ValueError):
+                    continue
+                for previous in previous_candidates:
+                    if not isinstance(previous, dict):
+                        continue
+                    old_subject, old_relation, old_obj = self._candidate_key(previous)
+                    if old_subject != subject or old_relation != relation or not old_obj:
+                        continue
+                    if old_obj == obj:
+                        kind = "repeated_support"
+                        note = "Похожее утверждение уже встречалось в другом эпизоде."
+                    else:
+                        kind = "possible_conflict"
+                        note = (
+                            "По тому же субъекту и отношению найдено другое значение. "
+                            "Это требует контекстной проверки, а не автоматического выбора."
+                        )
+                    reflections.append({
+                        "type": kind,
+                        "candidate": candidate,
+                        "related_observation_id": observation_id,
+                        "related_candidate": previous,
+                        "note": note,
+                    })
+        return reflections
+
+    def _save_reflections(self, task_id, reflections):
+        now = time.time()
+        for item in reflections:
+            self.db.execute(
+                """INSERT INTO shadow_reflections
+                   (task_id, reflection_type, current_candidate_json,
+                    related_observation_id, related_candidate_json, note, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    task_id,
+                    item["type"],
+                    json.dumps(item["candidate"], ensure_ascii=False),
+                    item["related_observation_id"],
+                    json.dumps(item["related_candidate"], ensure_ascii=False),
+                    item["note"],
+                    now,
+                ),
+            )
+
+    def _process_task(self, task_id):
+        row = self.db.fetchone(
+            "SELECT payload_json, status FROM shadow_thought_tasks WHERE id=?",
+            (task_id,),
+        )
+        if not row or row[1] == "completed":
+            return
+        try:
+            payload = json.loads(row[0] or "{}")
+            self.db.execute(
+                "UPDATE shadow_thought_tasks SET status='analyzing', updated_at=?, error_text='' WHERE id=?",
+                (time.time(), task_id),
+            )
+            # Только реплика собеседника является источником фактических кандидатов.
+            # Ответ и мысли Эхо — контекст эпизода, но не самостоятельное доказательство.
+            extracted = self.extractor.extract_all(str(payload.get("user_text") or ""))
+            candidates = []
+            for candidate in extracted or []:
+                if not isinstance(candidate, dict):
+                    continue
+                candidates.append({
+                    key: candidate.get(key)
+                    for key in ("subject", "relation", "object", "type", "confidence")
+                })
+
+            # Отдельный проход по прошлым эпизодам. Совпадения и расхождения
+            # сохраняются как наблюдения для будущей проверки, а не как факты.
+            reflections = self._compare_with_history(task_id, candidates)
+            self._save_observation(
+                payload, candidates,
+                "candidate" if candidates else "no_candidate"
+            )
+            self._save_reflections(task_id, reflections)
+            self.db.execute(
+                "UPDATE shadow_thought_tasks SET status='completed', updated_at=? WHERE id=?",
+                (time.time(), task_id),
+            )
+        except Exception as exc:
+            try:
+                payload = json.loads(row[0] or "{}")
+                self._save_observation(payload, [], "analysis_error", str(exc))
+            except Exception:
+                pass
+            self.db.execute(
+                "UPDATE shadow_thought_tasks SET status='analysis_error', updated_at=?, error_text=? WHERE id=?",
+                (time.time(), str(exc)[:1000], task_id),
+            )
+            self.logger.error(f"[Теневое мышление] задача {task_id}: {exc}")
+
+    def _run(self):
+        # Очередь не является единственным хранилищем: после перезапуска
+        # незавершённые задачи подбираются из SQLite и не теряются.
+        self.db.execute(
+            "UPDATE shadow_thought_tasks SET status='pending', updated_at=? WHERE status='analyzing'",
+            (time.time(),),
+        )
+        while True:
+            from_queue = True
+            try:
+                task_id = self._queue.get(timeout=0.25)
+            except queue.Empty:
+                from_queue = False
+                task_id = self._next_pending()
+                if task_id is None:
+                    if self._stopping.is_set():
+                        break
+                    continue
+            try:
+                if task_id is None:
+                    # Маркер остановки — только сигнал пробуждения. Сначала
+                    # дочитываем все сохранённые задачи.
+                    task_id = self._next_pending()
+                    if task_id is None:
+                        if self._stopping.is_set():
+                            break
+                        continue
+                elif isinstance(task_id, dict):
+                    task_id = self._persist_task(task_id)
+                self._process_task(task_id)
+            except Exception as exc:
+                self.logger.error(f"[Теневое мышление] ошибка фонового цикла: {exc}")
+            finally:
+                if from_queue:
+                    self._queue.task_done()
+
+    def recent_tasks(self, limit=50, status=None):
         try:
             limit = max(1, min(500, int(limit)))
         except (TypeError, ValueError):
             limit = 50
         if status:
             rows = self.db.fetchall(
-                """SELECT id, source_text, candidates_json, status, created_at,
-                          analyzed_at, source_kind, source_role, modality,
-                          confidence_basis, error_text
-                   FROM shadow_observations
-                   WHERE status = ? ORDER BY id DESC LIMIT ?""",
+                """SELECT id, payload_json, status, created_at, updated_at, error_text
+                   FROM shadow_thought_tasks WHERE status=? ORDER BY created_at DESC LIMIT ?""",
                 (str(status), limit),
             )
         else:
             rows = self.db.fetchall(
-                """SELECT id, source_text, candidates_json, status, created_at,
-                          analyzed_at, source_kind, source_role, modality,
-                          confidence_basis, error_text
-                   FROM shadow_observations ORDER BY id DESC LIMIT ?""",
+                """SELECT id, payload_json, status, created_at, updated_at, error_text
+                   FROM shadow_thought_tasks ORDER BY created_at DESC LIMIT ?""",
                 (limit,),
             )
+        result = []
+        for row in rows:
+            try:
+                payload = json.loads(row[1] or "{}")
+            except (TypeError, ValueError):
+                payload = {}
+            result.append({
+                "id": row[0], "snapshot": payload, "status": row[2],
+                "created_at": row[3], "updated_at": row[4], "error_text": row[5],
+            })
+        return result
+
+    def recent_reflections(self, limit=100, task_id=None, reflection_type=None):
+        """Возвращает найденные межэпизодные связи и возможные расхождения."""
+        try:
+            limit = max(1, min(1000, int(limit)))
+        except (TypeError, ValueError):
+            limit = 100
+        query = """SELECT id, task_id, reflection_type, current_candidate_json,
+                          related_observation_id, related_candidate_json, note, created_at
+                   FROM shadow_reflections"""
+        clauses, params = [], []
+        if task_id:
+            clauses.append("task_id=?")
+            params.append(str(task_id))
+        if reflection_type:
+            clauses.append("reflection_type=?")
+            params.append(str(reflection_type))
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        rows = self.db.fetchall(query, tuple(params))
+        result = []
+        for row in rows:
+            try:
+                current = json.loads(row[3] or "{}")
+            except (TypeError, ValueError):
+                current = {}
+            try:
+                related = json.loads(row[5] or "{}")
+            except (TypeError, ValueError):
+                related = {}
+            result.append({
+                "id": row[0], "task_id": row[1], "type": row[2],
+                "candidate": current, "related_observation_id": row[4],
+                "related_candidate": related, "note": row[6], "created_at": row[7],
+            })
+        return result
+
+    def recent_observations(self, limit=50, status=None):
+        try:
+            limit = max(1, min(500, int(limit)))
+        except (TypeError, ValueError):
+            limit = 50
+        query = """SELECT id, source_text, candidates_json, status, created_at,
+                          analyzed_at, source_kind, source_role, modality,
+                          confidence_basis, error_text, turn_id
+                   FROM shadow_observations"""
+        params = ()
+        if status:
+            query += " WHERE status=?"
+            params = (str(status),)
+        query += " ORDER BY id DESC LIMIT ?"
+        params += (limit,)
+        rows = self.db.fetchall(query, params)
         result = []
         for row in rows:
             try:
@@ -149,31 +440,27 @@ class ShadowLearning:
             except (TypeError, ValueError):
                 candidates = []
             result.append({
-                "id": row[0],
-                "source_text": row[1],
-                "candidates": candidates,
-                "status": row[3],
-                "created_at": row[4],
-                "analyzed_at": row[5],
-                "source_kind": row[6],
-                "source_role": row[7],
-                "modality": row[8],
-                "confidence_basis": row[9],
-                "error_text": row[10],
+                "id": row[0], "source_text": row[1], "candidates": candidates,
+                "status": row[3], "created_at": row[4], "analyzed_at": row[5],
+                "source_kind": row[6], "source_role": row[7], "modality": row[8],
+                "confidence_basis": row[9], "error_text": row[10], "turn_id": row[11],
             })
         return result
 
     def stop(self, timeout=None):
-        """Дожидается обработки принятой очереди до закрытия общей базы данных."""
+        """Дожидается всех сохранённых задач перед закрытием общей базы данных."""
         if not self._stopping.is_set():
             self._stopping.set()
-            self._queue.put(None)
+            try:
+                self._queue.put_nowait(None)
+            except queue.Full:
+                pass
         self._thread.join(
             timeout=None if timeout is None else max(0.0, float(timeout))
         )
         if self._thread.is_alive():
             self.logger.warning(
-                "[Теневое обучение] поток ещё работает; базу данных закрывать нельзя"
+                "[Теневое мышление] поток ещё работает; базу данных закрывать нельзя"
             )
             return False
         return True

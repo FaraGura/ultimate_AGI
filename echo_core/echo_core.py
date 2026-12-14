@@ -126,8 +126,8 @@ class EchoCore:
         self.dialectic_engine = DialecticEngine()
         self.knowledge_extractor = KnowledgeExtractor(self.causal, self.db)
         self.knowledge_extractor._bridge_callback = self._bridge_fact_to_belief_graph
-        # Теневой анализ получает только пользовательскую реплику после ответа.
-        # Он выделяет кандидаты в отдельный журнал и не меняет подтверждённую память.
+        # Теневой контур получает неизменяемые снимки завершённых ходов от Mind.
+        # Вызов только ставит пакет в ограниченную очередь; SQLite и анализ — в worker.
         from .shadow_learning import ShadowLearning
         self.shadow_learning = ShadowLearning(self.db, self.knowledge_extractor, self.logger)
         self.pos_tagger = POSTagger()
@@ -790,14 +790,12 @@ class EchoCore:
         if teaching_mode is not None:
             self._teaching_by_ai = teaching_mode
         try:
-            # Обычный ответ формируется под блокировкой общего когнитивного
-            # состояния. Теневой анализ запускается только после её освобождения.
+            # Общий когнитивный контекст хода защищён блокировкой. Mind передаёт
+            # снимок в неблокирующую очередь; тяжёлый анализ выполняется отдельно.
             with self._turn_lock:
                 response = self._generate_response_impl(user_text)
-            if not self._teaching_by_ai:
-                shadow = getattr(self, "shadow_learning", None)
-                if shadow is not None:
-                    shadow.submit(user_text)
+            # Снимок уже поставлен в очередь внутри Mind.finish(); здесь не
+            # дублируем реплику и не ждём фонового анализа.
             return response
         finally:
             self._teaching_by_ai = previous_mode
