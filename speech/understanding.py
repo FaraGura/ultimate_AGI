@@ -27,6 +27,7 @@ from typing import Dict, List, Optional, Tuple
 from echo_core.causal_graph import normalize
 from speech.semantics import Prop
 from echo_core.temporal_reasoner import TemporalReasoner
+from speech.colloquial import ColloquialSpeech
 
 USER_NODE = "собеседник"
 PRONOUNS_1 = {"я", "мне", "меня", "мной", "мой", "моя", "моё", "мои"}
@@ -136,6 +137,7 @@ class Understanding:
         self.db = core.db
         self.aw = core.awareness
         self.morph = core._get_morph_safe()
+        self.colloquial = ColloquialSpeech()
         self.affect = Affect(core)
         self.temporal_reasoner = TemporalReasoner(getattr(core, "time_sense", None), self.morph) if getattr(core, "time_sense", None) else None
         self.topic: Optional[str] = None
@@ -648,7 +650,10 @@ class Understanding:
                 # Убираем вводный оператор вероятности только из строки грамматического
                 # разбора; исходная реплика остаётся нетронутой для памяти и источника.
                 parse_input = self.core.episode_builder.speech_act.strip_epistemic_marker(parse_input)
-                parsed_frame = self.sem.parser.parse(parse_input or resolved_clause)
+                # Нормализуем разговорную форму только для грамматического разбора.
+                # Исходная реплика и source_context остаются без изменений.
+                normalized_input = self.colloquial.normalize(parse_input or resolved_clause)
+                parsed_frame = self.sem.parser.parse(normalized_input or parse_input or resolved_clause)
                 # «Поэтому ...» продолжает причинную мысль предыдущего
                 # предложения. Причина остаётся отдельной рамкой, а новое
                 # следствие разбирается самостоятельно.
@@ -1222,6 +1227,9 @@ class Understanding:
         if not words or len(words) > 5:
             return None
         phrase = " ".join(words)
+        interjection = self.colloquial.interjection(phrase)
+        if interjection:
+            return interjection
         meaning = self.means(phrase)
         self._gesture_phrase = phrase
         if meaning == "вопрос о делах":
@@ -1242,6 +1250,14 @@ class Understanding:
         if gesture == "похвала":     # подкрепление: меня хвалят — я увереннее действую сама
             self.core.autonomy_index = min(1.0, getattr(self.core, "autonomy_index", 0.5) + 0.05)
         parts = []
+        if gesture == "удивление":
+            return "Да, неожиданно!" if v >= 0 else "Вот это поворот."
+        if gesture == "восторг":
+            return "Здорово! Что именно тебя так впечатлило?"
+        if gesture == "разочарование":
+            return "Похоже, это тебя расстроило. Что случилось?"
+        if gesture == "отвращение":
+            return "Похоже, тебе это совсем не понравилось."
         if gesture == "приветствие":    # взаимность: ответить тем же жестом
             greet = getattr(self, "means_phrase", None) or "привет"
             parts.append(f"{self._cap(greet)}{', ' + name if name else ''}!")
