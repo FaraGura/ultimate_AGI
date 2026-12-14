@@ -177,6 +177,19 @@ class EpisodicMemory:
         episode_key = str(uuid.uuid4())
         episode = (episode_key, user_text or "", echo_response or "", importance)
 
+        # Сначала синхронно фиксируем оригинал в append-only журнале.
+        # RAM-буфер и фоновый writer остаются только рабочим поисковым индексом:
+        # аварийное завершение до flush не должно терять последний разговор.
+        try:
+            self._preserve_life_rows([(
+                episode_key, user_text or "", echo_response or "",
+                importance, datetime.now().isoformat(),
+            )])
+        except Exception as e:
+            self.logger.error(
+                f"Не удалось синхронно сохранить эпизод {episode_key} в журнал жизни: {e}"
+            )
+
         with self._lock:
             self._buffer.append(episode)
             overflow = len(self._buffer) > self.BUFFER_HARD_LIMIT
