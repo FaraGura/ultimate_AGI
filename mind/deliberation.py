@@ -491,13 +491,28 @@ class Deliberation:
                 # несколько совпавших смысловых опор; общий глагол не связывает события.
                 match = relevance(record, require_subject=True)
                 if match:
-                    relevant_context["temporal"].append({
+                    temporal_item = {
                         "kind": record_type,
                         "matched_terms": match["matched"],
                         "relevance": match["strength"],
                         "status": record.get("status"),
                         "source": record.get("source"),
-                    })
+                        "event_time": record.get("occurred_at"),
+                        "time_precision": record.get("time_precision"),
+                    }
+                    # Вычисляю длительность только от времени самого события.
+                    # recorded_at — время получения сведений, а не время события.
+                    event_time = record.get("occurred_at")
+                    if event_time and clock is not None:
+                        try:
+                            elapsed = clock.elapsed_since(event_time)
+                            if elapsed is not None and elapsed >= 0:
+                                temporal_item["elapsed_since_event_seconds"] = round(elapsed, 1)
+                            elif elapsed is not None:
+                                temporal_item["clock_relation"] = "event_timestamp_in_future_or_clock_changed"
+                        except Exception:
+                            pass
+                    relevant_context["temporal"].append(temporal_item)
 
         # Самонаблюдения и выводы сна возвращаются в следующий цикл мышления.
         # Кандидаты учитываются только при предметном совпадении и сохраняют
@@ -593,6 +608,20 @@ class Deliberation:
                     "matched_terms": match["matched"],
                     "relevance": round(match["strength"] * 0.5, 2),
                 })
+
+        timed_context = [
+            item for item in relevant_context["temporal"]
+            if item.get("elapsed_since_event_seconds") is not None
+        ]
+        if timed_context:
+            nearest_elapsed = min(
+                timed_context, key=lambda item: item["elapsed_since_event_seconds"]
+            )["elapsed_since_event_seconds"]
+            thoughts.append(
+                "Учитываю не только содержание связанного события, но и его возраст: "
+                f"с момента временной отметки прошло {nearest_elapsed:.1f} секунд. "
+                "Это длительность по системным часам, а не пережитое мной время."
+            )
 
         context_strength = max(
             [item["relevance"] for key in relevant_context for item in relevant_context[key]],
