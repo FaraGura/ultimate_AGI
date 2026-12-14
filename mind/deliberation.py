@@ -727,6 +727,64 @@ class Deliberation:
         return {"thoughts": thoughts, "mode": mode, "explicit_goal": explicit_goal,
                 "frame": frame, "reply_frame": reply_frame, "history_size": len(history)}
 
+
+    def repair_unresolved_reply(self, user_text: str, reply: str, action) -> str:
+        """Replace the generic 'tell me more / I'll remember' escape with a context-aware
+        conversational response. It must not invent an answer or turn every message into a lesson."""
+        raw = (reply or "").strip()
+        generic_markers = (
+            "я не нашла фактов про это",
+            "расскажи подробнее — я запомню",
+            "не удалось сделать вывод из посылок",
+        )
+        if not raw or not any(marker in raw.casefold() for marker in generic_markers):
+            return reply
+
+        u = getattr(self.core, "understanding", None)
+        frame = None
+        if u is not None:
+            try:
+                resolved = u.resolve(user_text)
+                frame = u.sem.parser.parse(resolved)
+            except Exception:
+                frame = None
+
+        def clean(value):
+            value = str(value or "").strip()
+            return value.strip(" \\t.,!?;:«»\\"'")
+
+        topic_parts = []
+        if frame is not None:
+            for ref in (getattr(frame, "wh_target", None),
+                        getattr(frame, "obj", None),
+                        getattr(frame, "subj", None),
+                        getattr(frame, "nominal", None)):
+                lemma = clean(getattr(ref, "lemma", "") if ref is not None else "")
+                if lemma and lemma.casefold() not in {x.casefold() for x in topic_parts}:
+                    topic_parts.append(lemma)
+            pred = clean(getattr(frame, "pred", ""))
+            if pred and pred.casefold() not in {x.casefold() for x in topic_parts}:
+                topic_parts.append(pred)
+        topic = " ".join(topic_parts[:3])
+
+        # A direct question deserves an honest, specific limitation, not an
+        # unrelated statement that the system failed to find a database fact.
+        if frame is not None and getattr(frame, "act", None) == "question":
+            if topic:
+                return (f"Я пока не могу надёжно ответить на вопрос про «{topic}». "
+                        "Не хочу придумывать. Можешь уточнить, какую именно сторону разобрать?")
+            return ("Я пока не знаю ответа и не хочу его выдумывать. "
+                    "Можешь немного уточнить, что именно тебя интересует?")
+
+        # Open conversation is not an implicit teaching command. Acknowledge
+        # the actual topic and invite continuation without claiming it was learned.
+        if topic:
+            return (f"Ты говоришь о «{topic}». Я пока не уверена, что правильно уловила "
+                    "главную мысль. Что в этом для тебя самое интересное?")
+        return ("Я услышала тебя, но пока не уловила, к чему ты ведёшь. "
+                "Продолжишь мысль?")
+
+
     # ─── Сам внутренний диалог ──────────────────────────────────
     def think(self, claims: List[Dict]) -> Dict:
         thoughts: List[str] = []
