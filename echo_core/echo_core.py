@@ -145,9 +145,6 @@ class EchoCore:
         self.homeostasis = HomeostasisMonitor()
         self.homeostasis.start()
         self.skills = SkillManager(self)
-        # Общий каталог навыков управления цифровой средой. На этом этапе
-        # он принимает демонстрации и строит планы, но исполнение заблокировано.
-        self.computer = ComputerInteraction()
 
         self.router = IntentRouter(self.embedder)
         self.crystallization = CrystallizationEngine(
@@ -221,6 +218,8 @@ class EchoCore:
         self.persons = Persons(self)              # люди: каждый собеседник — отдельная личность
         # Единая временная шкала: календарное время, длительности и непрерывность запусков.
         self.time_sense = TimeSense(self.db)
+        # Навыки компьютера хранятся в SQLite и отмечаются на общей временной шкале.
+        self.computer = ComputerInteraction(self.db, time_sense=self.time_sense)
         # Единая модель собственного Я: связывает существующие подсистемы,
         # не подменяя их память, цели, состояние или карточки людей.
         self.self_model = SelfModel(
