@@ -123,6 +123,7 @@ class AssistantGUI:
         self._build_input(main)
 
         self._welcome()
+        self._recover_dialogue_turns()
         self.refresh_panel()
         self.check_proactive_queue()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -362,9 +363,21 @@ class AssistantGUI:
         self.chat.see(tk.END)
         # Режим фиксируется для конкретной реплики в момент отправки.
         teaching_mode = bool(self.core._teaching_by_ai)
+        try:
+            # Реплика фиксируется в SQLite до очистки поля ввода и до ответа.
+            turn_id = self.core.enqueue_dialogue_turn(text, teaching_mode)
+        except Exception as exc:
+            self._system(f"❌ Не удалось сохранить сообщение; оно осталось в поле ввода: {exc}")
+            return
+        self.entry.delete("1.0", tk.END)
+        self._history.append(text)
+        self._hist_pos = len(self._history)
+        self._user_msg(text)
+        self.chat.insert(tk.END, "Эхо думает…\n", "thinking")
+        self.chat.see(tk.END)
         start_worker = False
         with self._dialogue_queue_lock:
-            self._dialogue_queue.put((text, teaching_mode))
+            self._dialogue_queue.put((turn_id, text, teaching_mode))
             if not self._dialogue_worker_active:
                 self._dialogue_worker_active = True
                 start_worker = True
@@ -376,7 +389,7 @@ class AssistantGUI:
         """Последовательно обрабатывает все принятые сообщения без потери порядка."""
         while True:
             try:
-                text, teaching_mode = self._dialogue_queue.get_nowait()
+                turn_id, text, teaching_mode = self._dialogue_queue.get_nowait()
             except queue.Empty:
                 # Проверка и снятие флага под тем же lock, что и постановка:
                 # новая реплика либо попадёт в эту очередь, либо запустит worker.
@@ -392,7 +405,7 @@ class AssistantGUI:
                     return
                 continue
             try:
-                response = self.core.generate_response(text, teaching_mode=teaching_mode)
+                response = self.core.process_dialogue_turn(turn_id)
             except Exception as exc:
                 # Ошибка одного хода не останавливает очередь и не скрывает её
                 # от пользователя: для этой реплики показывается явная ошибка.
@@ -401,16 +414,60 @@ class AssistantGUI:
                 self._dialogue_queue.task_done()
             with self._dialogue_queue_lock:
                 self._pending_response_callbacks += 1
-            self.root.after(0, self._deliver_queued_response, response, teaching_mode)
+            self.root.after(
+                0, self._deliver_queued_response, response, teaching_mode, turn_id
+            )
 
-    def _deliver_queued_response(self, response, teaching_mode):
+    def _deliver_queued_response(self, response, teaching_mode, turn_id):
         try:
             self._show_response(response, teaching_mode)
+            # Снимаем отметку только после фактического вывода ответа в чат.
+            self.core.acknowledge_dialogue_delivery(turn_id)
+        except Exception as exc:
+            # Ответ остаётся со статусом ready и будет восстановлен при запуске.
+            try:
+                self.core.logger.error(
+                    f"[Диалог] Не удалось доставить ответ {turn_id}: {exc}",
+                    exc_info=True,
+                )
+            except Exception:
+                pass
         finally:
             with self._dialogue_queue_lock:
                 self._pending_response_callbacks = max(
                     0, self._pending_response_callbacks - 1
                 )
+
+    def _recover_dialogue_turns(self):
+        """Восстанавливает входящие реплики и готовые ответы после перезапуска."""
+        try:
+            turns = self.core.recover_dialogue_turns()
+        except Exception as exc:
+            self._system(f"❌ Не удалось восстановить очередь диалога: {exc}")
+            return
+        if not turns:
+            return
+        start_worker = False
+        for turn in turns:
+            self._user_msg(turn["user_text"])
+            marker = (
+                "Эхо восстанавливает сохранённый ответ…"
+                if turn["status"] == "ready"
+                else "Эхо продолжает незавершённый ход…"
+            )
+            self.chat.insert(tk.END, marker + "\n", "thinking")
+            with self._dialogue_queue_lock:
+                self._dialogue_queue.put((
+                    turn["turn_id"], turn["user_text"], turn["teaching_mode"]
+                ))
+        self.chat.see(tk.END)
+        with self._dialogue_queue_lock:
+            if not self._dialogue_worker_active:
+                self._dialogue_worker_active = True
+                start_worker = True
+        self._set_busy(True)
+        if start_worker:
+            threading.Thread(target=self._process_dialogue_queue, daemon=True).start()
 
     def _deliver_dialogue_idle(self):
         try:
