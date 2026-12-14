@@ -157,6 +157,22 @@ class Mind:
         try:
             self_model.update_experience_outcome(episode_id, action.outcome)
             if action.outcome in {"confirmed", "corrected"}:
+                # Сохраняю только наблюдаемый факт взаимодействия, а не
+                # приписываю человеку черту характера по одному эпизоду.
+                persons = getattr(self.core, "persons", None)
+                person_node = getattr(persons, "current", None) if persons is not None else None
+                if person_node:
+                    note = (
+                        "Собеседник явно подтвердил мой ответ."
+                        if action.outcome == "confirmed"
+                        else "Собеседник явно исправил мой ответ."
+                    )
+                    self_model.record_relationship_note(
+                        person_node,
+                        f"{note} Эпизод: {episode_id}.",
+                        source="explicit_feedback",
+                        confidence=0.85,
+                    )
                 claims = action.claims or []
                 # Multi-claim feedback does not identify which proposition was
                 # assessed. Never rewrite several memories from one ambiguous
