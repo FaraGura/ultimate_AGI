@@ -353,10 +353,13 @@ class AssistantGUI:
         self._set_busy(True)
         self.chat.insert(tk.END, "Эхо думает…\n", "thinking")
         self.chat.see(tk.END)
+        # Снимок ручного режима учителя берётся в UI-потоке. Фоновое
+        # обучение LM Studio работает в другом потоке и не влияет на чат.
+        teaching_mode = bool(self.core._teaching_by_ai)
 
         def work():
             try:
-                response = self.core.generate_response(text)
+                response = self.core.generate_response(text, teaching_mode=teaching_mode)
             except Exception as e:
                 response = f"[ОШИБКА] {e}"
             self.root.after(0, self._show_response, response)
