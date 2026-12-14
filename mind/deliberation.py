@@ -744,7 +744,88 @@ class Deliberation:
                     "status": item.get("status", "candidate"),
                     "relevance": item.get("relevance", 0.0),
                 })
-        result["can_compose"] = bool(result["propositions"])
+        # Прямой вывод по двум основаниям: текущая посылка о категории
+        # плюс уже сохранённое свойство/умение/место этой категории.
+        # Кандидат остаётся только в плане ответа: память не изменяется.
+        if not (getattr(frame, "mood", "indicative") == "conditional"):
+            for premise in result["propositions"]:
+                if premise["relation"] != "IS_A" or premise["negated"]:
+                    continue
+                subject, category = premise["subject"], premise["target"]
+                if not subject or not category:
+                    continue
+                categories = [(category, [subject, category])]
+                try:
+                    categories.extend(
+                        (parent, [subject] + path)
+                        for parent, path in self.aw.ancestors(category, depth=3)
+                    )
+                except Exception:
+                    pass
+                seen_candidates = set()
+                for holder, _ in categories:
+                    try:
+                        known_facts = self.aw.facts(holder)
+                    except Exception:
+                        known_facts = []
+                    for fact in known_facts:
+                        relation = str(fact.get("relation", "")).upper()
+                        if relation not in ("HAS_PROPERTY", "CAN_DO", "LOCATED_IN"):
+                            continue
+                        target = normalize(fact.get("target", "") or "")
+                        if not target:
+                            continue
+                        key = (relation, target)
+                        if key in seen_candidates:
+                            continue
+                        seen_candidates.add(key)
+                        try:
+                            verdict, path, inferred = self.aw.judge(
+                                subject, relation, target
+                            )
+                        except Exception:
+                            continue
+                        if verdict is not True or not inferred:
+                            continue
+                        try:
+                            source_confidence, source_reason = self.source(
+                                holder, relation, target
+                            )
+                        except Exception:
+                            source_confidence, source_reason = TRUST["self_formed"]
+                        confidence = round(min(0.85, source_confidence) * 0.9, 3)
+                        result.setdefault("derived_conclusions", []).append({
+                            "subject": subject,
+                            "relation": relation,
+                            "target": target,
+                            "premise": {
+                                "subject": subject,
+                                "relation": "IS_A",
+                                "target": category,
+                                "source": "current_user_utterance",
+                            },
+                            "inherited_from": holder,
+                            "inherited_fact": {
+                                "subject": holder,
+                                "relation": relation,
+                                "target": target,
+                                "source_reason": source_reason,
+                            },
+                            "path": list(path or [subject, holder]),
+                            "confidence": confidence,
+                            "status": "candidate",
+                            "stored_as_fact": False,
+                        })
+                        if len(result["derived_conclusions"]) >= 2:
+                            break
+                    if len(result.get("derived_conclusions", [])) >= 2:
+                        break
+                if result.get("derived_conclusions"):
+                    break
+
+        result["can_compose"] = bool(
+            result["propositions"] or result.get("derived_conclusions")
+        )
         if not result["propositions"]:
             result["limitations"].append("no_grounded_proposition_to_express")
         if result["memory_links"]:
