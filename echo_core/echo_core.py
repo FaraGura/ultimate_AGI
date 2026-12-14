@@ -361,7 +361,8 @@ class EchoCore:
         try:
             shadow = getattr(self, "shadow_learning", None)
             if shadow is not None:
-                shadow.stop(timeout=2.0)
+                # Поток должен дочитать принятую очередь до закрытия общей SQLite.
+                shadow.stop()
         except Exception as e:
             self.logger.error(f"Ошибка остановки теневого обучения: {e}")
         try:
