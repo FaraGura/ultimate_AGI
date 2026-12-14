@@ -768,6 +768,8 @@ class Deliberation:
                     except Exception:
                         known_facts = []
                     for fact in known_facts:
+                        if normalize(fact.get("source", "") or "") != normalize(holder):
+                            continue
                         relation = str(fact.get("relation", "")).upper()
                         if relation not in ("HAS_PROPERTY", "CAN_DO", "LOCATED_IN"):
                             continue
