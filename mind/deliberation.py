@@ -854,13 +854,9 @@ class Deliberation:
                                 "relation": relation,
                                 "target": target,
                                 "source_reason": source_reason,
-                                "confidence": next((
-                                    float(fact.get("confidence"))
-                                    for fact in known_facts
-                                    if normalize(fact.get("source", "") or "") == normalize(holder)
-                                    and str(fact.get("relation", "")).upper() == relation
-                                    and normalize(fact.get("target", "") or "") == target
-                                ), source_confidence),
+                                "confidence": float(
+                                    fact.get("confidence") or source_confidence
+                                ),
                                 "provenance": fact.get("provenance", ""),
                             },
                             "path": [subject] + categories[:category_index + 1],
