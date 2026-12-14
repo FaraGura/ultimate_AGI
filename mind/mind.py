@@ -360,6 +360,30 @@ class Mind:
         thought = plan.get("response_thought") or {}
         if u is None or frame is None or not thought.get("can_compose"):
             return reply
+        # Не подменяю согласие автоматическим подтверждением. Если память
+        # содержит прямое противоречащее знание, Эхо может спокойно возразить.
+        disagreements = thought.get("disagreements") or []
+        if disagreements:
+            item = disagreements[0]
+            try:
+                statement = u._say(
+                    item["subject"], item["relation"], item["target"],
+                    bool(item["known_verdict"]),
+                )
+                if statement:
+                    qualifier = (
+                        "Это мой вывод по цепочке знаний"
+                        if item.get("known_is_inferred")
+                        else "Такое знание уже есть в моей памяти"
+                    )
+                    self.current.decision.update({
+                        "applied_strategy": strategy,
+                        "response_act": "grounded_disagreement",
+                        "disagreement": item,
+                    })
+                    return f"Я не совсем согласна. {qualifier}: {statement}."
+            except Exception as exc:
+                self.core.logger.debug(f"[Разум] выражение несогласия: {exc}")
         try:
             props = u.sem.props(frame)
             allowed = {
