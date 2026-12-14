@@ -437,7 +437,8 @@ class Deliberation:
         relevant_context = {
             "goals": [], "experiences": [], "temporal": [],
             "self_reflections": [], "temporal_reflections": [],
-            "decision_patterns": [],
+            "causal_reflections": [], "followups": [],
+            "decision_reflections": [], "decision_patterns": [],
         }
 
         def relevance(record, require_subject=False):
@@ -510,6 +511,37 @@ class Deliberation:
                     "relevance": round(match["strength"] * 0.6, 2),
                     "status": record.get("status", "candidate"),
                 })
+        sleep_reflections = self_context.get("sleep_reflections") or {}
+        for record in (sleep_reflections.get("causal") or []):
+            match = relevance(record)
+            if match:
+                relevant_context["causal_reflections"].append({
+                    "source": record.get("source", ""),
+                    "target": record.get("target", ""),
+                    "matched_terms": match["matched"],
+                    "relevance": round(match["strength"] * 0.45, 2),
+                    "status": record.get("status", "candidate"),
+                    "confidence": record.get("confidence"),
+                    "alternatives_checked": bool(record.get("alternatives_checked", False)),
+                })
+        for record in (sleep_reflections.get("followups") or []):
+            match = relevance(record)
+            if match:
+                relevant_context["followups"].append({
+                    "description": record.get("description", record.get("kind", "")),
+                    "matched_terms": match["matched"],
+                    "relevance": round(match["strength"] * 0.7, 2),
+                    "status": record.get("status", "pending_review"),
+                })
+        for record in (sleep_reflections.get("decisions") or []):
+            match = relevance(record)
+            if match:
+                relevant_context["decision_reflections"].append({
+                    "interpretation": record.get("interpretation", ""),
+                    "matched_terms": match["matched"],
+                    "relevance": round(match["strength"] * 0.5, 2),
+                    "status": record.get("status", "candidate"),
+                })
         for record in (self_context.get("decision_patterns") or []):
             match = relevance(record)
             if match:
@@ -535,6 +567,9 @@ class Deliberation:
                 f"опыт — {len(relevant_context['experiences'])}, "
                 f"временные записи — {len(relevant_context['temporal'])}, "
                 f"временные выводы сна — {len(relevant_context['temporal_reflections'])}, "
+                f"причинные гипотезы сна — {len(relevant_context['causal_reflections'])}, "
+                f"отложенные проверки — {len(relevant_context['followups'])}, "
+                f"выводы о решениях — {len(relevant_context['decision_reflections'])}, "
                 f"самонаблюдения — {len(relevant_context['self_reflections'])}, "
                 f"поведенческие шаблоны — {len(relevant_context['decision_patterns'])}; "
                 f"сильнейшая связь — {context_strength:.2f}. "
