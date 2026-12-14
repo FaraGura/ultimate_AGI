@@ -655,6 +655,28 @@ class Mind:
                     self.log.save(a)
             except Exception as e:
                 self.core.logger.debug(f"[Автобиография] решение не привязано к эпизоду: {e}")
+        # Перед очисткой текущего Action передаю в независимый контур
+        # неизменяемый снимок уже завершённого хода. Он не участвует в ответе.
+        shadow = getattr(self.core, "shadow_learning", None)
+        if shadow is not None:
+            try:
+                shadow.submit_turn({
+                    "turn_id": getattr(self.core, "_current_turn_id", None),
+                    "created_at": time.time(),
+                    "user_text": text,
+                    "echo_reply": strip_tag(reply),
+                    "initial_thoughts": list(a.thoughts),
+                    "action": {
+                        "intent": a.intent,
+                        "mechanism": a.mechanism,
+                        "mode": a.mode,
+                        "confidence": a.confidence,
+                        "outcome": a.outcome,
+                        "decision": dict(a.decision or {}),
+                    },
+                })
+            except Exception as exc:
+                self.core.logger.debug(f"[Теневое мышление] снимок хода не передан: {exc}")
         self.core._last_episode_id = None
         self.current = None
         self.response_plan = None
