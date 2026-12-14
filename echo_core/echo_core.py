@@ -850,6 +850,19 @@ class EchoCore:
         try:
             for fallback_text in fallback_texts:
                 fallback_response = self._respond(fallback_text)
+                # Mind заранее собрал смысловой кандидат ответа. Даём ему
+                # отдельный шанс выразить этот смысл, если базовый обработчик
+                # ограничился пустым подтверждением. Это не меняет обучение
+                # и не превращает пользовательскую позицию в обязательную истину.
+                mind = getattr(self, "mind", None)
+                if mind is not None:
+                    try:
+                        response_frame = u.sem.parser.parse(u.resolve(fallback_text))
+                        fallback_response = mind.shape_learning_reply(
+                            response_frame, fallback_text, fallback_response
+                        )
+                    except Exception as e:
+                        self.logger.debug(f"[Разум] выражение мысли в ответе: {e}")
                 try:
                     fallback_response = u.repair(fallback_text, fallback_response)
                 except Exception as e:
