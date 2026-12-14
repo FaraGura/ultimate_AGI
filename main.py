@@ -87,6 +87,7 @@ class AssistantGUI:
         self.core = EchoCore()
         self.core.gui_callbacks["clear_chat"] = lambda: self.root.after(0, self.clear_chat)
         self._busy = False
+        self._closing = False
         # Входящие реплики хранятся в FIFO-очереди. Пока Эхо отвечает,
         # новые сообщения принимаются и ждут своей очереди, а не отбрасываются.
         self._dialogue_queue = queue.Queue()
@@ -347,7 +348,7 @@ class AssistantGUI:
 
     def send_message(self):
         text = self.entry.get("1.0", tk.END).strip()
-        if not text or text == PLACEHOLDER:
+        if not text or text == PLACEHOLDER or self._closing:
             return
         if getattr(self, "_in_lesson", False):
             self._system("Эхо сейчас на уроке в Классе — дождись конца урока или останови его.")
@@ -410,7 +411,9 @@ class AssistantGUI:
         self._busy = busy
         # Во время обычного ответа отправка остаётся доступной: сообщение
         # будет добавлено в FIFO. Во время урока ввод по-прежнему блокируется.
-        self.send_btn.set_enabled(not getattr(self, "_in_lesson", False))
+        self.send_btn.set_enabled(
+            not getattr(self, "_in_lesson", False) and not self._closing
+        )
         self.dot.config(fg=C["warn"] if busy else C["ok"])
 
     # ─── Панель памяти ───────────────────────────────────────────
@@ -574,10 +577,27 @@ class AssistantGUI:
         self.refresh_panel()
 
     def on_close(self):
-        """Сохраняет память на диск перед выходом."""
+        """Не закрывает БД, пока принятые сообщения ещё обрабатываются."""
+        if self._closing:
+            return
+        self._closing = True
+        self.send_btn.set_enabled(False)
         try:
             if self.llm_thread and self.llm_thread.is_alive():
                 self.llm_stop_event.set()
+        except Exception:
+            pass
+        self._finish_close_when_idle()
+
+    def _finish_close_when_idle(self):
+        # Оставляем Tk event loop активным: worker должен успеть передать
+        # каждый ответ в окно, а EchoCore — завершить все ходы до закрытия БД.
+        with self._dialogue_queue_lock:
+            active = self._dialogue_worker_active or not self._dialogue_queue.empty()
+        if active:
+            self.root.after(100, self._finish_close_when_idle)
+            return
+        try:
             self.core.shutdown()
         finally:
             self.root.destroy()
