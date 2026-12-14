@@ -355,12 +355,6 @@ class AssistantGUI:
         if getattr(self, "_in_lesson", False):
             self._system("Эхо сейчас на уроке в Классе — дождись конца урока или останови его.")
             return
-        self.entry.delete("1.0", tk.END)
-        self._history.append(text)
-        self._hist_pos = len(self._history)
-        self._user_msg(text)
-        self.chat.insert(tk.END, "Эхо думает…\n", "thinking")
-        self.chat.see(tk.END)
         # Режим фиксируется для конкретной реплики в момент отправки.
         teaching_mode = bool(self.core._teaching_by_ai)
         try:
