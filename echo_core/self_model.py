@@ -99,6 +99,15 @@ class SelfModel:
                     defaults = self._empty_data()
                     for key, value in defaults.items():
                         data.setdefault(key, value)
+                    # Merge nested policy defaults as well: setdefault alone
+                    # would leave older installations without newly added guards.
+                    stored_policy = data.get("memory_safety")
+                    if not isinstance(stored_policy, dict):
+                        stored_policy = {}
+                    data["memory_safety"] = {
+                        **defaults["memory_safety"],
+                        **stored_policy,
+                    }
                     data["schema_version"] = _SCHEMA_VERSION
                     return data
             except (TypeError, ValueError):
@@ -145,11 +154,12 @@ class SelfModel:
                 })
                 known.add(key)
                 added += 1
-            if added:
-                index.sort(key=lambda item: float(item.get("timestamp", 0.0)))
-                # This is a working cache only; older source episodes remain
-                # independently recoverable from the append-only life ledger.
-                self._data["autobiographical_index"] = index[-_MAX_OBSERVATIONS:]
+            index.sort(key=lambda item: float(item.get("timestamp", 0.0)))
+            # This is a working cache only; older source episodes remain
+            # independently recoverable from the append-only life ledger.
+            bounded_index = index[-_MAX_OBSERVATIONS:]
+            if added or len(bounded_index) != len(index):
+                self._data["autobiographical_index"] = bounded_index
                 self._persist()
         return added
 
