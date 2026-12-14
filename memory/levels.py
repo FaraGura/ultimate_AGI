@@ -97,6 +97,12 @@ class MemoryLevels:
             "UPDATE events SET last_decay_at=? WHERE last_decay_at IS NULL",
             (time.time(),)
         )
+        # Earlier versions could mark old personal events as faded (2).
+        # Restore them to the retrievable pool; no autobiographical record is
+        # discarded merely because it was old or rarely recalled.
+        self.db.execute(
+            "UPDATE events SET consolidated=0 WHERE about_user=1 AND consolidated=2"
+        )
         # Один ход диалога может повторно пройти через обработчик при повторной
         # маршрутизации. ID хода делает такую запись идемпотентной; старые строки
         # остаются без ID и не требуют разрушительной миграции.
