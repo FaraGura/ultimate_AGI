@@ -374,7 +374,7 @@ class Mind:
         strategy = plan.get("strategy")
         generic_ack = strip_tag(reply).strip().casefold().rstrip(".!?… ")
         is_generic_ack = generic_ack in {"поняла", "понятно"}
-        if strategy not in ("continue", "align", "answer"):
+        if strategy not in ("continue", "align", "answer", "acknowledge"):
             return reply
         u = self.u
         thought = plan.get("response_thought") or {}
@@ -392,9 +392,9 @@ class Mind:
                 )
                 if statement:
                     qualifier = (
-                        "Это мой вывод по цепочке знаний"
+                        "По моей прежней цепочке рассуждений"
                         if item.get("known_is_inferred")
-                        else "Такое знание уже есть в моей памяти"
+                        else "У меня есть другое основание"
                     )
                     self.current.decision.update({
                         "applied_strategy": strategy,
@@ -495,10 +495,12 @@ class Mind:
                     plan.update(applied)
                     if self.current is not None:
                         self.current.decision.update(applied)
-                    return f"Я уловила твою мысль: {statement}. {prompt}"
-                return f"Я уловила твою мысль: {statement}."
+                    return f"{statement[:1].upper() + statement[1:]}. {prompt}"
+                return statement[:1].upper() + statement[1:] + "."
             if strategy == "align":
-                return f"Похоже, я уловила твою мысль: {statement}."
+                return f"Похоже, я правильно поняла: {statement}."
+            if strategy == "acknowledge":
+                return f"Ага, {statement}."
             # Для ответа сохраняю прямую формулировку смысла.
             return "[ПОНИМАНИЕ] " + statement + "."
         except Exception as exc:
