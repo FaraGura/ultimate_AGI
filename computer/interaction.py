@@ -22,7 +22,80 @@ class ActionKind(str, Enum):
     SCROLL = "scroll"
     WAIT_FOR_STATE = "wait_for_state"
     SAVE_FILE = "save_file"
+    CREATE_DOCUMENT = "create_document"
     READ_VISIBLE_TEXT = "read_visible_text"
+
+
+class SemanticOperationKind(str, Enum):
+    """Смысловые операции, получаемые из явных шагов демонстрации."""
+    OPEN_WORKSPACE = "open_workspace"
+    CREATE_ARTIFACT = "create_artifact"
+    ENTER_CONTENT = "enter_content"
+    SAVE_ARTIFACT = "save_artifact"
+    VERIFY_RESULT = "verify_result"
+    INTERACT_WITH_CONTROL = "interact_with_control"
+    WAIT_FOR_CONDITION = "wait_for_condition"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class SemanticOperation:
+    """Смысл операции с указанием исходных шагов и проверяемого результата."""
+    kind: SemanticOperationKind
+    target: str = ""
+    parameters: Dict[str, str] = field(default_factory=dict)
+    source_step_indices: Tuple[int, ...] = ()
+    preconditions: Tuple[str, ...] = ()
+    expected_result: str = ""
+    verification: str = ""
+    confidence: float = 0.0
+
+
+class SemanticDemonstrationParser:
+    """Структурно переводит явные шаги в смысловые операции без догадок о UI."""
+
+    _MAPPING = {
+        ActionKind.OPEN_APPLICATION: SemanticOperationKind.OPEN_WORKSPACE,
+        ActionKind.FOCUS_WINDOW: SemanticOperationKind.OPEN_WORKSPACE,
+        ActionKind.CREATE_DOCUMENT: SemanticOperationKind.CREATE_ARTIFACT,
+        ActionKind.TYPE_TEXT: SemanticOperationKind.ENTER_CONTENT,
+        ActionKind.SAVE_FILE: SemanticOperationKind.SAVE_ARTIFACT,
+        ActionKind.WAIT_FOR_STATE: SemanticOperationKind.WAIT_FOR_CONDITION,
+        ActionKind.READ_VISIBLE_TEXT: SemanticOperationKind.VERIFY_RESULT,
+        ActionKind.CLICK: SemanticOperationKind.INTERACT_WITH_CONTROL,
+        ActionKind.PRESS_KEY: SemanticOperationKind.INTERACT_WITH_CONTROL,
+        ActionKind.SCROLL: SemanticOperationKind.INTERACT_WITH_CONTROL,
+    }
+
+    @classmethod
+    def parse(cls, steps: Iterable[ActionStep]) -> List[SemanticOperation]:
+        operations = []
+        for index, step in enumerate(steps):
+            kind = cls._MAPPING.get(step.kind, SemanticOperationKind.UNKNOWN)
+            expected = (step.expected_state or "").strip()
+            verification = expected if expected else (
+                "Требуется отдельное наблюдение результата"
+                if kind in (SemanticOperationKind.SAVE_ARTIFACT,
+                            SemanticOperationKind.CREATE_ARTIFACT,
+                            SemanticOperationKind.VERIFY_RESULT)
+                else ""
+            )
+            parameters = {}
+            if step.value:
+                parameters["value"] = step.value
+            if step.rationale:
+                parameters["rationale"] = step.rationale
+            operations.append(SemanticOperation(
+                kind=kind,
+                target=step.target,
+                parameters=parameters,
+                source_step_indices=(index,),
+                preconditions=(),
+                expected_result=expected,
+                verification=verification,
+                confidence=0.9 if kind != SemanticOperationKind.UNKNOWN else 0.0,
+            ))
+        return operations
 
 
 class SkillStatus(str, Enum):
@@ -69,6 +142,7 @@ class Skill:
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     skill_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    semantic_operations: List[SemanticOperation] = field(default_factory=list)
 
     def validate(self) -> Tuple[bool, List[str]]:
         errors = []
@@ -159,6 +233,16 @@ class ComputerInteraction:
             "failures": skill.failures,
             "created_at": skill.created_at,
             "updated_at": skill.updated_at,
+            "semantic_operations": [
+                {"kind": operation.kind.value, "target": operation.target,
+                 "parameters": operation.parameters,
+                 "source_step_indices": list(operation.source_step_indices),
+                 "preconditions": list(operation.preconditions),
+                 "expected_result": operation.expected_result,
+                 "verification": operation.verification,
+                 "confidence": operation.confidence}
+                for operation in skill.semantic_operations
+            ],
         }, ensure_ascii=False)
 
     def _persist_skill(self, skill: Skill) -> None:
@@ -206,6 +290,19 @@ class ComputerInteraction:
                     created_at=float(data.get("created_at", time.time())),
                     updated_at=float(data.get("updated_at", time.time())),
                     skill_id=skill_id,
+                    semantic_operations=[
+                        SemanticOperation(
+                            kind=SemanticOperationKind(item["kind"]),
+                            target=item.get("target", ""),
+                            parameters=item.get("parameters", {}),
+                            source_step_indices=tuple(item.get("source_step_indices", [])),
+                            preconditions=tuple(item.get("preconditions", [])),
+                            expected_result=item.get("expected_result", ""),
+                            verification=item.get("verification", ""),
+                            confidence=float(item.get("confidence", 0.0)),
+                        )
+                        for item in data.get("semantic_operations", [])
+                    ],
                 )
                 valid, _ = skill.validate()
                 if valid:
@@ -241,6 +338,7 @@ class ComputerInteraction:
         valid, errors = skill.validate()
         if not valid:
             raise ValueError("invalid_skill: " + ", ".join(errors))
+        skill.semantic_operations = SemanticDemonstrationParser.parse(skill.steps)
         self.skills[skill.skill_id] = skill
         self._persist_skill(skill)
         if self.time_sense is not None:
@@ -303,6 +401,19 @@ class ComputerInteraction:
                 for step in skill.steps
             ],
             "success_criteria": list(skill.success_criteria),
+            "semantic_operations": [
+                {
+                    "kind": operation.kind.value,
+                    "target": operation.target,
+                    "parameters": dict(operation.parameters),
+                    "source_step_indices": list(operation.source_step_indices),
+                    "preconditions": list(operation.preconditions),
+                    "expected_result": operation.expected_result,
+                    "verification": operation.verification,
+                    "confidence": operation.confidence,
+                }
+                for operation in skill.semantic_operations
+            ],
             "provenance": skill.provenance,
             "confidence": skill.confidence,
         }
