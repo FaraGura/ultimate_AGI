@@ -97,6 +97,32 @@ class SpeechActClassifier:
 
         return "UNKNOWN"
 
+    @staticmethod
+    def epistemic_marker(text: str):
+        """Return (marker, confidence) for an explicit uncertainty operator."""
+        lower = (text or "").lower().strip()
+        markers = (
+            (r"^(?:скорее\\s+всего)\\b", "скорее всего", 0.78),
+            (r"^(?:вряд\\s+ли|врятли)\\b", "вряд ли", 0.18),
+            (r"^(?:вероятно)\\b", "вероятно", 0.68),
+            (r"^(?:наверное|наверно)\\b", "наверное", 0.62),
+            (r"^(?:возможно)\\b", "возможно", 0.38),
+            (r"^(?:может\\s+быть)\\b", "может быть", 0.48),
+            (r"^(?:скорее)\\s*[,—:]", "скорее", 0.65),
+        )
+        for pattern, label, confidence in markers:
+            if re.search(pattern, lower):
+                return label, confidence
+        return None, None
+
+    @staticmethod
+    def strip_epistemic_marker(text: str) -> str:
+        """Remove only a leading epistemic phrase before grammatical parsing."""
+        value = (text or "").strip()
+        return re.sub(
+            r"^(?:возможно|вероятно|наверное|наверно|вряд\\s+ли|врятли|скорее\\s+всего|может\\s+быть|скорее)\\s*[,—:]?\\s*",
+            "", value, flags=re.IGNORECASE
+        ).strip()
 
 # ======================
 if __name__ == "__main__":
