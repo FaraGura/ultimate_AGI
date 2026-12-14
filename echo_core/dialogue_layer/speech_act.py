@@ -120,7 +120,7 @@ class SpeechActClassifier:
         """Remove only a leading epistemic phrase before grammatical parsing."""
         value = (text or "").strip()
         return re.sub(
-            r"^(?:возможно|вероятно|наверное|наверно|вряд\s+ли|врятли|скорее\s+всего|может\s+быть|скорее)\s*[,—:]?\s*",
+            r"^(?:возможно|вероятно|наверное|наверно|вряд\s+ли|врятли|скорее\s+всего|может\s+быть)\s*[,—:]?\s*",
             "", value, flags=re.IGNORECASE
         ).strip()
 
