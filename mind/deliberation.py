@@ -638,6 +638,18 @@ class Deliberation:
             if question_focus["target"]:
                 thoughts.append(f"Вопрос о признаке относится к «{question_focus['target']}», а не к любому предмету из контекста.")
         strategy = max(scores, key=scores.get)
+        # Отдельно собираю содержание возможной мысли. Это не готовая реплика:
+        # здесь фиксируются только реально разобранные пропозиции и связи,
+        # которые уже подтверждены контекстом/памятью.
+        response_thought = self._compose_response_thought(
+            frame, strategy, dialogue_link, relevant_context
+        )
+        if response_thought.get("propositions"):
+            thoughts.append(
+                "Собрала содержание ответа отдельно от его словесной формы: "
+                f"{len(response_thought['propositions'])} смысловых опор. "
+                "Теперь их можно выразить, не подменяя мысль заготовленной фразой."
+            )
         thoughts.append("Основание выбора: " + evidence)
         thoughts.append(f"Шаг 5. Выбираю тип реакции «{strategy}»; формулировка будет построена одним проходом.")
         return {"phase": "pre_answer", "strategy": strategy, "alternatives": list(scores),
@@ -648,9 +660,73 @@ class Deliberation:
                 "hypothetical": hypothetical,
                 "previous_echo_text": previous_echo_text[:500] if dialogue_link["kind"] != "none" else "",
                 "context_relevance": self._journal_safe(relevant_context),
+                "response_thought": self._journal_safe(response_thought),
                 "energy_at_decision": round(energy, 3), "valence_at_decision": round(valence, 3),
                 "mood_at_decision": mood, "time_context": time_context,
                 "self_context": self_context, "thoughts": thoughts}
+
+
+    def _compose_response_thought(self, frame, strategy: str,
+                                  dialogue_link: Dict, relevant_context: Dict) -> Dict:
+        """Build a structured meaning candidate before verbalization.
+
+        This is deliberately not a free-form language generator. It records
+        the semantic material available for a response and its evidence, so
+        later stages can compose wording without inventing a conclusion.
+        """
+        result = {
+            "kind": "semantic_response_candidate",
+            "strategy": strategy,
+            "propositions": [],
+            "dialogue_link": self._journal_safe(dialogue_link or {}),
+            "memory_links": [],
+            "can_compose": False,
+            "limitations": [],
+        }
+        u = getattr(self.core, "understanding", None)
+        if frame is None or u is None:
+            result["limitations"].append("semantic_frame_unavailable")
+            return result
+        if strategy not in ("continue", "align", "answer"):
+            result["limitations"].append("strategy_does_not_call_for_contentful_continuation")
+            return result
+        try:
+            props = u.sem.props(frame)
+        except Exception:
+            props = []
+            result["limitations"].append("proposition_extraction_failed")
+        for prop in (props or [])[:3]:
+            subject = normalize(getattr(prop, "s", "") or "")
+            relation = str(getattr(prop, "rel", "") or "")
+            target = normalize(getattr(prop, "o", "") or "")
+            if not subject or not relation:
+                continue
+            result["propositions"].append({
+                "subject": subject,
+                "relation": relation,
+                "target": target,
+                "source": "current_user_utterance",
+            })
+        # Memory candidates remain references with provenance/status; they are
+        # not promoted into claims merely because their vocabulary overlaps.
+        for key in ("experiences", "temporal", "causal_reflections",
+                    "decision_reflections", "position_changes"):
+            for item in (relevant_context or {}).get(key, [])[:2]:
+                result["memory_links"].append({
+                    "kind": key,
+                    "matched_terms": list(item.get("matched_terms") or [])[:5],
+                    "status": item.get("status", "candidate"),
+                    "relevance": item.get("relevance", 0.0),
+                })
+        result["can_compose"] = bool(result["propositions"])
+        if not result["propositions"]:
+            result["limitations"].append("no_grounded_proposition_to_express")
+        if result["memory_links"]:
+            result["limitations"].append(
+                "memory_links_are_contextual_hints_not_new_factual_conclusions"
+            )
+        return result
+
 
     # ─── Разбор диалогового ответа ───────────────────────────────
     def think_dialogue(self, user_text: str, reply: str, action) -> Dict:
