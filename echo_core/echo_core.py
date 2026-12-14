@@ -866,31 +866,28 @@ class EchoCore:
             "WHERE turn_id=? AND status IN ('queued', 'processing')",
             (now, turn_id),
         )
+        error_text = None
         try:
             response = self.generate_response(
                 user_text, teaching_mode=bool(teaching_mode), turn_id=turn_id
             )
             response = str(response or "…")
-            self.db.execute(
-                "UPDATE dialogue_outbox SET status='ready', response=?, "
-                "error_text=NULL, updated_at=? WHERE turn_id=?",
-                (response, time.time(), turn_id),
-            )
-            return response
         except Exception as exc:
             error_text = f"{type(exc).__name__}: {exc}"
             response = f"[ОШИБКА] Не удалось сформировать ответ: {error_text}"
-            # Даже ошибка сохраняется как доставляемый результат: исходная
-            # реплика не исчезает и после перезапуска пользователь увидит итог.
-            self.db.execute(
-                "UPDATE dialogue_outbox SET status='ready', response=?, "
-                "error_text=?, updated_at=? WHERE turn_id=?",
-                (response, error_text, time.time(), turn_id),
-            )
             self.logger.error(
                 f"[Диалог] Ошибка хода {turn_id}: {error_text}", exc_info=True
             )
-            return response
+
+        # Сохранение результата находится ВНЕ try генерации. Ошибка записи
+        # не должна подменять уже сформированный ответ сообщением об ошибке.
+        # При сбое записи ход останется processing и будет повторён при старте.
+        self.db.execute(
+            "UPDATE dialogue_outbox SET status='ready', response=?, "
+            "error_text=?, updated_at=? WHERE turn_id=?",
+            (response, error_text, time.time(), turn_id),
+        )
+        return response
 
     def acknowledge_dialogue_delivery(self, turn_id: str):
         """Отмечает ответ доставленным только после его вывода в окно."""
