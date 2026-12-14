@@ -153,6 +153,21 @@ class Mind:
             return
         try:
             self_model.update_experience_outcome(episode_id, action.outcome)
+            if action.outcome in {"confirmed", "corrected"}:
+                evidence = str((action.decision or {}).get("feedback_evidence") or "")
+                for claim in (action.claims or [])[:8]:
+                    subject = claim.get("s")
+                    predicate = claim.get("rel")
+                    value = claim.get("o")
+                    if not (subject and predicate and value):
+                        continue
+                    original = bool(claim.get("verdict", True))
+                    accepted = original if action.outcome == "confirmed" else not original
+                    self_model.record_epistemic_position(
+                        subject, predicate, value, accepted,
+                        evidence or f"Собеседник явно {action.outcome} мой вывод.",
+                        episode_id=episode_id, confidence=0.85,
+                    )
         except Exception as exc:
             self.core.logger.debug(f"[Автобиография] результат действия не обновлён: {exc}")
 
@@ -215,6 +230,7 @@ class Mind:
 
         hedged = last.mode == "deliberate" and last.confidence < 0.7
         self._credit(last, verdict > 0, hedged)
+        last.decision.setdefault("feedback_evidence", text[:500])
         last.outcome = "confirmed" if verdict > 0 else "corrected"
         self.log.save(last)
         self._sync_autobiographical_outcome(last)
