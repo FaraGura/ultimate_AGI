@@ -126,6 +126,10 @@ class EchoCore:
         self.dialectic_engine = DialecticEngine()
         self.knowledge_extractor = KnowledgeExtractor(self.causal, self.db)
         self.knowledge_extractor._bridge_callback = self._bridge_fact_to_belief_graph
+        # Теневой анализ получает только пользовательскую реплику после ответа.
+        # Он выделяет кандидаты в отдельный журнал и не меняет подтверждённую память.
+        from .shadow_learning import ShadowLearning
+        self.shadow_learning = ShadowLearning(self.db, self.knowledge_extractor, self.logger)
         self.pos_tagger = POSTagger()
         self.logic_parser = LogicParser()
         self.induction_threshold = 3
@@ -354,6 +358,12 @@ class EchoCore:
                     comp.stop()
             except Exception:
                 pass
+        try:
+            shadow = getattr(self, "shadow_learning", None)
+            if shadow is not None:
+                shadow.stop(timeout=2.0)
+        except Exception as e:
+            self.logger.error(f"Ошибка остановки теневого обучения: {e}")
         try:
             self.db.close()           # коммит и закрытие: ядро можно пересоздать в том же процессе
         except Exception as e:
@@ -779,10 +789,15 @@ class EchoCore:
         if teaching_mode is not None:
             self._teaching_by_ai = teaching_mode
         try:
-            # Обычный чат и фоновый учитель могут работать параллельно,
-            # но общий когнитивный контекст обрабатывается строго по одному ходу.
+            # Обычный ответ формируется под блокировкой общего когнитивного
+            # состояния. Теневой анализ запускается только после её освобождения.
             with self._turn_lock:
-                return self._generate_response_impl(user_text)
+                response = self._generate_response_impl(user_text)
+            if not self._teaching_by_ai:
+                shadow = getattr(self, "shadow_learning", None)
+                if shadow is not None:
+                    shadow.submit(user_text)
+            return response
         finally:
             self._teaching_by_ai = previous_mode
 
