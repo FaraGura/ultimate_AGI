@@ -68,6 +68,10 @@ class ShadowLearning:
             "CREATE INDEX IF NOT EXISTS idx_shadow_observations_status "
             "ON shadow_observations(status, created_at)"
         )
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_shadow_observations_turn "
+            "ON shadow_observations(turn_id) WHERE turn_id <> ''"
+        )
         self._thread = threading.Thread(
             target=self._run, name="EchoShadowThinking", daemon=True
         )
