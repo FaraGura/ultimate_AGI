@@ -114,7 +114,7 @@ class ShadowLearning:
         return str(value)[:500]
 
     def submit_turn(self, snapshot):
-        """Сохраняет отдельную задачу размышления; очередь не блокирует диалог."""
+        """Надёжно фиксирует задачу до возврата; тяжёлый анализ остаётся фоновым."""
         if self._stopping.is_set() or not isinstance(snapshot, dict):
             return False
         payload = self._json_safe(snapshot)
@@ -124,15 +124,25 @@ class ShadowLearning:
         task_id = str(payload.get("turn_id") or uuid.uuid4().hex)
         payload["turn_id"] = task_id
         try:
-            # Только копирование в ограниченную очередь. SQLite-запись выполняет
-            # worker, чтобы синхронный контур ответа не ждал дисковой операции.
-            self._queue.put_nowait(payload)
-            return True
-        except queue.Full:
-            self.logger.warning(
-                "[Теневое мышление] очередь заполнена; фоновая задача пропущена"
+            # Сначала долговечная запись в SQLite. Небольшая задержка допустима:
+            # принятый ход не должен исчезнуть при заполненной RAM-очереди
+            # или аварийном завершении процесса до запуска worker.
+            self._persist_task(payload)
+        except Exception as exc:
+            self.logger.error(
+                f"[Теневое мышление] не удалось сохранить задачу {task_id}: {exc}"
             )
             return False
+        try:
+            # Очередь здесь только будит worker. Если она заполнена, задача
+            # уже сохранена со статусом pending и будет подобрана опросом БД.
+            self._queue.put_nowait(task_id)
+        except queue.Full:
+            self.logger.warning(
+                "[Теневое мышление] очередь сигналов заполнена; "
+                f"задача {task_id} сохранена и ожидает обработки в SQLite"
+            )
+        return True
 
     def submit(self, text):
         """Совместимость со старой точкой вызова: создаёт упрощённую задачу."""
