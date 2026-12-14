@@ -72,6 +72,23 @@ class ShadowLearning:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_shadow_observations_turn "
             "ON shadow_observations(turn_id) WHERE turn_id <> ''"
         )
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS shadow_reflections (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   task_id TEXT NOT NULL,
+                   reflection_type TEXT NOT NULL,
+                   current_candidate_json TEXT NOT NULL,
+                   related_observation_id INTEGER,
+                   related_candidate_json TEXT NOT NULL DEFAULT '{}',
+                   note TEXT NOT NULL DEFAULT '',
+                   created_at REAL NOT NULL,
+                   FOREIGN KEY(task_id) REFERENCES shadow_thought_tasks(id)
+               )"""
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_shadow_reflections_task "
+            "ON shadow_reflections(task_id, created_at)"
+        )
         self._thread = threading.Thread(
             target=self._run, name="EchoShadowThinking", daemon=True
         )
@@ -164,6 +181,76 @@ class ShadowLearning:
             ),
         )
 
+    @staticmethod
+    def _candidate_key(candidate):
+        return tuple(
+            str(candidate.get(key) or "").strip().casefold()
+            for key in ("subject", "relation", "object")
+        )
+
+    def _compare_with_history(self, task_id, candidates):
+        """Сопоставляет новые кандидаты с прошлым опытом, не меняя базу знаний."""
+        reflections = []
+        for candidate in candidates:
+            subject, relation, obj = self._candidate_key(candidate)
+            if not subject or not relation or not obj:
+                continue
+            rows = self.db.fetchall(
+                """SELECT id, candidates_json FROM shadow_observations
+                   WHERE status='candidate' AND turn_id<>(
+                       SELECT turn_id FROM shadow_thought_tasks WHERE id=?
+                   )
+                   ORDER BY analyzed_at DESC LIMIT 200""",
+                (task_id,),
+            )
+            for observation_id, raw in rows:
+                try:
+                    previous_candidates = json.loads(raw or "[]")
+                except (TypeError, ValueError):
+                    continue
+                for previous in previous_candidates:
+                    if not isinstance(previous, dict):
+                        continue
+                    old_subject, old_relation, old_obj = self._candidate_key(previous)
+                    if old_subject != subject or old_relation != relation or not old_obj:
+                        continue
+                    if old_obj == obj:
+                        kind = "repeated_support"
+                        note = "Похожее утверждение уже встречалось в другом эпизоде."
+                    else:
+                        kind = "possible_conflict"
+                        note = (
+                            "По тому же субъекту и отношению найдено другое значение. "
+                            "Это требует контекстной проверки, а не автоматического выбора."
+                        )
+                    reflections.append({
+                        "type": kind,
+                        "candidate": candidate,
+                        "related_observation_id": observation_id,
+                        "related_candidate": previous,
+                        "note": note,
+                    })
+        return reflections
+
+    def _save_reflections(self, task_id, reflections):
+        now = time.time()
+        for item in reflections:
+            self.db.execute(
+                """INSERT INTO shadow_reflections
+                   (task_id, reflection_type, current_candidate_json,
+                    related_observation_id, related_candidate_json, note, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    task_id,
+                    item["type"],
+                    json.dumps(item["candidate"], ensure_ascii=False),
+                    item["related_observation_id"],
+                    json.dumps(item["related_candidate"], ensure_ascii=False),
+                    item["note"],
+                    now,
+                ),
+            )
+
     def _process_task(self, task_id):
         row = self.db.fetchone(
             "SELECT payload_json, status FROM shadow_thought_tasks WHERE id=?",
@@ -178,7 +265,7 @@ class ShadowLearning:
                 (time.time(), task_id),
             )
             # Только реплика собеседника является источником фактических кандидатов.
-            # Ответ и мысли Эхо передаются как контекст, а не как пользовательская истина.
+            # Ответ и мысли Эхо — контекст эпизода, но не самостоятельное доказательство.
             extracted = self.extractor.extract_all(str(payload.get("user_text") or ""))
             candidates = []
             for candidate in extracted or []:
@@ -188,8 +275,15 @@ class ShadowLearning:
                     key: candidate.get(key)
                     for key in ("subject", "relation", "object", "type", "confidence")
                 })
-            status = "candidate" if candidates else "no_candidate"
-            self._save_observation(payload, candidates, status)
+
+            # Отдельный проход по прошлым эпизодам. Совпадения и расхождения
+            # сохраняются как наблюдения для будущей проверки, а не как факты.
+            reflections = self._compare_with_history(task_id, candidates)
+            self._save_observation(
+                payload, candidates,
+                "candidate" if candidates else "no_candidate"
+            )
+            self._save_reflections(task_id, reflections)
             self.db.execute(
                 "UPDATE shadow_thought_tasks SET status='completed', updated_at=? WHERE id=?",
                 (time.time(), task_id),
@@ -267,6 +361,44 @@ class ShadowLearning:
             result.append({
                 "id": row[0], "snapshot": payload, "status": row[2],
                 "created_at": row[3], "updated_at": row[4], "error_text": row[5],
+            })
+        return result
+
+    def recent_reflections(self, limit=100, task_id=None, reflection_type=None):
+        """Возвращает найденные межэпизодные связи и возможные расхождения."""
+        try:
+            limit = max(1, min(1000, int(limit)))
+        except (TypeError, ValueError):
+            limit = 100
+        query = """SELECT id, task_id, reflection_type, current_candidate_json,
+                          related_observation_id, related_candidate_json, note, created_at
+                   FROM shadow_reflections"""
+        clauses, params = [], []
+        if task_id:
+            clauses.append("task_id=?")
+            params.append(str(task_id))
+        if reflection_type:
+            clauses.append("reflection_type=?")
+            params.append(str(reflection_type))
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        rows = self.db.fetchall(query, tuple(params))
+        result = []
+        for row in rows:
+            try:
+                current = json.loads(row[3] or "{}")
+            except (TypeError, ValueError):
+                current = {}
+            try:
+                related = json.loads(row[5] or "{}")
+            except (TypeError, ValueError):
+                related = {}
+            result.append({
+                "id": row[0], "task_id": row[1], "type": row[2],
+                "candidate": current, "related_observation_id": row[4],
+                "related_candidate": related, "note": row[6], "created_at": row[7],
             })
         return result
 
