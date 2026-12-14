@@ -67,7 +67,14 @@ class SelfModel:
             "autobiographical_index": [],
             "decision_patterns": {},
             "epistemic_positions": {},
+            "position_history": [],
             "position_changes": [],
+            "memory_safety": {
+                "life_history_deletion": "disabled_by_policy",
+                "automatic_life_pruning": False,
+                "position_history": "append_only",
+                "belief_revision": "supersede_with_provenance",
+            },
             "sleep_reflections": {},
             "temporal_reflections": {},
             "causal_reflections": {},
@@ -283,21 +290,30 @@ class SelfModel:
             positions = self._data.setdefault("epistemic_positions", {})
             previous = positions.get(key)
             change = None
-            if previous is not None:
-                same = (
-                    str(previous.get("value", "")).strip().lower() == value.lower()
-                    and bool(previous.get("polarity", True)) == bool(polarity)
-                )
-                if not same:
-                    change = {
-                        "subject": subject, "predicate": predicate,
-                        "from": dict(previous), "to": dict(position),
-                        "reason_evidence": evidence[:500],
-                        "status": "observed_change",
-                        "recorded_at": now,
-                    }
-                    self._data.setdefault("position_changes", []).append(change)
-                    self._data["position_changes"] = self._data["position_changes"][-_MAX_OBSERVATIONS:]
+            same = previous is not None and (
+                str(previous.get("value", "")).strip().lower() == value.lower()
+                and bool(previous.get("polarity", True)) == bool(polarity)
+            )
+            history_item = {
+                "position_id": str(uuid.uuid4()),
+                **position,
+                "record_type": "explicitly_assessed_position",
+            }
+            self._data.setdefault("position_history", []).append(history_item)
+            if previous is not None and not same:
+                change = {
+                    "change_id": str(uuid.uuid4()),
+                    "subject": subject, "predicate": predicate,
+                    "from": dict(previous), "to": dict(position),
+                    "reason_evidence": evidence[:500],
+                    "episode_id": episode_id,
+                    "status": "observed_change",
+                    "recorded_at": now,
+                    "memory_action": "new_version_preserved_old",
+                }
+                # This is an append-only life record. Do not truncate it during
+                # sleep, consolidation, or routine memory maintenance.
+                self._data.setdefault("position_changes", []).append(change)
             positions[key] = position
             self._persist()
             return json.loads(json.dumps(change, ensure_ascii=False)) if change else None
@@ -308,6 +324,22 @@ class SelfModel:
                 self._data.get("position_changes", [])[-max(1, int(limit)):],
                 ensure_ascii=False,
             ))
+
+    def position_history_snapshot(self, limit: int = 50) -> list:
+        with self._lock:
+            return json.loads(json.dumps(
+                self._data.get("position_history", [])[-max(1, int(limit)):],
+                ensure_ascii=False,
+            ))
+
+    def memory_retention_policy(self) -> dict:
+        """Return the non-destructive policy for autobiographical continuity."""
+        with self._lock:
+            policy = dict(self._data.get("memory_safety") or {})
+        policy.setdefault("life_history_deletion", "disabled_by_policy")
+        policy.setdefault("automatic_life_pruning", False)
+        policy.setdefault("position_history", "append_only")
+        return policy
 
     @staticmethod
     def _decision_pattern_key(record: dict) -> str:
