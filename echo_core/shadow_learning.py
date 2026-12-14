@@ -230,7 +230,6 @@ class ShadowLearning:
                         if self._stopping.is_set():
                             break
                         continue
-                    from_queue = False
                 self._process_task(task_id)
             except Exception as exc:
                 self.logger.error(f"[Теневое мышление] ошибка фонового цикла: {exc}")
