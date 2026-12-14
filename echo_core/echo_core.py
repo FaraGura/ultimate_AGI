@@ -6,6 +6,7 @@ import uuid
 import os
 import json
 import sys
+import threading
 from queue import Queue
 from collections import deque
 from datetime import datetime
@@ -161,6 +162,9 @@ class EchoCore:
 
         self.confirmed_facts = {}
         self._last_statement: Optional[dict] = None
+        # Режим источника обучения привязан к потоку: фоновый учитель LM Studio
+        # не должен менять маршрут обычного чата в другом потоке.
+        self._teaching_mode_local = threading.local()
         self._teaching_by_ai = False
 
         self.speech_engine = SubjectiveSpeechEngine(
@@ -481,7 +485,20 @@ class EchoCore:
                     target = agreed.word
         return f"{fact['source']} {rel} {target}"
 
+    @property
+    def _teaching_by_ai(self) -> bool:
+        return bool(getattr(self._teaching_mode_local, "enabled", False))
+
+    @_teaching_by_ai.setter
+    def _teaching_by_ai(self, enabled: bool):
+        self._teaching_mode_local.enabled = bool(enabled)
+
     def set_teaching_mode(self, enabled: bool):
+        """Устанавливает режим только для текущего потока обработки.
+
+        Это сохраняет пакетное обучение от ИИ, но не позволяет его флагу
+        перехватывать сообщения обычного чата в параллельном потоке.
+        """
         self._teaching_by_ai = enabled
 
     def _trace(self, module: str, info: str = ""):
@@ -753,7 +770,17 @@ class EchoCore:
         return status
 
     # ─── Основной цикл ответа ────────────────────────────────────
-    def generate_response(self, user_text: str) -> str:
+    def generate_response(self, user_text: str, teaching_mode: Optional[bool] = None) -> str:
+        """Обрабатывает один ход в явно заданном либо текущем режиме источника."""
+        previous_mode = self._teaching_by_ai
+        if teaching_mode is not None:
+            self._teaching_by_ai = teaching_mode
+        try:
+            return self._generate_response_impl(user_text)
+        finally:
+            self._teaching_by_ai = previous_mode
+
+    def _generate_response_impl(self, user_text: str) -> str:
         """Ход разговора целиком: разум отмечает реакцию на прошлое действие, потом
         понимание и ядро строят ответ, потом разум оценивает последствия, при
         необходимости обдумывает ответ и записывает действие в журнал."""
