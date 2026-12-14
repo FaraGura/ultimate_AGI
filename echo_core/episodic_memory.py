@@ -58,6 +58,67 @@ class EpisodicMemory:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_episodic_log_episode_key "
             "ON episodic_log(episode_key) WHERE episode_key IS NOT NULL"
         )
+        # Канонический журнал жизни: полные исходные реплики не зависят от
+        # весов ACT-R, консолидации и доступности поискового индекса.
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS life_history (
+                   episode_key TEXT PRIMARY KEY,
+                   user_text TEXT NOT NULL,
+                   echo_response TEXT NOT NULL,
+                   importance REAL NOT NULL DEFAULT 0.5,
+                   created TEXT,
+                   content_hash TEXT NOT NULL,
+                   preserved_at TEXT NOT NULL
+               )"""
+        )
+        # Восстанавливаем журнал из всех существующих эпизодов при миграции.
+        legacy_rows = self.db.fetchall(
+            "SELECT episode_key, user_text, echo_response, importance, created "
+            "FROM episodic_log WHERE episode_key IS NOT NULL"
+        )
+        self._preserve_life_rows(legacy_rows)
+        # Исторические записи неизменяемы. Новые интерпретации и оценки
+        # должны храниться отдельно, а не редактировать первоисточник.
+        self.db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_life_history_no_update
+               BEFORE UPDATE ON life_history
+               BEGIN SELECT RAISE(ABORT, 'life_history is append-only'); END"""
+        )
+        self.db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_life_history_no_delete
+               BEFORE DELETE ON life_history
+               BEGIN SELECT RAISE(ABORT, 'life_history is append-only'); END"""
+        )
+
+    @staticmethod
+    def _life_hash(user_text: str, echo_response: str) -> str:
+        import hashlib
+        payload = (str(user_text or "") + "\\0" + str(echo_response or "")).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
+    def _preserve_life_rows(self, rows) -> int:
+        if not rows:
+            return 0
+        now_iso = datetime.now().isoformat()
+        payload = [
+            (
+                str(key), str(user_text or ""), str(echo_response or ""),
+                float(importance or 0.5), created,
+                self._life_hash(user_text, echo_response), now_iso,
+            )
+            for key, user_text, echo_response, importance, created in rows
+            if key
+        ]
+        if not payload:
+            return 0
+        self.db.executemany(
+            """INSERT OR IGNORE INTO life_history
+               (episode_key, user_text, echo_response, importance, created,
+                content_hash, preserved_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            payload,
+        )
+        return len(payload)
 
     # ==================================================================
     # Публичный API
@@ -94,12 +155,26 @@ class EpisodicMemory:
             "FROM episodic_log WHERE episode_key = ? LIMIT 1",
             (str(episode_key),)
         )
-        if not row:
+        if row:
+            return {
+                "id": row[0], "episode_key": row[1], "user_text": row[2],
+                "echo_response": row[3], "importance": row[4], "weight": row[5],
+                "created": row[6], "source": "episodic_index",
+            }
+        # Даже если рабочая таблица эпизодов повреждена/перестроена,
+        # исходный разговор остаётся восстанавливаем из защищённого журнала.
+        preserved = self.db.fetchone(
+            "SELECT episode_key, user_text, echo_response, importance, created "
+            "FROM life_history WHERE episode_key = ? LIMIT 1",
+            (str(episode_key),)
+        )
+        if not preserved:
             return None
         return {
-            "id": row[0], "episode_key": row[1], "user_text": row[2],
-            "echo_response": row[3], "importance": row[4], "weight": row[5],
-            "created": row[6],
+            "id": None, "episode_key": preserved[0],
+            "user_text": preserved[1], "echo_response": preserved[2],
+            "importance": preserved[3], "weight": 1.0,
+            "created": preserved[4], "source": "life_history",
         }
 
     def get_recent_context(self, limit: int = 10) -> List[Dict[str, Any]]:
@@ -174,13 +249,31 @@ class EpisodicMemory:
                 (like, like, limit)
             )
 
-        return [
+        results = [
             {
                 "id": r[0], "episode_key": r[1], "user_text": r[2], "echo_response": r[3],
-                "importance": r[4], "weight": r[5],
+                "importance": r[4], "weight": r[5], "source": "episodic_index",
             }
             for r in rows
         ]
+        # Дополняем результат защищённым журналом, если часть истории уже
+        # отсутствует в рабочем индексе. Не дублируем совпавшие episode_key.
+        found_keys = {item.get("episode_key") for item in results}
+        preserved_rows = self.db.fetchall(
+            "SELECT episode_key, user_text, echo_response, importance, created "
+            "FROM life_history WHERE user_text LIKE ? OR echo_response LIKE ? "
+            "ORDER BY created DESC LIMIT ?",
+            (f"%{query}%", f"%{query}%", limit),
+        )
+        for key, user_text, echo_response, importance, created in preserved_rows:
+            if key in found_keys:
+                continue
+            results.append({
+                "id": None, "episode_key": key, "user_text": user_text,
+                "echo_response": echo_response, "importance": importance,
+                "weight": 1.0, "created": created, "source": "life_history",
+            })
+        return results[:max(1, int(limit))]
 
     def get_all_episodes(self) -> List[Dict[str, Any]]:
         """
@@ -281,7 +374,14 @@ class EpisodicMemory:
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 params_seq
             )
-            self.logger.info(f"EpisodicMemory: записано {len(params_seq)} эпизодов.")
+            self._preserve_life_rows([
+                (episode_key, user_text, echo_response, importance, now_iso)
+                for episode_key, user_text, echo_response, importance in batch
+            ])
+            self.logger.info(
+                f"EpisodicMemory: записано {len(params_seq)} эпизодов "
+                "и сохранены исходники в журнале жизни."
+            )
             return len(params_seq)
         except Exception as e:
             with self._lock:
