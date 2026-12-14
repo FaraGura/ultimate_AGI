@@ -453,6 +453,14 @@ class Mind:
                 trace = getattr(self.core, "reasoning_trace", None)
                 if trace is not None:
                     trace.extend(f"[Раздумье] {t}" for t in a.thoughts)
+            # Ветка фактического ответа тоже может завершиться пустым
+            # подтверждением; даём ей тот же шанс выразить подготовленную мысль.
+            try:
+                reply = self.shape_learning_reply(
+                    self._response_frame or self._frame(text), text, reply
+                )
+            except Exception as e:
+                self.core.logger.debug(f"[Разговор] выражение мысли после вывода: {e}")
         else:
             # Не оставляем без внутреннего разбора социальные, учебные,
             # уточняющие и прочие ответы без формализованных фактов.
