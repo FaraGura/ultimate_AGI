@@ -165,6 +165,9 @@ class EchoCore:
         # Режим источника обучения привязан к потоку: фоновый учитель LM Studio
         # не должен менять маршрут обычного чата в другом потоке.
         self._teaching_mode_local = threading.local()
+        # Все ходы используют общее состояние Mind/Understanding/памяти.
+        # Сериализуем только короткую обработку ответа, не сетевой запрос учителя.
+        self._turn_lock = threading.RLock()
         self._teaching_by_ai = False
 
         self.speech_engine = SubjectiveSpeechEngine(
@@ -776,7 +779,10 @@ class EchoCore:
         if teaching_mode is not None:
             self._teaching_by_ai = teaching_mode
         try:
-            return self._generate_response_impl(user_text)
+            # Обычный чат и фоновый учитель могут работать параллельно,
+            # но общий когнитивный контекст обрабатывается строго по одному ходу.
+            with self._turn_lock:
+                return self._generate_response_impl(user_text)
         finally:
             self._teaching_by_ai = previous_mode
 
