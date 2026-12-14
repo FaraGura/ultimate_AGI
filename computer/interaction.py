@@ -30,6 +30,7 @@ class SemanticOperationKind(str, Enum):
     """Смысловые операции, получаемые из явных шагов демонстрации."""
     OPEN_WORKSPACE = "open_workspace"
     CREATE_ARTIFACT = "create_artifact"
+    CREATE_AND_SAVE_ARTIFACT = "create_and_save_artifact"
     ENTER_CONTENT = "enter_content"
     SAVE_ARTIFACT = "save_artifact"
     VERIFY_RESULT = "verify_result"
@@ -69,8 +70,45 @@ class SemanticDemonstrationParser:
 
     @classmethod
     def parse(cls, steps: Iterable["ActionStep"]) -> List[SemanticOperation]:
+        steps = list(steps)
         operations = []
-        for index, step in enumerate(steps):
+        index = 0
+        while index < len(steps):
+            step = steps[index]
+            # Связка «создать документ -> заполнить -> сохранить» — одна
+            # пользовательская задача, но исходные шаги остаются адресуемыми.
+            if step.kind == ActionKind.CREATE_DOCUMENT:
+                indices = [index]
+                content_step = None
+                save_step = None
+                cursor = index + 1
+                if cursor < len(steps) and steps[cursor].kind == ActionKind.TYPE_TEXT:
+                    content_step = steps[cursor]
+                    indices.append(cursor)
+                    cursor += 1
+                if cursor < len(steps) and steps[cursor].kind == ActionKind.SAVE_FILE:
+                    save_step = steps[cursor]
+                    indices.append(cursor)
+                    cursor += 1
+                if save_step is not None:
+                    expected = (save_step.expected_state or "").strip()
+                    parameters = {}
+                    if content_step is not None:
+                        parameters["content"] = content_step.value
+                    if save_step.value:
+                        parameters["file_name"] = save_step.value
+                    operations.append(SemanticOperation(
+                        kind=SemanticOperationKind.CREATE_AND_SAVE_ARTIFACT,
+                        target=save_step.target or step.target,
+                        parameters=parameters,
+                        source_step_indices=tuple(indices),
+                        expected_result=expected or "Документ сохранён",
+                        verification=expected or "Проверить наличие файла и его содержимое",
+                        confidence=0.95,
+                    ))
+                    index = cursor
+                    continue
+
             kind = cls._MAPPING.get(step.kind, SemanticOperationKind.UNKNOWN)
             expected = (step.expected_state or "").strip()
             verification = expected if expected else (
@@ -95,6 +133,7 @@ class SemanticDemonstrationParser:
                 verification=verification,
                 confidence=0.9 if kind != SemanticOperationKind.UNKNOWN else 0.0,
             ))
+            index += 1
         return operations
 
 
