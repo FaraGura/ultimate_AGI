@@ -463,17 +463,43 @@ class Mind:
             if not rendered:
                 return reply
             statement = "; ".join(rendered).rstrip(".!? ")
+            # Превращаю выбранную стратегию в реальную речевую функцию.
+            # Вопрос для продолжения зависит от отношения в Frame; он не
+            # добавляет новых фактов и не запускает повторное обучение.
+            follow_up = {
+                "CAUSES": "Как ты связываешь эту причину с результатом?",
+                "HAS_PROPERTY": "Это свойство проявляется всегда или зависит от условий?",
+                "STATE": "Это состояние постоянное или временное?",
+                "IS_A": "Какие признаки позволяют отнести это к такой группе?",
+                "CAN_DO": "При каких условиях это возможно?",
+                "LOCATED_IN": "Это обычное место или только конкретная ситуация?",
+                "NEAR": "Насколько близко они находятся друг к другу?",
+            }
+            relation = str(getattr((props or [None])[0], "rel", "") or "").upper()
             applied = {
                 "applied_strategy": strategy,
-                "response_act": "composed_semantic_thought",
+                "response_act": "conversational_grounded_acknowledgement",
                 "response_evidence": statement[:400],
                 "response_proposition_count": len(rendered),
             }
             plan.update(applied)
             if self.current is not None:
                 self.current.decision.update(applied)
-            # This is still a grounded semantic restatement, not free-form
-            # reasoning or a claim that Echo has independently inferred more.
+            # «continue» теперь означает не пересказ ради пересказа, а
+            # подтверждение уловленного смысла с одним вопросом по его типу.
+            # Для остальных стратегий не навязываю продолжение.
+            if strategy == "continue":
+                prompt = follow_up.get(relation)
+                if prompt:
+                    applied["response_act"] = "grounded_follow_up"
+                    plan.update(applied)
+                    if self.current is not None:
+                        self.current.decision.update(applied)
+                    return f"Я уловила твою мысль: {statement}. {prompt}"
+                return f"Я уловила твою мысль: {statement}."
+            if strategy == "align":
+                return f"Похоже, я уловила твою мысль: {statement}."
+            # Для ответа сохраняю прямую формулировку смысла.
             return "[ПОНИМАНИЕ] " + statement + "."
         except Exception as exc:
             self.core.logger.debug(f"[Разум] словесное выражение мысли: {exc}")
