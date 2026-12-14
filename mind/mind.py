@@ -473,15 +473,6 @@ class Mind:
                 reply = self.deliberation.repair_unresolved_reply(text, reply, a)
             except Exception as e:
                 self.core.logger.debug(f"[Разговор] проверка ответа: {e}")
-            # Последняя проверка выполняется здесь, а не только в одном
-            # ответвлении EchoCore: ранние ответы и ответы Understanding
-            # тоже могут получить содержательное выражение уже собранной мысли.
-            try:
-                reply = self.shape_learning_reply(
-                    self._response_frame or self._frame(text), text, reply
-                )
-            except Exception as e:
-                self.core.logger.debug(f"[Разговор] итоговое выражение мысли: {e}")
             a.thoughts.extend(review["thoughts"])
             a.mode = "dialogue_review"
             pre_answer = dict(a.decision or {})
@@ -491,6 +482,14 @@ class Mind:
                           "explicit_goal": review["explicit_goal"],
                           "history_size": review["history_size"],
                           "ms": int((time.time() - t0) * 1000)}
+            # После фиксации решения выражаем подготовленную мысль: так
+            # запись ответа не потеряет выбранный речевой акт или возражение.
+            try:
+                reply = self.shape_learning_reply(
+                    self._response_frame or self._frame(text), text, reply
+                )
+            except Exception as e:
+                self.core.logger.debug(f"[Разговор] итоговое выражение мысли: {e}")
             trace = getattr(self.core, "reasoning_trace", None)
             if trace is not None:
                 trace.extend(f"[Разбор диалога] {thought}" for thought in a.thoughts)
