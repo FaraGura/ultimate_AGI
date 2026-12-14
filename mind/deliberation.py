@@ -311,6 +311,7 @@ class Deliberation:
                     ][-5:],
                     "active_goals": (live.get("active_goals") or [])[-5:],
                     "decision_patterns": recent_patterns,
+                    "position_changes": (self_snapshot.get("position_changes") or [])[-8:],
                     "self_reflections": (self_snapshot.get("self_observations") or [])[-6:],
                     "sleep_reflections": {
                         key: list((sleep_workspace.get(key) or {}).values())[-5:]
@@ -438,7 +439,8 @@ class Deliberation:
             "goals": [], "experiences": [], "temporal": [],
             "self_reflections": [], "temporal_reflections": [],
             "causal_reflections": [], "followups": [],
-            "decision_reflections": [], "decision_patterns": [],
+            "decision_reflections": [], "position_changes": [],
+            "decision_patterns": [],
         }
 
         def relevance(record, require_subject=False):
@@ -542,6 +544,19 @@ class Deliberation:
                     "relevance": round(match["strength"] * 0.5, 2),
                     "status": record.get("status", "candidate"),
                 })
+        for record in (self_context.get("position_changes") or []):
+            match = relevance(record)
+            if match:
+                relevant_context["position_changes"].append({
+                    "subject": record.get("subject", ""),
+                    "predicate": record.get("predicate", ""),
+                    "from": record.get("from", {}),
+                    "to": record.get("to", {}),
+                    "reason_evidence": record.get("reason_evidence", ""),
+                    "matched_terms": match["matched"],
+                    "relevance": round(match["strength"] * 0.65, 2),
+                    "status": record.get("status", "observed_change"),
+                })
         for record in (self_context.get("decision_patterns") or []):
             match = relevance(record)
             if match:
@@ -570,6 +585,7 @@ class Deliberation:
                 f"причинные гипотезы сна — {len(relevant_context['causal_reflections'])}, "
                 f"отложенные проверки — {len(relevant_context['followups'])}, "
                 f"выводы о решениях — {len(relevant_context['decision_reflections'])}, "
+                f"изменения прежних позиций — {len(relevant_context['position_changes'])}, "
                 f"самонаблюдения — {len(relevant_context['self_reflections'])}, "
                 f"поведенческие шаблоны — {len(relevant_context['decision_patterns'])}; "
                 f"сильнейшая связь — {context_strength:.2f}. "
