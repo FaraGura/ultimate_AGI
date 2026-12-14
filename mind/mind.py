@@ -299,7 +299,7 @@ class Mind:
             return f"[ПОНИМАНИЕ] {head} Теперь это не догадка: {said}." if len(c.get("path") or []) > 1 \
                 else f"[ПОНИМАНИЕ] {head}"
         head = "Я так и сомневалась." if hedged else "Поняла, я ошиблась."
-        return f"[ПОНИМАНИЕ] {head} Запомнила: {said}."
+        return f"[ПОНИМАНИЕ] {head} Теперь я понимаю, что ошиблась в следующем: {said}."
 
     def _credit(self, last: Action, success: bool, hedged: bool):
         """Кому засчитать результат. Ответ подумав, с оговоркой, оказался неверным — значит,
