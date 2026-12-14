@@ -703,12 +703,36 @@ class Deliberation:
             target = normalize(getattr(prop, "o", "") or "")
             if not subject or not relation:
                 continue
-            result["propositions"].append({
+            proposition = {
                 "subject": subject,
                 "relation": relation,
                 "target": target,
+                "negated": bool(getattr(prop, "neg", False)),
                 "source": "current_user_utterance",
-            })
+            }
+            result["propositions"].append(proposition)
+            # Свобода позиции требует не только права согласиться, но и
+            # способности заметить уже известное противоречие. Сверяем
+            # утверждение с памятью, не переписывая ни память, ни слова человека.
+            if target and hasattr(self.aw, "judge"):
+                try:
+                    known, path, inferred = self.aw.judge(
+                        subject, relation, target
+                    )
+                    expected = not proposition["negated"]
+                    if known is not None and bool(known) != expected:
+                        result.setdefault("disagreements", []).append({
+                            "subject": subject,
+                            "relation": relation,
+                            "target": target,
+                            "known_verdict": bool(known),
+                            "known_path": list(path or []),
+                            "known_is_inferred": bool(inferred),
+                            "user_verdict": expected,
+                        })
+                except Exception:
+                    # Ошибка проверки не должна блокировать обычный диалог.
+                    pass
         # Memory candidates remain references with provenance/status; they are
         # not promoted into claims merely because their vocabulary overlaps.
         for key in ("experiences", "temporal", "causal_reflections",
