@@ -366,7 +366,7 @@ class Mind:
         if disagreements:
             item = disagreements[0]
             try:
-                statement = u._say(
+                statement = self.core.awareness._say(
                     item["subject"], item["relation"], item["target"],
                     bool(item["known_verdict"]),
                 )
