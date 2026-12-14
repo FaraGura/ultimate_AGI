@@ -373,11 +373,12 @@ class Mind:
         plan = getattr(self, "response_plan", None) or {}
         strategy = plan.get("strategy")
         generic_ack = strip_tag(reply).strip().casefold().rstrip(".!?… ")
-        if strategy not in ("continue", "align", "answer") or generic_ack not in {"поняла", "понятно"}:
+        is_generic_ack = generic_ack in {"поняла", "понятно"}
+        if strategy not in ("continue", "align", "answer"):
             return reply
         u = self.u
         thought = plan.get("response_thought") or {}
-        if u is None or frame is None or not thought.get("can_compose"):
+        if frame is None or not thought.get("can_compose"):
             return reply
         # Не подменяю согласие автоматическим подтверждением. Если память
         # содержит прямое противоречащее знание, Эхо может спокойно возразить.
@@ -437,6 +438,8 @@ class Mind:
                     )
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение нового вывода: {exc}")
+        if not is_generic_ack or u is None:
+            return reply
         try:
             props = u.sem.props(frame)
             allowed = {
