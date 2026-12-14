@@ -63,7 +63,7 @@ class ShadowLearning:
         if not value or self._stopping.is_set():
             return False
         try:
-            self._queue.put_nowait(value)
+            self._queue.put_nowait((value, time.time()))
             return True
         except queue.Full:
             self.logger.warning("[Теневое обучение] очередь заполнена; реплика пропущена")
@@ -94,9 +94,9 @@ class ShadowLearning:
             try:
                 if item is None:
                     break
-                created_at = time.time()
+                source_text, created_at = item
                 try:
-                    extracted = self.extractor.extract_all(item)
+                    extracted = self.extractor.extract_all(source_text)
                     safe_candidates = []
                     for candidate in extracted or []:
                         if not isinstance(candidate, dict):
@@ -106,10 +106,10 @@ class ShadowLearning:
                             for key in ("subject", "relation", "object", "type", "confidence")
                         })
                     status = "candidate" if safe_candidates else "no_candidate"
-                    self._save_observation(item, safe_candidates, status, created_at)
+                    self._save_observation(source_text, safe_candidates, status, created_at)
                 except Exception as exc:
                     self._save_observation(
-                        item, [], "analysis_error", created_at, str(exc)
+                        source_text, [], "analysis_error", created_at, str(exc)
                     )
                     self.logger.error(
                         f"[Теневое обучение] ошибка анализа реплики: {exc}"
