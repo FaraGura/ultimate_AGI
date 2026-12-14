@@ -278,8 +278,8 @@ class Parser:
         if f.act == "question" and not f.wh:
             f.wh = "ли"
         # повелительное наклонение
-        for w in words[:2]:
-            p = self._best(w, ("VERB",))
+        for command_index, w in enumerate(words[:2]):
+            p = self._best(w, ("VERB",), context_words=words, index=command_index)
             if p.tag.POS == "VERB" and "impr" in p.tag:
                 f.act = "command" if f.act != "question" else f.act
         # разметка слов
@@ -325,8 +325,9 @@ class Parser:
                 while look < len(words) and words[look] in DEGREE:
                     look += 1
                 if look < len(words):
-                    next_pos = str(self._best(words[look]).tag.POS or "")
-                    if next_pos in ("ADJF", "PRTF") and self._next_noun(words, look) is not None:
+                    next_parse = self._best(words[look], context_words=words, index=look)
+                    next_pos = str(next_parse.tag.POS or "") if next_parse else ""
+                    if next_pos in ("ADJF", "PRTF") and self._next_noun(words, look, context_words=words) is not None:
                         pending_modifier_negation = True
                         continue
                     if next_pos in ("ADJF", "ADJS", "PRTF", "PRTS") and nouns:
@@ -475,7 +476,7 @@ class Parser:
                 continue
             if pos in ("ADJF", "PRTF", "ADJS"):
                 # Определение перед существительным либо свойство после него.
-                nxt = self._next_noun(words, i)
+                nxt = self._next_noun(words, i, context_words=words)
                 if nxt is not None and not (dash and not cand_nom):
                     pending_mods.append(self._adj_lemma(p))
                     pending_mods_negated.append(pending_modifier_negation)
@@ -508,7 +509,9 @@ class Parser:
         # роли по падежам и согласованию
         verb_pos = next((j for j, w in enumerate(words) if f.pred_word and w == f.pred_word), len(words))
         finite = f.pred_pos == "VERB" and f.pred not in ("есть",)
-        vt = self._best(f.pred_word, ("VERB",)).tag if finite and f.pred_word else None
+        pred_index = next((j for j, token in enumerate(words) if token == f.pred_word), None)
+        pred_parse = self._best(f.pred_word, ("VERB",), context_words=words, index=pred_index) if finite and f.pred_word else None
+        vt = pred_parse.tag if pred_parse else None
         def agrees(r):
             if not vt:
                 return True
@@ -606,9 +609,10 @@ class Parser:
                     return q.normal_form
         return nf
 
-    def _next_noun(self, words, i) -> Optional[int]:
+    def _next_noun(self, words, i, context_words=None) -> Optional[int]:
+        context = context_words if context_words is not None else words
         for j in range(i + 1, min(i + 4, len(words))):
-            q = self._best(words[j])
+            q = self._best(words[j], context_words=context, index=j)
             if q.tag.POS == "NOUN" or words[j] in SPEAKER_WORDS | SELF_WORDS:
                 return j
             if q.tag.POS not in ("ADJF", "PRTF", "ADVB", "CONJ") and words[j] not in DEGREE:
