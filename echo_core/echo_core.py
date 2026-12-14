@@ -1107,32 +1107,32 @@ class EchoCore:
             frame and (frame.get("action") or (frame.get("actor") and frame.get("object")))
         )
         if (not frame_is_empty and not user_text.strip().endswith("?")
-                and act not in ("QUESTION", "REFLECTION")):
-                saved = []
-                for extracted in self.knowledge_extractor.extract_all(user_text):
-                    fact = self._learn_fact(extracted["subject"], extracted["relation"],
-                                            extracted["object"], method="statement")
-                    if fact:
-                        saved.append(fact)
-                if saved:
-                    negatives = [f for f in saved if f["relation"].startswith("NOT_")]
-                    positives = [f for f in saved if not f["relation"].startswith("NOT_")]
-                    parts = []
-                    if positives:
-                        self._last_statement = dict(positives[0])
-                        # Знание сохраняется в фоне. Не превращаем каждое утверждение
-                        # собеседника в объявление «я запомнила» — это ломает естественный диалог.
-                        for f in positives:
-                            note = self.awareness.contradiction_note(f)
-                            if note:
-                                parts.append(note.strip())
-                    for f in negatives:
-                        if f.get("corrected"):
-                            parts.append(f"Поняла: {self._fact_to_text(f)}. Я поправила прежнее представление.")
-                    response = "[DUL] " + (" ".join(parts) if parts else "Поняла.")
-                    self._note("learning")
-                    self._remember_episode(user_text, response, frame, "TEACHING")
-                    return response
+            and act not in ("QUESTION", "REFLECTION")):
+            saved = []
+            for extracted in self.knowledge_extractor.extract_all(user_text):
+                fact = self._learn_fact(extracted["subject"], extracted["relation"],
+                                        extracted["object"], method="statement")
+                if fact:
+                    saved.append(fact)
+            if saved:
+                negatives = [f for f in saved if f["relation"].startswith("NOT_")]
+                positives = [f for f in saved if not f["relation"].startswith("NOT_")]
+                parts = []
+                if positives:
+                    self._last_statement = dict(positives[0])
+                    # Знание сохраняется в фоне. Не превращаем каждое утверждение
+                    # собеседника в объявление «я запомнила» — это ломает естественный диалог.
+                    for f in positives:
+                        note = self.awareness.contradiction_note(f)
+                        if note:
+                            parts.append(note.strip())
+                for f in negatives:
+                    if f.get("corrected"):
+                        parts.append(f"Поняла: {self._fact_to_text(f)}. Я поправила прежнее представление.")
+                response = "[DUL] " + (" ".join(parts) if parts else "Поняла.")
+                self._note("learning")
+                self._remember_episode(user_text, response, frame, "TEACHING")
+                return response
 
         identity_markers = ["зовут", "имя", "кто ты", "ты кто", "твоё имя", "твое имя",
                             "как тебя", "ты кто такая", "кто ты такой", "представься", "назови себя"]
