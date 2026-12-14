@@ -153,6 +153,25 @@ class Understanding:
             self.wm = None
         self._initiative_done: set = set()
         self._current_turn_act = "UNKNOWN"
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS epistemic_claims (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   subject TEXT NOT NULL,
+                   relation TEXT NOT NULL,
+                   object TEXT NOT NULL DEFAULT '',
+                   polarity INTEGER NOT NULL DEFAULT 1,
+                   modality TEXT NOT NULL,
+                   confidence REAL NOT NULL,
+                   status TEXT NOT NULL DEFAULT 'pending',
+                   source_text TEXT NOT NULL DEFAULT '',
+                   source TEXT NOT NULL DEFAULT 'dialogue',
+                   created_at REAL NOT NULL
+               )"""
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_epistemic_claim_lookup "
+            "ON epistemic_claims(subject, relation, object, status)"
+        )
 
     # ═════════════ Морфология ═════════════
     def _parses(self, word: str):
@@ -611,6 +630,9 @@ class Understanding:
                     r"^\s*(?:поэтому|по\s+этому)\s*[,—:]?\s*",
                     "", resolved_clause, flags=re.IGNORECASE
                 )
+                # Убираем вводный оператор вероятности только из строки грамматического
+                # разбора; исходная реплика остаётся нетронутой для памяти и источника.
+                parse_input = self.core.episode_builder.speech_act.strip_epistemic_marker(parse_input)
                 parsed_frame = self.sem.parser.parse(parse_input or resolved_clause)
                 # «Поэтому ...» продолжает причинную мысль предыдущего
                 # предложения. Причина остаётся отдельной рамкой, а новое
@@ -686,7 +708,12 @@ class Understanding:
         # потребуется отдельная проверка/подтверждение гипотезы.
         act = getattr(self, "_current_turn_act", "UNKNOWN")
         if act == "REFLECTION":
-            self.core._note("dialogue", detail="epistemic_uncertainty")
+            marker, confidence = self.core.episode_builder.speech_act.epistemic_marker(text)
+            if marker:
+                self._record_epistemic_claim(f, text, marker, confidence)
+                self.core._note("dialogue", detail="epistemic_hypothesis")
+            else:
+                self.core._note("dialogue", detail="epistemic_position")
             return None
 
         sem = self.sem
@@ -984,6 +1011,31 @@ class Understanding:
         if not me:
             parts.append(f"Сейчас со мной говорит {'не ' + name if not me else name}.")
         return " ".join(parts)
+
+    def _record_epistemic_claim(self, frame, source_text: str, modality: str, confidence: float):
+        """Store uncertain propositions separately from confirmed knowledge."""
+        try:
+            props = self.sem.props(frame)
+        except Exception:
+            props = []
+        now = time.time()
+        saved = 0
+        for prop in props:
+            subject = normalize(prop.s or "")
+            relation = str(prop.rel or "").strip().upper()
+            obj = normalize(prop.o or "")
+            if not subject or not relation:
+                continue
+            self.db.execute(
+                """INSERT INTO epistemic_claims
+                   (subject, relation, object, polarity, modality, confidence,
+                    status, source_text, source, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 'dialogue', ?)""",
+                (subject, relation, obj, 0 if prop.neg else 1, modality,
+                 max(0.0, min(1.0, float(confidence))), source_text, now),
+            )
+            saved += 1
+        return saved
 
     # ═════════════ Механизмы, которые вызывает смысл ═════════════
     @property
