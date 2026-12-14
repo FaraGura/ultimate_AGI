@@ -955,7 +955,7 @@ class Understanding:
             if yes or no:
                 rel = "LIKES" if yes and not no else "NOT_LIKES"
                 self._learn(self.user_node, rel, p["obj"], text=t)
-                return "Запомнила: " + self.sem.say(Prop(self.user_node, rel, p["obj"])) + "."
+                return "А, значит, тебе " + self.sem.say(Prop(self.user_node, rel, p["obj"])) + ". Что тебе в этом нравится?"
             return None
         if kind == "stance_reason":             # «Почему ты любишь собак?» → «они добрые и умные»
             adjs = [self._parses(w)[0].normal_form for w in WORD_RE.findall(low)
@@ -968,7 +968,7 @@ class Understanding:
                 self._learn(p["obj"], "HAS_PROPERTY", a, text=t)
             self.core._last_statement = None
             return (f"Поняла: {self._form(p['obj'], 'plur', 'nomn') if p.get('plural') else p['obj']} — "
-                    + self._join([self._agree(a, p["obj"]) if p.get("plural") else a for a in adjs]) + ". Запомнила.")
+                    + self._join([self._agree(a, p["obj"]) if p.get("plural") else a for a in adjs]) + ". Что ещё ты о них думаешь?")
         if kind == "mirror":
             if re.fullmatch(r"(а\s+)?(тебе|ты|у тебя)\??", low):
                 if p.get("obj"):
@@ -1107,7 +1107,7 @@ class Understanding:
         """Человек сказал, что ему нравится. Сравниваю со своим отношением (оно складывается
         из моих знаний), а если не знаю, за что это любить, — спрашиваю о причине."""
         self.set_topic(obj)
-        said = "Запомнила: " + self.sem.say(Prop(node, rel, obj, extra={"plural": plural})) + "."
+        said = "А, значит, " + self.sem.say(Prop(node, rel, obj, extra={"plural": plural})) + "."
         if rel != "LIKES" or node != self.user_node:
             return said
         self.affect.feel(+0.03, f"ты рассказал, что любишь {self._liked_form(obj)}")
@@ -1197,7 +1197,7 @@ class Understanding:
         self.core._last_statement = None
         story = self._you(ev["text"].strip(" .!"))
         story = story[:1].lower() + story[1:]
-        parts = [f"Запомнила, что случилось: {story}."]
+        parts = [f"А, значит, {story}."]
         obj = ev.get("object")
         if ev.get("result") and obj:
             schemas = getattr(self.core, "schemas", None)
@@ -1803,7 +1803,7 @@ class Understanding:
                 self.affect.feel(+0.05, "я связала причину со следствием")
                 cause_label = "; ".join(cause_nodes)
                 effect_label = "; ".join(effect_keys)
-                return f"Поняла причинную связь: «{cause_label}» связано со следствием «{effect_label}». Сохранила отдельные факты и связь между ними."
+                return f"То есть «{cause_label}» приводит к «{effect_label}». Ты именно такую причинную связь имел в виду?"
         parsed = self.parse_causal(t)
         if not parsed:
             return None
@@ -1811,11 +1811,11 @@ class Understanding:
         if rel == "HELPS":
             self._learn(cause, "HELPS", effect, text=t)
             self.core._last_statement = None
-            return f"Поняла: от {self._form(effect, 'gent')} помогает {cause}. Запомню."
+            return f"То есть {cause} помогает при {self._form(effect, 'loc2')}. В каких случаях это особенно заметно?"
         self._learn(cause, "CAUSES", effect, text=t)
         self.core._last_statement = None
         self.affect.feel(+0.05, "я узнала новую причину")
-        return f"Поняла причину: {self._say_cause(cause, effect)}. Теперь смогу объяснить «почему» и предсказать «что будет»."
+        return f"То есть {self._say_cause(cause, effect)}. Это главная причина или есть и другие?"
 
     # ═════════════ Память по уровням ═════════════
     @property
@@ -1892,7 +1892,7 @@ class Understanding:
         self.levels.learn_procedure(goal, steps, source="user")
         self.affect.feel(+0.05, "я научилась новому делу")
         listing = " ".join(f"{i + 1}) {s}." for i, s in enumerate(steps))
-        return f"Запомнила, как {goal}: {listing} Это теперь мой навык — спроси «Как {goal}?», и я расскажу."
+        return f"Теперь я понимаю последовательность действий для того, чтобы {goal}: {listing} Какой из этих шагов самый важный?"
 
     def _procedure(self, t: str) -> Optional[str]:
         if not self.levels:
