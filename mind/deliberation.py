@@ -835,7 +835,19 @@ class Deliberation:
                             )
                         except Exception:
                             source_confidence, source_reason = TRUST["self_formed"]
-                        confidence = round(min(0.85, source_confidence) * 0.9, 3)
+                        # Вывод не может быть надёжнее ни источника, ни самого
+                        # сохранённого факта. Иначе слабое внешнее сведение
+                        # искусственно усиливалось бы при наследовании категории.
+                        try:
+                            fact_confidence = float(
+                                fact.get("confidence", source_confidence)
+                            )
+                        except (TypeError, ValueError):
+                            fact_confidence = source_confidence
+                        effective_confidence = min(
+                            0.85, source_confidence, fact_confidence
+                        )
+                        confidence = round(effective_confidence * 0.9, 3)
                         result.setdefault("derived_conclusions", []).append({
                             "subject": subject,
                             "relation": relation,
@@ -854,9 +866,7 @@ class Deliberation:
                                 "relation": relation,
                                 "target": target,
                                 "source_reason": source_reason,
-                                "confidence": float(
-                                    fact.get("confidence") or source_confidence
-                                ),
+                                "confidence": fact_confidence,
                                 "provenance": fact.get("provenance", ""),
                             },
                             "path": [subject] + categories[:category_index + 1],
