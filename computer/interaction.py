@@ -343,6 +343,10 @@ class ComputerInteraction:
                         for item in data.get("semantic_operations", [])
                     ],
                 )
+                if not skill.semantic_operations:
+                    # Старые записи автоматически получают производный план
+                    # без изменения исходной демонстрации.
+                    skill.semantic_operations = SemanticDemonstrationParser.parse(skill.steps)
                 valid, _ = skill.validate()
                 if valid:
                     self.skills[skill_id] = skill
