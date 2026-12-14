@@ -154,20 +154,24 @@ class Mind:
         try:
             self_model.update_experience_outcome(episode_id, action.outcome)
             if action.outcome in {"confirmed", "corrected"}:
-                evidence = str((action.decision or {}).get("feedback_evidence") or "")
-                for claim in (action.claims or [])[:8]:
+                claims = action.claims or []
+                # Multi-claim feedback does not identify which proposition was
+                # assessed. Never rewrite several memories from one ambiguous
+                # "yes/no" response.
+                if len(claims) == 1:
+                    claim = claims[0]
                     subject = claim.get("s")
                     predicate = claim.get("rel")
                     value = claim.get("o")
-                    if not (subject and predicate and value):
-                        continue
-                    original = bool(claim.get("verdict", True))
-                    accepted = original if action.outcome == "confirmed" else not original
-                    self_model.record_epistemic_position(
-                        subject, predicate, value, accepted,
-                        evidence or f"Собеседник явно {action.outcome} мой вывод.",
-                        episode_id=episode_id, confidence=0.85,
-                    )
+                    if subject and predicate and value:
+                        evidence = str((action.decision or {}).get("feedback_evidence") or "")
+                        original = bool(claim.get("verdict", True))
+                        accepted = original if action.outcome == "confirmed" else not original
+                        self_model.record_epistemic_position(
+                            subject, predicate, value, accepted,
+                            evidence or f"Собеседник явно {action.outcome} мой вывод.",
+                            episode_id=episode_id, confidence=0.85,
+                        )
         except Exception as exc:
             self.core.logger.debug(f"[Автобиография] результат действия не обновлён: {exc}")
 
