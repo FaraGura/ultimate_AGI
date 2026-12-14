@@ -776,7 +776,10 @@ class Deliberation:
         # Прямой вывод по двум основаниям: текущая посылка о категории
         # плюс уже сохранённое свойство/умение/место этой категории.
         # Кандидат остаётся только в плане ответа: память не изменяется.
-        if not (getattr(frame, "mood", "indicative") == "conditional"):
+        if (
+            getattr(frame, "act", None) not in ("question", "command")
+            and getattr(frame, "mood", "indicative") != "conditional"
+        ):
             for premise in result["propositions"]:
                 if premise["relation"] != "IS_A" or premise["negated"]:
                     continue
