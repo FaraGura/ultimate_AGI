@@ -50,10 +50,14 @@ class ShadowLearning:
             return False
 
     def _run(self):
-        while not self._stopping.is_set():
+        # После stop() продолжаем разбирать очередь до маркера завершения.
+        # Это не позволяет потерять уже принятые реплики при закрытии Эхо.
+        while True:
             try:
                 item = self._queue.get(timeout=0.25)
             except queue.Empty:
+                if self._stopping.is_set():
+                    break
                 continue
             try:
                 if item is None:
@@ -79,16 +83,17 @@ class ShadowLearning:
             finally:
                 self._queue.task_done()
 
-    def stop(self, timeout=2.0):
-        """Останавливает поток до закрытия общей базы данных."""
-        if self._stopping.is_set():
-            return
-        self._stopping.set()
-        try:
-            self._queue.put_nowait(None)
-        except queue.Full:
-            # Поток завершится по флагу после обработки текущей записи.
-            pass
-        self._thread.join(timeout=max(0.0, float(timeout)))
+    def stop(self, timeout=None):
+        """Дожидается обработки принятой очереди до закрытия общей базы данных."""
+        if not self._stopping.is_set():
+            self._stopping.set()
+            # put() ожидает освобождения места, пока рабочий поток обрабатывает очередь.
+            # Это безопасно при штатном завершении и не блокирует обычный диалог.
+            self._queue.put(None)
+        self._thread.join(
+            timeout=None if timeout is None else max(0.0, float(timeout))
+        )
         if self._thread.is_alive():
-            self.logger.warning("[Теневое обучение] поток не успел завершиться до тайм-аута")
+            self.logger.warning("[Теневое обучение] поток ещё работает; базу данных закрывать нельзя")
+            return False
+        return True
