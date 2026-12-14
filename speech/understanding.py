@@ -942,7 +942,7 @@ class Understanding:
                 return None
             self._learn(word, "IS_A", "чувство", text=t)
             self._learn(word, "HAS_PROPERTY", "приятный" if sign > 0 else "неприятный", text=t)
-            return (f"Поняла: «{word}» — это {'приятное' if sign > 0 else 'неприятное'} состояние. Запомню. "
+            return (f"Поняла: «{word}» — это {'приятное' if sign > 0 else 'неприятное'} состояние. "
                     + (self.state_of(node, self.core._canonical_concept(word), word, text=t) or ""))
         if kind == "why":
             cause = self._cause_from_answer(t)
@@ -1623,7 +1623,7 @@ class Understanding:
     def _ask_why(self, phrase: str, key: str) -> str:
         self.pending = {"kind": "why", "effect": key, "ts": time.time()}
         return (f"Не знаю, почему {phrase}. Если знаешь — скажи, например: «от …» или «потому что …», "
-                "и я запомню причину.")
+                "и мы сможем вместе разобраться в этой причине.")
 
     def _cause_from_answer(self, t: str) -> Optional[str]:
         low = t.lower().strip(" .!")
@@ -1910,7 +1910,7 @@ class Understanding:
         if not proc:
             if m2:
                 return f"Нет, пока не умею {goal}. Научишь? Скажи: «Чтобы {goal}, нужно …»."
-            return f"Не знаю, как {goal}. Научишь? Скажи: «Чтобы {goal}, нужно …», и я запомню это как навык."
+            return f"Не знаю, как {goal}. Научишь меня? Расскажи, с чего нужно начать."
         steps = proc["steps"]
         out = []
         for i, step in enumerate(steps):
