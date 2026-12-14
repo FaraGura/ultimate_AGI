@@ -365,21 +365,23 @@ class AssistantGUI:
         except Exception as exc:
             self._system(f"❌ Не удалось сохранить сообщение; оно осталось в поле ввода: {exc}")
             return
-        self.entry.delete("1.0", tk.END)
-        self._history.append(text)
-        self._hist_pos = len(self._history)
-        self._user_msg(text)
-        self.chat.insert(tk.END, "Эхо думает…\n", "thinking")
-        self.chat.see(tk.END)
+        # После долговечной записи сразу передаём ход worker. Даже если
+        # обновление виджетов завершится ошибкой, принятая реплика уже в работе.
         start_worker = False
         with self._dialogue_queue_lock:
             self._dialogue_queue.put((turn_id, text, teaching_mode))
             if not self._dialogue_worker_active:
                 self._dialogue_worker_active = True
                 start_worker = True
-        self._set_busy(True)
         if start_worker:
             threading.Thread(target=self._process_dialogue_queue, daemon=True).start()
+        self.entry.delete("1.0", tk.END)
+        self._history.append(text)
+        self._hist_pos = len(self._history)
+        self._user_msg(text)
+        self.chat.insert(tk.END, "Эхо думает…\n", "thinking")
+        self.chat.see(tk.END)
+        self._set_busy(True)
 
     def _process_dialogue_queue(self):
         """Последовательно обрабатывает все принятые сообщения без потери порядка."""
