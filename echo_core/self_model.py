@@ -147,6 +147,9 @@ class SelfModel:
                 added += 1
             if added:
                 index.sort(key=lambda item: float(item.get("timestamp", 0.0)))
+                # This is a working cache only; older source episodes remain
+                # independently recoverable from the append-only life ledger.
+                self._data["autobiographical_index"] = index[-_MAX_OBSERVATIONS:]
                 self._persist()
         return added
 
