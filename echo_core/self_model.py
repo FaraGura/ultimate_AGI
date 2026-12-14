@@ -66,6 +66,8 @@ class SelfModel:
             "limitations": {},
             "autobiographical_index": [],
             "decision_patterns": {},
+            "epistemic_positions": {},
+            "position_changes": [],
             "sleep_reflections": {},
             "temporal_reflections": {},
             "causal_reflections": {},
@@ -245,6 +247,67 @@ class SelfModel:
                 self._persist()
                 return True
         return False
+
+    @staticmethod
+    def _position_key(subject: str, predicate: str) -> str:
+        return "::".join(str(part or "").strip().lower() for part in (subject, predicate))
+
+    def record_epistemic_position(self, subject: str, predicate: str, value: str,
+                                  polarity: bool, evidence: str,
+                                  episode_id: Any = None,
+                                  confidence: float = 0.85) -> Optional[dict]:
+        """Record a position only after explicit feedback; preserve prior views.
+
+        A changed position is a historical transition, not deletion of the old
+        one. The supplied evidence remains attached to the transition.
+        """
+        subject = str(subject or "").strip()
+        predicate = str(predicate or "").strip()
+        value = str(value or "").strip()
+        evidence = str(evidence or "").strip()
+        if not subject or not predicate or not value or not evidence:
+            return None
+        try:
+            confidence = max(0.0, min(1.0, float(confidence)))
+        except (TypeError, ValueError):
+            confidence = 0.5
+        key = self._position_key(subject, predicate)
+        now = time.time()
+        position = {
+            "subject": subject, "predicate": predicate, "value": value,
+            "polarity": bool(polarity), "confidence": confidence,
+            "evidence": evidence[:500], "episode_id": episode_id,
+            "observed_at": now, "source": "explicit_feedback",
+        }
+        with self._lock:
+            positions = self._data.setdefault("epistemic_positions", {})
+            previous = positions.get(key)
+            change = None
+            if previous is not None:
+                same = (
+                    str(previous.get("value", "")).strip().lower() == value.lower()
+                    and bool(previous.get("polarity", True)) == bool(polarity)
+                )
+                if not same:
+                    change = {
+                        "subject": subject, "predicate": predicate,
+                        "from": dict(previous), "to": dict(position),
+                        "reason_evidence": evidence[:500],
+                        "status": "observed_change",
+                        "recorded_at": now,
+                    }
+                    self._data.setdefault("position_changes", []).append(change)
+                    self._data["position_changes"] = self._data["position_changes"][-_MAX_OBSERVATIONS:]
+            positions[key] = position
+            self._persist()
+            return json.loads(json.dumps(change, ensure_ascii=False)) if change else None
+
+    def position_change_snapshot(self, limit: int = 30) -> list:
+        with self._lock:
+            return json.loads(json.dumps(
+                self._data.get("position_changes", [])[-max(1, int(limit)):],
+                ensure_ascii=False,
+            ))
 
     @staticmethod
     def _decision_pattern_key(record: dict) -> str:
