@@ -735,7 +735,6 @@ class Deliberation:
         generic_markers = (
             "я не нашла фактов про это",
             "расскажи подробнее — я запомню",
-            "не удалось сделать вывод из посылок",
         )
         if not raw or not any(marker in raw.casefold() for marker in generic_markers):
             return reply
