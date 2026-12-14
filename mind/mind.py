@@ -387,6 +387,40 @@ class Mind:
                     return f"Я не совсем согласна. {qualifier}: {statement}."
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение несогласия: {exc}")
+        # Новое следствие выражается отдельно от пересказа исходной фразы.
+        # Оно остаётся гипотезой с явными посылками и не записывается в память.
+        conclusions = thought.get("derived_conclusions") or []
+        if conclusions:
+            item = conclusions[0]
+            try:
+                first = self.core.awareness._say(
+                    item["premise"]["subject"], "IS_A",
+                    item["premise"]["target"], True,
+                )
+                second = self.core.awareness._say(
+                    item["inherited_fact"]["subject"],
+                    item["inherited_fact"]["relation"],
+                    item["inherited_fact"]["target"], True,
+                )
+                conclusion = self.core.awareness._say(
+                    item["subject"], item["relation"], item["target"], True,
+                )
+                if first and second and conclusion:
+                    applied = {
+                        "applied_strategy": strategy,
+                        "response_act": "grounded_inference_candidate",
+                        "derived_conclusion": item,
+                    }
+                    plan.update(applied)
+                    if self.current is not None:
+                        self.current.decision.update(applied)
+                    return (
+                        f"Из того, что {first}, и того, что {second}, "
+                        f"получается предварительный вывод: {conclusion}. "
+                        "Это пока вывод по двум основаниям, а не отдельный подтверждённый факт."
+                    )
+            except Exception as exc:
+                self.core.logger.debug(f"[Разум] выражение нового вывода: {exc}")
         try:
             props = u.sem.props(frame)
             allowed = {
