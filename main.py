@@ -383,8 +383,13 @@ class AssistantGUI:
                 with self._dialogue_queue_lock:
                     if self._dialogue_queue.empty():
                         self._dialogue_worker_active = False
-                        self.root.after(0, self._set_busy, False)
-                        return
+                        self._pending_response_callbacks += 1
+                        schedule_idle = True
+                    else:
+                        schedule_idle = False
+                if schedule_idle:
+                    self.root.after(0, self._deliver_dialogue_idle)
+                    return
                 continue
             try:
                 response = self.core.generate_response(text, teaching_mode=teaching_mode)
@@ -401,6 +406,15 @@ class AssistantGUI:
     def _deliver_queued_response(self, response, teaching_mode):
         try:
             self._show_response(response, teaching_mode)
+        finally:
+            with self._dialogue_queue_lock:
+                self._pending_response_callbacks = max(
+                    0, self._pending_response_callbacks - 1
+                )
+
+    def _deliver_dialogue_idle(self):
+        try:
+            self._set_busy(False)
         finally:
             with self._dialogue_queue_lock:
                 self._pending_response_callbacks = max(
