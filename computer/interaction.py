@@ -7,6 +7,8 @@
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, Iterable, List, Optional, Tuple
+import json
+import sqlite3
 import time
 import uuid
 
@@ -117,10 +119,101 @@ class ExecutionPolicy:
 class ComputerInteraction:
     """Приём демонстраций и каталог навыков без доступа к управлению ОС."""
 
-    def __init__(self, policy: Optional[ExecutionPolicy] = None):
+    def __init__(self, db=None, time_sense=None, policy: Optional[ExecutionPolicy] = None):
+        self.db = db
+        self.time_sense = time_sense
         self.policy = policy or ExecutionPolicy()
         self.skills: Dict[str, Skill] = {}
         self.observations: List[Observation] = []
+        if self.db is not None:
+            self.db.execute(
+                """CREATE TABLE IF NOT EXISTS computer_skills (
+                       skill_id TEXT PRIMARY KEY,
+                       name TEXT NOT NULL,
+                       goal TEXT NOT NULL,
+                       payload TEXT NOT NULL,
+                       status TEXT NOT NULL,
+                       confidence REAL NOT NULL DEFAULT 0.0,
+                       created_at REAL NOT NULL,
+                       updated_at REAL NOT NULL
+                   )"""
+            )
+            self._load_skills()
+
+    @staticmethod
+    def _serialize_skill(skill: Skill) -> str:
+        return json.dumps({
+            "name": skill.name,
+            "goal": skill.goal,
+            "steps": [
+                {"kind": step.kind.value, "target": step.target, "value": step.value,
+                 "expected_state": step.expected_state, "rationale": step.rationale}
+                for step in skill.steps
+            ],
+            "success_criteria": skill.success_criteria,
+            "prerequisites": skill.prerequisites,
+            "provenance": skill.provenance,
+            "status": skill.status.value,
+            "confidence": skill.confidence,
+            "attempts": skill.attempts,
+            "successes": skill.successes,
+            "failures": skill.failures,
+            "created_at": skill.created_at,
+            "updated_at": skill.updated_at,
+        }, ensure_ascii=False)
+
+    def _persist_skill(self, skill: Skill) -> None:
+        if self.db is None:
+            return
+        self.db.execute(
+            """INSERT INTO computer_skills
+               (skill_id, name, goal, payload, status, confidence, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(skill_id) DO UPDATE SET
+                   name=excluded.name, goal=excluded.goal, payload=excluded.payload,
+                   status=excluded.status, confidence=excluded.confidence,
+                   updated_at=excluded.updated_at""",
+            (skill.skill_id, skill.name, skill.goal, self._serialize_skill(skill),
+             skill.status.value, skill.confidence, skill.created_at, skill.updated_at),
+        )
+
+    def _load_skills(self) -> None:
+        rows = self.db.fetchall(
+            "SELECT skill_id, payload FROM computer_skills ORDER BY updated_at DESC"
+        )
+        for skill_id, payload in rows:
+            try:
+                data = json.loads(payload)
+                steps = [
+                    ActionStep(
+                        kind=ActionKind(item["kind"]),
+                        target=item.get("target", ""),
+                        value=item.get("value", ""),
+                        expected_state=item.get("expected_state", ""),
+                        rationale=item.get("rationale", ""),
+                    )
+                    for item in data.get("steps", [])
+                ]
+                skill = Skill(
+                    name=data["name"], goal=data["goal"], steps=steps,
+                    success_criteria=data.get("success_criteria", []),
+                    prerequisites=data.get("prerequisites", []),
+                    provenance=data.get("provenance", "unknown"),
+                    status=SkillStatus(data.get("status", SkillStatus.DRAFT.value)),
+                    confidence=float(data.get("confidence", 0.0)),
+                    attempts=int(data.get("attempts", 0)),
+                    successes=int(data.get("successes", 0)),
+                    failures=int(data.get("failures", 0)),
+                    created_at=float(data.get("created_at", time.time())),
+                    updated_at=float(data.get("updated_at", time.time())),
+                    skill_id=skill_id,
+                )
+                valid, _ = skill.validate()
+                if valid:
+                    self.skills[skill_id] = skill
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                # Повреждённая запись не должна останавливать запуск ядра.
+                continue
 
     def observe(self, observation: Observation) -> None:
         if not isinstance(observation, Observation):
@@ -150,7 +243,36 @@ class ComputerInteraction:
         if not valid:
             raise ValueError("invalid_skill: " + ", ".join(errors))
         self.skills[skill.skill_id] = skill
+        self._persist_skill(skill)
+        if self.time_sense is not None:
+            try:
+                self.time_sense.record_occurrence(
+                    subject="echo", action="learned_computer_skill", object=skill.name,
+                    source="computer_skill_learning", confidence=1.0, status="observed",
+                    source_text=skill.skill_id,
+                )
+            except Exception:
+                pass
         return skill
+
+    def record_outcome(self, skill_id: str, success: bool) -> bool:
+        """Сохраняет результат контролируемой попытки; действие не запускает."""
+        skill = self.get_skill(skill_id)
+        if skill is None:
+            return False
+        skill.record_outcome(bool(success))
+        self._persist_skill(skill)
+        if self.time_sense is not None:
+            try:
+                self.time_sense.record_occurrence(
+                    subject="echo", action="computer_skill_attempt",
+                    object=skill.name + (":success" if success else ":failure"),
+                    source="computer_skill_feedback", confidence=1.0,
+                    status="observed", source_text=skill.skill_id,
+                )
+            except Exception:
+                pass
+        return True
 
     def get_skill(self, skill_id: str) -> Optional[Skill]:
         return self.skills.get(skill_id)
