@@ -794,10 +794,9 @@ class EchoCore:
             # состояния. Теневой анализ запускается только после её освобождения.
             with self._turn_lock:
                 response = self._generate_response_impl(user_text)
-            if not self._teaching_by_ai:
-                shadow = getattr(self, "shadow_learning", None)
-                if shadow is not None:
-                    shadow.submit(user_text)
+            # Теневой контур получает полный снимок из Mind.finish().
+            # Здесь не дублируем исходную реплику: ответ уже сформирован,
+            # а передача задачи не должна зависеть от следующего хода диалога.
             return response
         finally:
             self._teaching_by_ai = previous_mode
