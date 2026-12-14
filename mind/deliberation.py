@@ -805,11 +805,13 @@ class Deliberation:
                             "subject": subject,
                             "relation": relation,
                             "target": target,
+                            "rule": "IS_A_INHERITANCE",
                             "premise": {
                                 "subject": subject,
                                 "relation": "IS_A",
                                 "target": category,
                                 "source": "current_user_utterance",
+                                "confidence": TRUST["statement"][0],
                             },
                             "inherited_from": holder,
                             "inherited_fact": {
