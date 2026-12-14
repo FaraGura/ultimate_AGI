@@ -50,6 +50,7 @@ class SelfModel:
                )"""
         )
         self._data = self._load_or_initialize()
+        self._reconcile_autobiographical_index()
 
     @staticmethod
     def _empty_data():
@@ -103,6 +104,61 @@ class SelfModel:
         data = self._empty_data()
         self._persist(data)
         return data
+
+    def _reconcile_autobiographical_index(self) -> int:
+        """Rebuild missing lightweight references from the protected life ledger."""
+        if self.episodic_memory is None:
+            return 0
+        getter = getattr(self.episodic_memory, "get_life_history_index", None)
+        if not callable(getter):
+            return 0
+        try:
+            ledger_items = getter()
+        except Exception:
+            return 0
+        added = 0
+        with self._lock:
+            index = self._data.setdefault("autobiographical_index", [])
+            known = {
+                str(item.get("episode_id"))
+                for item in index
+                if isinstance(item, dict) and item.get("episode_id") is not None
+            }
+            for record in ledger_items:
+                key = str(record.get("episode_id") or "")
+                if not key or key in known:
+                    continue
+                created = record.get("created")
+                try:
+                    timestamp = datetime.fromisoformat(str(created)).timestamp()
+                except (TypeError, ValueError, OverflowError):
+                    timestamp = time.time()
+                index.append({
+                    "description": "Диалоговый эпизод из защищённой истории жизни.",
+                    "source": "life_history_recovery",
+                    "confidence": 0.5,
+                    "timestamp": timestamp,
+                    "episode_id": key,
+                    "recovered_from_ledger": True,
+                })
+                known.add(key)
+                added += 1
+            if added:
+                index.sort(key=lambda item: float(item.get("timestamp", 0.0)))
+                self._persist()
+        return added
+
+    def verify_life_history(self) -> dict:
+        """Expose integrity status of the immutable episode journal."""
+        if self.episodic_memory is None:
+            return {"available": False, "integrity_ok": None}
+        verifier = getattr(self.episodic_memory, "life_history_status", None)
+        if not callable(verifier):
+            return {"available": False, "integrity_ok": None}
+        try:
+            return {"available": True, **verifier()}
+        except Exception as exc:
+            return {"available": True, "integrity_ok": False, "error": str(exc)}
 
     def _persist(self, data: Optional[dict] = None) -> None:
         payload = data if data is not None else self._data
@@ -196,8 +252,14 @@ class SelfModel:
         item = self._evidence_item(description, source, confidence)
         item["episode_id"] = episode_id
         with self._lock:
-            self._data["autobiographical_index"].append(item)
-            self._data["autobiographical_index"] = self._data["autobiographical_index"][-_MAX_OBSERVATIONS:]
+            entries = self._data.setdefault("autobiographical_index", [])
+            if episode_id is not None:
+                key = str(episode_id)
+                if any(str(existing.get("episode_id") or "") == key for existing in entries):
+                    return True
+            # Keep the complete index. Full source text lives in EpisodicMemory's
+            # append-only ledger; this index must never evict old life references.
+            entries.append(item)
             self._persist()
         return True
 
