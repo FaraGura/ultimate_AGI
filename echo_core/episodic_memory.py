@@ -156,6 +156,7 @@ class EpisodicMemory:
         return {
             "records": len(rows),
             "verified": len(rows) - len(damaged),
+            "damaged_count": len(damaged),
             "damaged_episode_keys": damaged[:20],
             "integrity_ok": not damaged,
             "policy": "append_only",
@@ -199,17 +200,41 @@ class EpisodicMemory:
         # Защищённый журнал является первоисточником. Рабочий индекс может
         # менять веса/метаданные, но не имеет права менять содержание эпизода.
         preserved = self.db.fetchone(
-            "SELECT episode_key, user_text, echo_response, importance, created "
+            "SELECT episode_key, user_text, echo_response, importance, created, content_hash "
             "FROM life_history WHERE episode_key = ? LIMIT 1",
             (str(episode_key),)
         )
         if preserved:
+            expected_hash = preserved[5]
+            if self._life_hash(preserved[1], preserved[2]) == expected_hash:
+                return {
+                    "id": row[0] if row else None,
+                    "episode_key": preserved[0], "user_text": preserved[1],
+                    "echo_response": preserved[2], "importance": preserved[3],
+                    "weight": row[5] if row else 1.0,
+                    "created": preserved[4], "source": "life_history",
+                    "integrity_ok": True,
+                }
+            if row and self._life_hash(row[2], row[3]) == expected_hash:
+                self.logger.warning(
+                    f"Повреждена запись журнала жизни {episode_key}; "
+                    "использую совпадающую проверенную копию рабочего индекса."
+                )
+                return {
+                    "id": row[0], "episode_key": row[1], "user_text": row[2],
+                    "echo_response": row[3], "importance": row[4], "weight": row[5],
+                    "created": row[6], "source": "verified_episodic_copy",
+                    "integrity_ok": True,
+                }
+            self.logger.error(
+                f"Не удалось проверить целостность автобиографического эпизода {episode_key}."
+            )
             return {
-                "id": row[0] if row else None,
-                "episode_key": preserved[0], "user_text": preserved[1],
-                "echo_response": preserved[2], "importance": preserved[3],
-                "weight": row[5] if row else 1.0,
-                "created": preserved[4], "source": "life_history",
+                "id": row[0] if row else None, "episode_key": preserved[0],
+                "user_text": None, "echo_response": None,
+                "importance": preserved[3], "weight": row[5] if row else 0.0,
+                "created": preserved[4], "source": "life_history_corrupted",
+                "integrity_ok": False,
             }
         if not row:
             return None
@@ -228,7 +253,7 @@ class EpisodicMemory:
 
         rows = self.db.fetchall(
             """SELECT e.id, h.episode_key, h.user_text, h.echo_response,
-                      h.importance, COALESCE(e.weight, 1.0)
+                      h.importance, COALESCE(e.weight, 1.0), h.content_hash
                FROM life_history h
                LEFT JOIN episodic_log e ON e.episode_key = h.episode_key
                ORDER BY COALESCE(e.last_accessed, h.created) DESC LIMIT ?""",
@@ -238,7 +263,12 @@ class EpisodicMemory:
         result = []
         now_iso = datetime.now().isoformat()
         ids_to_touch = []
-        for ep_id, episode_key, user_text, echo_response, importance, weight in rows:
+        for ep_id, episode_key, user_text, echo_response, importance, weight, expected_hash in rows:
+            if self._life_hash(user_text, echo_response) != expected_hash:
+                self.logger.error(
+                    f"Пропущен повреждённый автобиографический эпизод {episode_key}."
+                )
+                continue
             result.append({
                 "id": ep_id,
                 "episode_key": episode_key,
@@ -301,12 +331,19 @@ class EpisodicMemory:
         results = []
         found_keys = set()
         preserved_rows = self.db.fetchall(
-            "SELECT episode_key, user_text, echo_response, importance, created "
+            "SELECT episode_key, user_text, echo_response, importance, created, content_hash "
             "FROM life_history WHERE user_text LIKE ? OR echo_response LIKE ? "
             "ORDER BY created DESC LIMIT ?",
             (f"%{query}%", f"%{query}%", limit),
         )
-        for key, user_text, echo_response, importance, created in preserved_rows:
+        protected_keys = set()
+        for key, user_text, echo_response, importance, created, expected_hash in preserved_rows:
+            protected_keys.add(key)
+            if self._life_hash(user_text, echo_response) != expected_hash:
+                self.logger.error(
+                    f"Поиск пропустил повреждённый автобиографический эпизод {key}."
+                )
+                continue
             results.append({
                 "id": None, "episode_key": key, "user_text": user_text,
                 "echo_response": echo_response, "importance": importance,
@@ -314,7 +351,7 @@ class EpisodicMemory:
             })
             found_keys.add(key)
         for row in rows:
-            if row[1] in found_keys:
+            if row[1] in found_keys or row[1] in protected_keys:
                 continue
             results.append({
                 "id": row[0], "episode_key": row[1], "user_text": row[2],
