@@ -345,48 +345,58 @@ class Mind:
         return f"[ПОНИМАНИЕ] Объясню по шагам. {steps} Значит, {end}. Какой шаг непонятен?"
 
     def shape_learning_reply(self, frame, source_text: str, reply: str) -> str:
-        """Применяет выбранный до ответа речевой акт к подтверждённому смыслу.
+        """Turn a grounded response-thought into words without inventing content.
 
-        Не меняет сохранение знаний и не придумывает позицию собеседника.
-        Пока исполняется только безопасное смысловое продолжение: краткое
-        переформулирование реально построенных семантических пропозиций.
+        The thought candidate is assembled before the answer. Verbalization is
+        a separate step and is allowed to use only propositions extracted from
+        the current semantic frame.
         """
         plan = getattr(self, "response_plan", None) or {}
         strategy = plan.get("strategy")
-        # Подменяем только пустой нейтральный отклик, а не содержательный ответ,
-        # признание ошибки, результат обучения или социальную реакцию.
         generic_ack = strip_tag(reply).strip().casefold().rstrip(".!?… ")
-        if strategy != "continue" or generic_ack not in {"поняла", "понятно"}:
+        if strategy not in ("continue", "align") or generic_ack not in {"поняла", "понятно"}:
             return reply
         u = self.u
-        if u is None or frame is None:
+        thought = plan.get("response_thought") or {}
+        if u is None or frame is None or not thought.get("can_compose"):
             return reply
         try:
             props = u.sem.props(frame)
+            allowed = {
+                (item.get("subject"), item.get("relation"), item.get("target"))
+                for item in thought.get("propositions", [])
+            }
             rendered = []
-            for prop in props:
+            for prop in props or []:
+                key = (
+                    normalize(getattr(prop, "s", "") or ""),
+                    str(getattr(prop, "rel", "") or ""),
+                    normalize(getattr(prop, "o", "") or ""),
+                )
+                if key not in allowed:
+                    continue
                 phrase = u.sem.say(prop).strip()
                 if phrase and phrase not in rendered:
                     rendered.append(phrase)
+                if len(rendered) >= 2:
+                    break
             if not rendered:
                 return reply
-            # Не превращаем многофактную реплику в длинный машинный пересказ.
-            # Берём только смысловую опору, которую реально извлёк парсер.
-            statement = rendered[0]
+            statement = "; ".join(rendered).rstrip(".!? ")
             applied = {
-                "applied_strategy": "continue",
-                "response_act": "semantic_reflection",
-                "response_evidence": statement[:240],
+                "applied_strategy": strategy,
+                "response_act": "composed_semantic_thought",
+                "response_evidence": statement[:400],
+                "response_proposition_count": len(rendered),
             }
             plan.update(applied)
             if self.current is not None:
                 self.current.decision.update(applied)
-            # Не оборачиваем смысл в заранее выбранную разговорную формулу.
-            # Пока это ещё семантический вербализатор, а не самостоятельно
-            # усвоенная речь; не маскируем это шаблонным вводным оборотом.
-            return "[ПОНИМАНИЕ] " + statement.rstrip(".!? ") + "."
+            # This is still a grounded semantic restatement, not free-form
+            # reasoning or a claim that Echo has independently inferred more.
+            return "[ПОНИМАНИЕ] " + statement + "."
         except Exception as exc:
-            self.core.logger.debug(f"[Разум] применение стратегии продолжения: {exc}")
+            self.core.logger.debug(f"[Разум] словесное выражение мысли: {exc}")
             return reply
 
     # ─── Ответ готов: последствия, раздумье, журнал ─────────────
