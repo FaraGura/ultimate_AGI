@@ -71,6 +71,16 @@ class EpisodicMemory:
                    preserved_at TEXT NOT NULL
                )"""
         )
+        # Старым эпизодам без стабильного ключа выдаём его один раз,
+        # чтобы и они попали в непрерывную автобиографическую историю.
+        unkeyed = self.db.fetchall(
+            "SELECT id FROM episodic_log WHERE episode_key IS NULL ORDER BY id"
+        )
+        for (legacy_id,) in unkeyed:
+            self.db.execute(
+                "UPDATE episodic_log SET episode_key=? WHERE id=? AND episode_key IS NULL",
+                (str(uuid.uuid4()), legacy_id),
+            )
         # Восстанавливаем журнал из всех существующих эпизодов при миграции.
         legacy_rows = self.db.fetchall(
             "SELECT episode_key, user_text, echo_response, importance, created "
@@ -184,26 +194,27 @@ class EpisodicMemory:
             "FROM episodic_log WHERE episode_key = ? LIMIT 1",
             (str(episode_key),)
         )
-        if row:
-            return {
-                "id": row[0], "episode_key": row[1], "user_text": row[2],
-                "echo_response": row[3], "importance": row[4], "weight": row[5],
-                "created": row[6], "source": "episodic_index",
-            }
-        # Даже если рабочая таблица эпизодов повреждена/перестроена,
-        # исходный разговор остаётся восстанавливаем из защищённого журнала.
+        # Защищённый журнал является первоисточником. Рабочий индекс может
+        # менять веса/метаданные, но не имеет права менять содержание эпизода.
         preserved = self.db.fetchone(
             "SELECT episode_key, user_text, echo_response, importance, created "
             "FROM life_history WHERE episode_key = ? LIMIT 1",
             (str(episode_key),)
         )
-        if not preserved:
+        if preserved:
+            return {
+                "id": row[0] if row else None,
+                "episode_key": preserved[0], "user_text": preserved[1],
+                "echo_response": preserved[2], "importance": preserved[3],
+                "weight": row[5] if row else 1.0,
+                "created": preserved[4], "source": "life_history",
+            }
+        if not row:
             return None
         return {
-            "id": None, "episode_key": preserved[0],
-            "user_text": preserved[1], "echo_response": preserved[2],
-            "importance": preserved[3], "weight": 1.0,
-            "created": preserved[4], "source": "life_history",
+            "id": row[0], "episode_key": row[1], "user_text": row[2],
+            "echo_response": row[3], "importance": row[4], "weight": row[5],
+            "created": row[6], "source": "episodic_index",
         }
 
     def get_recent_context(self, limit: int = 10) -> List[Dict[str, Any]]:
@@ -214,8 +225,11 @@ class EpisodicMemory:
         self.flush()
 
         rows = self.db.fetchall(
-            "SELECT id, episode_key, user_text, echo_response, importance, weight "
-            "FROM episodic_log ORDER BY last_accessed DESC LIMIT ?",
+            """SELECT e.id, h.episode_key, h.user_text, h.echo_response,
+                      h.importance, COALESCE(e.weight, 1.0)
+               FROM life_history h
+               LEFT JOIN episodic_log e ON e.episode_key = h.episode_key
+               ORDER BY COALESCE(e.last_accessed, h.created) DESC LIMIT ?""",
             (limit,)
         )
 
@@ -230,8 +244,10 @@ class EpisodicMemory:
                 "echo_response": echo_response,
                 "importance": importance,
                 "weight": weight,
+                "source": "life_history",
             })
-            ids_to_touch.append(ep_id)
+            if ep_id is not None:
+                ids_to_touch.append(ep_id)
 
         if ids_to_touch:
             placeholders = ",".join("?" * len(ids_to_touch))
@@ -278,16 +294,10 @@ class EpisodicMemory:
                 (like, like, limit)
             )
 
-        results = [
-            {
-                "id": r[0], "episode_key": r[1], "user_text": r[2], "echo_response": r[3],
-                "importance": r[4], "weight": r[5], "source": "episodic_index",
-            }
-            for r in rows
-        ]
-        # Дополняем результат защищённым журналом, если часть истории уже
-        # отсутствует в рабочем индексе. Не дублируем совпавшие episode_key.
-        found_keys = {item.get("episode_key") for item in results}
+        # Поиск по каноническому журналу; FTS/LIKE-индекс ниже используется
+        # только как дополнительный источник, если исходник ещё не найден.
+        results = []
+        found_keys = set()
         preserved_rows = self.db.fetchall(
             "SELECT episode_key, user_text, echo_response, importance, created "
             "FROM life_history WHERE user_text LIKE ? OR echo_response LIKE ? "
@@ -295,13 +305,21 @@ class EpisodicMemory:
             (f"%{query}%", f"%{query}%", limit),
         )
         for key, user_text, echo_response, importance, created in preserved_rows:
-            if key in found_keys:
-                continue
             results.append({
                 "id": None, "episode_key": key, "user_text": user_text,
                 "echo_response": echo_response, "importance": importance,
                 "weight": 1.0, "created": created, "source": "life_history",
             })
+            found_keys.add(key)
+        for row in rows:
+            if row[1] in found_keys:
+                continue
+            results.append({
+                "id": row[0], "episode_key": row[1], "user_text": row[2],
+                "echo_response": row[3], "importance": row[4],
+                "weight": row[5], "source": "episodic_index",
+            })
+            found_keys.add(row[1])
         return results[:max(1, int(limit))]
 
     def get_all_episodes(self) -> List[Dict[str, Any]]:
