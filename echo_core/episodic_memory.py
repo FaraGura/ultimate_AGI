@@ -120,6 +120,35 @@ class EpisodicMemory:
         )
         return len(payload)
 
+    def get_life_history_index(self) -> List[Dict[str, Any]]:
+        """Return lightweight references to every protected autobiographical episode."""
+        rows = self.db.fetchall(
+            "SELECT episode_key, created, importance FROM life_history ORDER BY created, episode_key"
+        )
+        return [
+            {"episode_id": row[0], "created": row[1], "importance": row[2]}
+            for row in rows
+        ]
+
+    def life_history_status(self) -> Dict[str, Any]:
+        """Check immutable journal integrity without changing any stored record."""
+        rows = self.db.fetchall(
+            "SELECT episode_key, user_text, echo_response, content_hash "
+            "FROM life_history ORDER BY episode_key"
+        )
+        damaged = []
+        for key, user_text, echo_response, expected_hash in rows:
+            actual_hash = self._life_hash(user_text, echo_response)
+            if actual_hash != expected_hash:
+                damaged.append(str(key))
+        return {
+            "records": len(rows),
+            "verified": len(rows) - len(damaged),
+            "damaged_episode_keys": damaged[:20],
+            "integrity_ok": not damaged,
+            "policy": "append_only",
+        }
+
     # ==================================================================
     # Публичный API
     # ==================================================================
