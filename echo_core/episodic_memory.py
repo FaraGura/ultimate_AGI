@@ -468,7 +468,7 @@ class EpisodicMemory:
         ]
         try:
             self.db.executemany(
-                "INSERT INTO episodic_log "
+                "INSERT OR IGNORE INTO episodic_log "
                 "(episode_key, user_text, echo_response, weight, last_accessed, importance, created) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 params_seq
