@@ -106,6 +106,7 @@ class Frame:
     raw: str = ""
     source_context: str = ""  # исходный контекст для анафорических/причинных продолжений
     words: List[str] = field(default_factory=list)
+    morphology: List[Dict] = field(default_factory=list)  # все кандидаты pymorphy3, не только выбранный разбор
 
     def __repr__(self):
         bits = [self.act, f"wh={self.wh}/{self.wh_role}" if self.wh else "", "НЕ" if self.neg else "",
@@ -156,6 +157,44 @@ class Parser:
     def _tokens(self, low: str) -> List[str]:
         return WORD.findall(low)
 
+    def _morphological_evidence(self, words: List[str]) -> List[Dict]:
+        """Сохраняет альтернативы морфологического разбора, не выбирая смысл за контекст.
+
+        Методы анализа фиксируются как названия классов: это отличает словарный
+        разбор от эвристического без сохранения внутренних объектов pymorphy.
+        """
+        evidence = []
+        if self.morph is None:
+            return evidence
+        for position, word in enumerate(words):
+            if not word or not word[0].isalpha():
+                continue
+            candidates = []
+            try:
+                parses = self.morph.parse(word)[:5]
+            except Exception:
+                parses = []
+            for parsed in parses:
+                tag = getattr(parsed, "tag", None)
+                stack = getattr(parsed, "methods_stack", ()) or ()
+                path = []
+                for step in stack:
+                    analyzer = step[0] if isinstance(step, (tuple, list)) and step else step
+                    path.append(type(analyzer).__name__)
+                candidates.append({
+                    "lemma": str(getattr(parsed, "normal_form", "") or ""),
+                    "pos": str(getattr(tag, "POS", "") or ""),
+                    "grammemes": sorted(str(x) for x in getattr(tag, "grammemes", ()) or ()),
+                    "score": float(getattr(parsed, "score", 0.0) or 0.0),
+                    "analysis_path": path,
+                })
+            evidence.append({
+                "position": position,
+                "surface": word,
+                "candidates": candidates,
+            })
+        return evidence
+
     def _best(self, w: str, prefer=None):
         ps = self.morph.parse(w)[:5]
         if prefer:
@@ -168,6 +207,7 @@ class Parser:
         f = Frame(raw=raw)
         toks = self._tokens(low)
         f.words = [t for t in toks if t[0].isalpha()]
+        f.morphology = self._morphological_evidence(f.words)
         if "?" in toks or raw.strip().endswith("?"):
             f.act = "question"
         words = [t for t in toks if t not in (",", ".", "!", ";", ":")]
