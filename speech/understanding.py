@@ -565,12 +565,20 @@ class Understanding:
                 sentence_act = "UNKNOWN"
             suffix = sentence[-1] if sentence[-1:] in ".!?;" else ""
             body = sentence[:-1] if suffix else sentence
+            # Запятая после вводного маркера вероятности не начинает новое
+            # предложение: «Возможно, завтра будет дождь» — одна гипотеза.
+            body_for_split = re.sub(
+                r"^(?:возможно|вероятно|наверное|наверно|вряд\s+ли|врятли|"
+                r"скорее\s+всего|может\s+быть)\s*,\s*",
+                lambda m: m.group(0).replace(",", " "),
+                body, flags=re.IGNORECASE,
+            )
             # Не разрываем причинную конструкцию по запятой:
             # «насекомые были крупнее, потому что кислорода было больше».
             clauses = [
                 c.strip() for c in re.split(
                     r"[,!?;]+(?!\s*(?:потому\s+что|так\s+как|чем)\b)",
-                    body,
+                    body_for_split,
                 ) if c.strip()
             ]
             sentence_entries.append((clauses, suffix, sentence_act))
