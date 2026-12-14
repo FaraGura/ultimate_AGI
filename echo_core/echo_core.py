@@ -1432,7 +1432,7 @@ class EchoCore:
                 self._remember_episode(user_text, response, frame, act)
                 return response
             self._note("admit")
-            response = f"Я не нашла фактов про это. Расскажи подробнее — я запомню."
+            response = "Не совсем поняла, что именно ты хочешь обсудить. Расскажешь немного подробнее?"
             response = f"[{self.state.cognitive.mode.upper()}] {response}"
             self._remember_episode(user_text, response, frame, act)
             return response
@@ -1466,7 +1466,7 @@ class EchoCore:
                 self.db.execute(
                     "INSERT OR REPLACE INTO persistent_state (key, value) VALUES ('user_name', ?)", (name,)
                 )
-            return f"[DUL] Приятно познакомиться, {name}. Я запомню."
+            return f"[DUL] Приятно познакомиться, {name}!"
         if self._USER_NAME_ASK.search(user_text.lower()):
             name = self.persons.name_of(self.persons.current) if getattr(self, "persons", None) else None
             if not name:
