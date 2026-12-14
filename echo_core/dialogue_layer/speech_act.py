@@ -52,6 +52,17 @@ class SpeechActClassifier:
         if any(re.search(pattern, lower) for pattern in reflection_patterns):
             return "REFLECTION"
 
+        # Маркеры вероятности и сомнения — эпистемическая позиция
+        # ко всему высказыванию, а не утверждение с обычной достоверностью.
+        # Принимаем их в начале фразы и внутри неё.
+        uncertainty_patterns = (
+            r"^(?:возможно|вероятно|наверное|наверно|вряд\s+ли|врятли|скорее(?:\s+всего)?|может\s+быть)\b",
+            r"\b(?:возможно|вероятно|наверное|наверно|вряд\s+ли|врятли|скорее\s+всего)\b",
+            r"\bможет\s+быть\b",
+        )
+        if any(re.search(pattern, lower) for pattern in uncertainty_patterns):
+            return "REFLECTION"
+
         # Остальные явные акты пока сохраняют прежний классификатор.
         for act, patterns in self.PRIORITIZED_PATTERNS:
             if act == "REFLECTION":
