@@ -155,7 +155,7 @@ class Deliberation:
                           "align": 0.18, "advise": 0.08}
                 evidence = "Реплика касается состояния или позиции участника; сначала соразмерный отклик, не совет."
             elif pred:
-                scores = {"continue": 0.66, "acknowledge": 0.58, "ask": 0.28,
+                scores = {"acknowledge": 0.68, "continue": 0.58, "ask": 0.24,
                           "align": 0.12, "advise": 0.06}
                 evidence = "Есть содержательное утверждение без поручения; можно развить мысль или кратко откликнуться."
             else:
