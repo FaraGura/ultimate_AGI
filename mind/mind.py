@@ -455,6 +455,22 @@ class Mind:
                     value = decision.get(key)
                     if isinstance(value, (str, bool, int, float)):
                         decision_basis[key] = value
+                # Keep the evidence that actually influenced this turn. This
+                # lets later self-reflection compare decisions with their context,
+                # instead of retaining only the selected reaction label.
+                for key in ("dialogue_link", "question_focus", "context_relevance"):
+                    value = decision.get(key)
+                    if value:
+                        decision_basis[key] = Deliberation._journal_safe(value)
+                temporal_context = decision.get("time_context") or {}
+                if temporal_context:
+                    decision_basis["time_context"] = Deliberation._journal_safe({
+                        "now": temporal_context.get("now", {}),
+                        "continuity": temporal_context.get("continuity", {}),
+                        "recent_events": temporal_context.get("recent_events", [])[-3:],
+                        "recent_occurrences": temporal_context.get("recent_occurrences", [])[-3:],
+                        "recent_observations": temporal_context.get("recent_observations", [])[-3:],
+                    })
                 action_record = {
                     "status": "delivered",
                     "intent": a.intent,
