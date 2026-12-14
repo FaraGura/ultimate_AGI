@@ -68,7 +68,7 @@ class SemanticDemonstrationParser:
     }
 
     @classmethod
-    def parse(cls, steps: Iterable[ActionStep]) -> List[SemanticOperation]:
+    def parse(cls, steps: Iterable["ActionStep"]) -> List[SemanticOperation]:
         operations = []
         for index, step in enumerate(steps):
             kind = cls._MAPPING.get(step.kind, SemanticOperationKind.UNKNOWN)
