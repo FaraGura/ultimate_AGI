@@ -754,16 +754,15 @@ class Deliberation:
                 subject, category = premise["subject"], premise["target"]
                 if not subject or not category:
                     continue
-                categories = [(category, [subject, category])]
+                categories = [category]
                 try:
                     categories.extend(
-                        (parent, [subject] + path)
-                        for parent, path in self.aw.ancestors(category, depth=3)
+                        parent for parent, _ in self.aw.ancestors(category, depth=3)
                     )
                 except Exception:
                     pass
                 seen_candidates = set()
-                for holder, _ in categories:
+                for category_index, holder in enumerate(categories):
                     try:
                         known_facts = self.aw.facts(holder)
                     except Exception:
@@ -779,13 +778,19 @@ class Deliberation:
                         if key in seen_candidates:
                             continue
                         seen_candidates.add(key)
+                        # Текущая посылка ещё не записана в граф во время
+                        # prepare_dialogue. Поэтому проверяем её явно, а не
+                        # вызываем judge(), который пока не видит эту связь.
+                        nearer_nodes = [subject] + categories[:category_index]
                         try:
-                            verdict, path, inferred = self.aw.judge(
-                                subject, relation, target
+                            contradicted = any(
+                                self.aw._has(node, "NOT_" + relation, target)
+                                for node in nearer_nodes
                             )
+                            already_known = self.aw._has(subject, relation, target)
                         except Exception:
                             continue
-                        if verdict is not True or not inferred:
+                        if contradicted or already_known:
                             continue
                         try:
                             source_confidence, source_reason = self.source(
@@ -811,7 +816,7 @@ class Deliberation:
                                 "target": target,
                                 "source_reason": source_reason,
                             },
-                            "path": list(path or [subject, holder]),
+                            "path": [subject] + categories[:category_index + 1],
                             "confidence": confidence,
                             "status": "candidate",
                             "stored_as_fact": False,
