@@ -475,8 +475,12 @@ class MemoryLevels:
         # Угасание привязано ко времени, а не к числу запусков сна.
         # 0.9 за сутки: повторный запуск сна через минуту почти не меняет силу.
         now = time.time()
+        # События собственной жизни не подлежат автоматическому угасанию.
+        # Сила может снижаться только у неперсональных/обобщаемых записей;
+        # autobiographical events remain retrievable even when old or rarely used.
         decay_rows = self.db.fetchall(
-            "SELECT id, strength, last_decay_at FROM events WHERE consolidated=0"
+            "SELECT id, strength, last_decay_at FROM events "
+            "WHERE consolidated=0 AND COALESCE(about_user, 0)=0"
         )
         for event_id, strength, last_decay_at in decay_rows:
             previous = float(last_decay_at or now)
@@ -489,7 +493,11 @@ class MemoryLevels:
                 (decayed, now, event_id)
             )
         cutoff = now - 30 * 86400
-        cur = self.db.fetchall("SELECT id FROM events WHERE strength < 0.3 AND created < ? AND consolidated=0", (cutoff,))
+        cur = self.db.fetchall(
+            "SELECT id FROM events WHERE strength < 0.3 AND created < ? "
+            "AND consolidated=0 AND COALESCE(about_user, 0)=0",
+            (cutoff,)
+        )
         for (eid,) in cur:
             self.db.execute("UPDATE events SET consolidated=2 WHERE id=?", (eid,))   # 2 = угасло (не удалено)
             faded += 1
