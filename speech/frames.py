@@ -623,7 +623,9 @@ class Parser:
         latin = bool(re.match(r"^[a-z]", w))
         is_name = w in names or latin
         parses = [q for q in self.morph.parse(w)[:6] if q.tag.POS == "NOUN"] or [p]
-        noun = parses[0]
+        # Не теряем контекстный выбор _best(): раньше повторный разбор
+        # без контекста мог снова подменить его первым вариантом pymorphy.
+        noun = p if p is not None and p.tag.POS == "NOUN" else parses[0]
         cases = {q.tag.case for q in parses if q.tag.case and q.normal_form == noun.normal_form}
         if latin or not cases:
             cases = {"nomn", "accs", "gent", "datv", "ablt", "loct"}
