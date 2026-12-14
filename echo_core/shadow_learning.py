@@ -123,22 +123,15 @@ class ShadowLearning:
             return False
         task_id = str(payload.get("turn_id") or uuid.uuid4().hex)
         payload["turn_id"] = task_id
-        now = time.time()
         try:
-            self.db.execute(
-                """INSERT OR IGNORE INTO shadow_thought_tasks
-                   (id, payload_json, status, created_at, updated_at, error_text)
-                   VALUES (?, ?, 'pending', ?, ?, '')""",
-                (task_id, json.dumps(payload, ensure_ascii=False), now, now),
-            )
-            try:
-                self._queue.put_nowait(task_id)
-            except queue.Full:
-                # Задача уже надёжно сохранена в SQLite; worker подберёт её опросом.
-                self.logger.debug("[Теневое мышление] очередь-сигнал заполнена; задача сохранена")
+            # Только копирование в ограниченную очередь. SQLite-запись выполняет
+            # worker, чтобы синхронный контур ответа не ждал дисковой операции.
+            self._queue.put_nowait(payload)
             return True
-        except Exception as exc:
-            self.logger.error(f"[Теневое мышление] не удалось поставить задачу: {exc}")
+        except queue.Full:
+            self.logger.warning(
+                "[Теневое мышление] очередь заполнена; фоновая задача пропущена"
+            )
             return False
 
     def submit(self, text):
@@ -154,6 +147,17 @@ class ShadowLearning:
             "action": {"source": "legacy_submit"},
             "created_at": time.time(),
         })
+
+    def _persist_task(self, payload):
+        task_id = str(payload.get("turn_id") or uuid.uuid4().hex)
+        now = time.time()
+        self.db.execute(
+            """INSERT OR IGNORE INTO shadow_thought_tasks
+               (id, payload_json, status, created_at, updated_at, error_text)
+               VALUES (?, ?, 'pending', ?, ?, '')""",
+            (task_id, json.dumps(payload, ensure_ascii=False), now, now),
+        )
+        return task_id
 
     def _next_pending(self):
         row = self.db.fetchone(
@@ -321,13 +325,14 @@ class ShadowLearning:
             try:
                 if task_id is None:
                     # Маркер остановки — только сигнал пробуждения. Сначала
-                    # дочитываем все сохранённые задачи, даже если очередь была
-                    # заполнена в момент shutdown().
+                    # дочитываем все сохранённые задачи.
                     task_id = self._next_pending()
                     if task_id is None:
                         if self._stopping.is_set():
                             break
                         continue
+                elif isinstance(task_id, dict):
+                    task_id = self._persist_task(task_id)
                 self._process_task(task_id)
             except Exception as exc:
                 self.logger.error(f"[Теневое мышление] ошибка фонового цикла: {exc}")
