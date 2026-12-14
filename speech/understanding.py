@@ -955,7 +955,7 @@ class Understanding:
             if yes or no:
                 rel = "LIKES" if yes and not no else "NOT_LIKES"
                 self._learn(self.user_node, rel, p["obj"], text=t)
-                return "А, значит, тебе " + self.sem.say(Prop(self.user_node, rel, p["obj"])) + ". Что тебе в этом нравится?"
+                return "А, значит, " + self.sem.say(Prop(self.user_node, rel, p["obj"])) + ". Что тебе в этом нравится?"
             return None
         if kind == "stance_reason":             # «Почему ты любишь собак?» → «они добрые и умные»
             adjs = [self._parses(w)[0].normal_form for w in WORD_RE.findall(low)
