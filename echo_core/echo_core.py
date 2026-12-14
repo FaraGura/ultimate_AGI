@@ -24,6 +24,7 @@ from .goal_manager import GoalManager
 from .system2 import System2
 from .homeostasis_monitor import HomeostasisMonitor
 from .skill_manager import SkillManagerV2 as SkillManager
+from computer import ComputerInteraction
 from .intent_router import IntentRouter
 from .style_engine import StyleEngine
 from .crystallization import CrystallizationEngine
@@ -144,6 +145,9 @@ class EchoCore:
         self.homeostasis = HomeostasisMonitor()
         self.homeostasis.start()
         self.skills = SkillManager(self)
+        # Общий каталог навыков управления цифровой средой. На этом этапе
+        # он принимает демонстрации и строит планы, но исполнение заблокировано.
+        self.computer = ComputerInteraction()
 
         self.router = IntentRouter(self.embedder)
         self.crystallization = CrystallizationEngine(
