@@ -274,6 +274,14 @@ class Deliberation:
                 }
             except Exception:
                 time_context = {}
+        sleep_workspace = {}
+        if model is not None:
+            try:
+                # Кандидаты, полученные во сне, должны быть доступны следующему
+                # циклу размышления. Это не готовые черты личности и не факты.
+                sleep_workspace = model.sleep_reflection_snapshot()
+            except Exception:
+                sleep_workspace = {}
         self_context = {}
         if self_snapshot:
             try:
@@ -287,6 +295,11 @@ class Deliberation:
                 relationship_notes = (self_snapshot.get("relationship_notes") or {}).get(
                     person_node, []
                 ) if person_node else []
+                patterns = self_snapshot.get("decision_patterns") or {}
+                recent_patterns = sorted(
+                    patterns.values(),
+                    key=lambda item: float(item.get("last_seen_at") or 0.0),
+                )[-6:]
                 self_context = self._journal_safe({
                     "identity": self_snapshot.get("identity", {}),
                     "capabilities": self_snapshot.get("capabilities", {}),
@@ -297,6 +310,12 @@ class Deliberation:
                         if item.get("status") == "active"
                     ][-5:],
                     "active_goals": (live.get("active_goals") or [])[-5:],
+                    "decision_patterns": recent_patterns,
+                    "self_reflections": (self_snapshot.get("self_observations") or [])[-6:],
+                    "sleep_reflections": {
+                        key: list((sleep_workspace.get(key) or {}).values())[-5:]
+                        for key in ("decisions", "temporal", "causal", "followups")
+                    },
                     "current_person": current_person,
                     "relationship_notes": relationship_notes[-5:],
                     "live": live,
@@ -366,8 +385,10 @@ class Deliberation:
                 "Сверяю ответ с устойчивой моделью себя: "
                 f"имя «{identity.get('name', 'не указано')}», "
                 f"{len(experiences)} недавних автобиографических записей, "
-                f"{len(intentions)} собственных активных намерений и {len(goals)} текущих целей. "
-                "Это история и текущие обязательства, а не заранее заданные черты личности."
+                f"{len(intentions)} собственных активных намерений и {len(goals)} текущих целей, "
+                f"{len(self_context.get('decision_patterns') or [])} накопленных поведенческих шаблонов, "
+                f"{len(self_context.get('self_reflections') or [])} самонаблюдений. "
+                "Это свидетельства для размышления, а не заранее заданные черты личности."
             )
             if person:
                 thoughts.append(
@@ -383,8 +404,10 @@ class Deliberation:
             if isinstance(value, dict):
                 # Goal descriptions may contain a concrete concept among generic
                 # words such as "изучить концепт"; discard those generic terms.
-                fields = ("description", "action", "object", "subject", "predicate",
-                          "value", "concept", "label", "title", "summary")
+                fields = ("description", "interpretation", "action", "object",
+                          "subject", "predicate", "value", "earlier_value",
+                          "later_value", "concept", "label", "title", "summary",
+                          "intent", "mechanism", "mode", "source", "target")
                 value = " ".join(str(value.get(k, "")) for k in fields)
             elif isinstance(value, (list, tuple, set)):
                 value = " ".join(str(item) for item in value)
@@ -411,7 +434,11 @@ class Deliberation:
         # Одного случайного совпадения в длинном тексте недостаточно: для
         # контекста нужна опора в текущем смысле либо несколько общих понятий.
         dialogue_terms = current_terms or content_terms(user_text)
-        relevant_context = {"goals": [], "experiences": [], "temporal": []}
+        relevant_context = {
+            "goals": [], "experiences": [], "temporal": [],
+            "self_reflections": [], "temporal_reflections": [],
+            "decision_patterns": [],
+        }
 
         def relevance(record, require_subject=False):
             record_terms = content_terms(record)
@@ -460,6 +487,39 @@ class Deliberation:
                         "source": record.get("source"),
                     })
 
+        # Самонаблюдения и выводы сна возвращаются в следующий цикл мышления.
+        # Кандидаты учитываются только при предметном совпадении и сохраняют
+        # свой статус: повторение мысли не превращает её в черту характера.
+        for record in (self_context.get("self_reflections") or []):
+            match = relevance(record)
+            if match:
+                relevant_context["self_reflections"].append({
+                    "description": record.get("description", ""),
+                    "matched_terms": match["matched"],
+                    "relevance": round(match["strength"] * 0.5, 2),
+                    "status": record.get("status", "candidate"),
+                })
+        for record in (self_context.get("sleep_reflections", {}).get("temporal") or []):
+            match = relevance(record, require_subject=True)
+            if match:
+                relevant_context["temporal_reflections"].append({
+                    "subject": record.get("subject", ""),
+                    "predicate": record.get("predicate", ""),
+                    "interpretation": record.get("interpretation", ""),
+                    "matched_terms": match["matched"],
+                    "relevance": round(match["strength"] * 0.6, 2),
+                    "status": record.get("status", "candidate"),
+                })
+        for record in (self_context.get("decision_patterns") or []):
+            match = relevance(record)
+            if match:
+                relevant_context["decision_patterns"].append({
+                    "intent": record.get("intent", ""),
+                    "mechanism": record.get("mechanism", ""),
+                    "matched_terms": match["matched"],
+                    "relevance": round(match["strength"] * 0.5, 2),
+                })
+
         context_strength = max(
             [item["relevance"] for key in relevant_context for item in relevant_context[key]],
             default=0.0,
@@ -473,9 +533,12 @@ class Deliberation:
                 "Сопоставила текущую смысловую рамку с памятью: "
                 f"цели — {len(relevant_context['goals'])}, "
                 f"опыт — {len(relevant_context['experiences'])}, "
-                f"временные записи — {len(relevant_context['temporal'])}; "
+                f"временные записи — {len(relevant_context['temporal'])}, "
+                f"временные выводы сна — {len(relevant_context['temporal_reflections'])}, "
+                f"самонаблюдения — {len(relevant_context['self_reflections'])}, "
+                f"поведенческие шаблоны — {len(relevant_context['decision_patterns'])}; "
                 f"сильнейшая связь — {context_strength:.2f}. "
-                "Случайное совпадение слова не считается продолжением темы."
+                "Кандидатные выводы сохраняют неопределённость; случайное совпадение слова не считается продолжением темы."
             )
         question_focus = None
         if act == "question" and frame is not None:
