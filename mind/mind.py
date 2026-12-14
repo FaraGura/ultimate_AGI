@@ -421,6 +421,13 @@ class Mind:
             # уточняющие и прочие ответы без формализованных фактов.
             t0 = time.time()
             review = self.deliberation.think_dialogue(text, reply, a)
+            # После понимания речевого акта проверяю и сам результат ответа.
+            # Общая заглушка «не нашла фактов — расскажи, я запомню» не должна
+            # подменять обычный разговор или оставлять прямой вопрос без реакции.
+            try:
+                reply = self.deliberation.repair_unresolved_reply(text, reply, a)
+            except Exception as e:
+                self.core.logger.debug(f"[Разговор] проверка ответа: {e}")
             a.thoughts.extend(review["thoughts"])
             a.mode = "dialogue_review"
             pre_answer = dict(a.decision or {})
