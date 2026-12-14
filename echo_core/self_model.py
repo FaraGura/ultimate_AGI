@@ -72,6 +72,8 @@ class SelfModel:
             "position_changes": [],
             "memory_safety": {
                 "life_history_deletion": "disabled_by_policy",
+                "life_history_ledger": "append_only_sqlite_with_sha256",
+                "autobiographical_index": "bounded_cache_rebuilt_from_life_history",
                 "automatic_life_pruning": False,
                 "position_history": "append_only",
                 "belief_revision": "supersede_with_provenance",
@@ -257,9 +259,10 @@ class SelfModel:
                 key = str(episode_id)
                 if any(str(existing.get("episode_id") or "") == key for existing in entries):
                     return True
-            # Keep the complete index. Full source text lives in EpisodicMemory's
-            # append-only ledger; this index must never evict old life references.
+            # This is only a bounded working cache. The full episode and its
+            # stable key remain in the append-only life_history ledger.
             entries.append(item)
+            self._data["autobiographical_index"] = entries[-_MAX_OBSERVATIONS:]
             self._persist()
         return True
 
