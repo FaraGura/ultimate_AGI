@@ -108,6 +108,7 @@ class EchoCore:
         self.logger.info("Инициализация Echo AGI v16.6 (LLM-free + DUL + DialogueDomain + BatchExtraction + CleanMemory)...")
 
         self.db = DatabaseManager()
+        self._init_dialogue_outbox()
         self.embedder = EmbeddingProvider(self.logger)
         self.state = SelfState()
         self.state_machine = StateMachine()
@@ -784,7 +785,126 @@ class EchoCore:
         return status
 
     # ─── Основной цикл ответа ────────────────────────────────────
-    def generate_response(self, user_text: str, teaching_mode: Optional[bool] = None) -> str:
+    def _init_dialogue_outbox(self):
+        """Долговечный журнал входящих реплик и готовых ответов для GUI."""
+        self.db.execute("""
+            CREATE TABLE IF NOT EXISTS dialogue_outbox (
+                turn_id TEXT PRIMARY KEY,
+                user_text TEXT NOT NULL,
+                teaching_mode INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'queued',
+                response TEXT,
+                error_text TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                delivered_at REAL
+            )
+        """)
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_dialogue_outbox_status "
+            "ON dialogue_outbox(status, created_at)"
+        )
+
+    def enqueue_dialogue_turn(self, user_text: str, teaching_mode: bool = False) -> str:
+        """Сначала надёжно записывает реплику, затем возвращает её ID интерфейсу."""
+        text = str(user_text or "").strip()
+        if not text:
+            raise ValueError("Пустую реплику нельзя поставить в очередь")
+        turn_id = uuid.uuid4().hex
+        now = time.time()
+        self.db.execute(
+            "INSERT INTO dialogue_outbox "
+            "(turn_id, user_text, teaching_mode, status, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'queued', ?, ?)",
+            (turn_id, text, int(bool(teaching_mode)), now, now),
+        )
+        return turn_id
+
+    def recover_dialogue_turns(self):
+        """Возвращает незавершённые ходы по порядку, не теряя уже готовые ответы."""
+        now = time.time()
+        # Если процесс оборвался во время генерации, повторяем ход. Это
+        # at-least-once восстановление: возможны повторные внутренние записи,
+        # но пользовательская реплика и ответ не исчезают.
+        self.db.execute(
+            "UPDATE dialogue_outbox SET status='queued', updated_at=? "
+            "WHERE status='processing'",
+            (now,),
+        )
+        rows = self.db.fetchall(
+            "SELECT turn_id, user_text, teaching_mode, status, response "
+            "FROM dialogue_outbox WHERE status IN ('queued', 'ready') "
+            "ORDER BY created_at, rowid"
+        )
+        return [
+            {
+                "turn_id": row[0],
+                "user_text": row[1],
+                "teaching_mode": bool(row[2]),
+                "status": row[3],
+                "response": row[4],
+            }
+            for row in rows
+        ]
+
+    def process_dialogue_turn(self, turn_id: str) -> str:
+        """Генерирует ответ или возвращает уже сохранённый; ответ фиксируется до UI."""
+        row = self.db.fetchone(
+            "SELECT user_text, teaching_mode, status, response "
+            "FROM dialogue_outbox WHERE turn_id=?",
+            (turn_id,),
+        )
+        if row is None:
+            raise KeyError(f"Диалоговый ход {turn_id} не найден")
+        user_text, teaching_mode, status, saved_response = row
+        if status in ("ready", "delivered"):
+            return saved_response or "…"
+
+        now = time.time()
+        self.db.execute(
+            "UPDATE dialogue_outbox SET status='processing', updated_at=? "
+            "WHERE turn_id=? AND status IN ('queued', 'processing')",
+            (now, turn_id),
+        )
+        try:
+            response = self.generate_response(
+                user_text, teaching_mode=bool(teaching_mode), turn_id=turn_id
+            )
+            response = str(response or "…")
+            self.db.execute(
+                "UPDATE dialogue_outbox SET status='ready', response=?, "
+                "error_text=NULL, updated_at=? WHERE turn_id=?",
+                (response, time.time(), turn_id),
+            )
+            return response
+        except Exception as exc:
+            error_text = f"{type(exc).__name__}: {exc}"
+            response = f"[ОШИБКА] Не удалось сформировать ответ: {error_text}"
+            # Даже ошибка сохраняется как доставляемый результат: исходная
+            # реплика не исчезает и после перезапуска пользователь увидит итог.
+            self.db.execute(
+                "UPDATE dialogue_outbox SET status='ready', response=?, "
+                "error_text=?, updated_at=? WHERE turn_id=?",
+                (response, error_text, time.time(), turn_id),
+            )
+            self.logger.error(
+                f"[Диалог] Ошибка хода {turn_id}: {error_text}", exc_info=True
+            )
+            return response
+
+    def acknowledge_dialogue_delivery(self, turn_id: str):
+        """Отмечает ответ доставленным только после его вывода в окно."""
+        now = time.time()
+        self.db.execute(
+            "UPDATE dialogue_outbox SET status='delivered', delivered_at=?, "
+            "updated_at=? WHERE turn_id=? AND status='ready'",
+            (now, now, turn_id),
+        )
+
+    def generate_response(
+        self, user_text: str, teaching_mode: Optional[bool] = None,
+        turn_id: Optional[str] = None
+    ) -> str:
         """Обрабатывает один ход в явно заданном либо текущем режиме источника."""
         previous_mode = self._teaching_by_ai
         if teaching_mode is not None:
@@ -793,20 +913,22 @@ class EchoCore:
             # Общий когнитивный контекст хода защищён блокировкой. Mind передаёт
             # снимок в неблокирующую очередь; тяжёлый анализ выполняется отдельно.
             with self._turn_lock:
-                response = self._generate_response_impl(user_text)
+                response = self._generate_response_impl(user_text, turn_id=turn_id)
             # Снимок уже поставлен в очередь внутри Mind.finish(); здесь не
             # дублируем реплику и не ждём фонового анализа.
             return response
         finally:
             self._teaching_by_ai = previous_mode
 
-    def _generate_response_impl(self, user_text: str) -> str:
+    def _generate_response_impl(
+        self, user_text: str, turn_id: Optional[str] = None
+    ) -> str:
         """Ход разговора целиком: разум отмечает реакцию на прошлое действие, потом
         понимание и ядро строят ответ, потом разум оценивает последствия, при
         необходимости обдумывает ответ и записывает действие в журнал."""
         # Стабильный ID на весь входящий ход: если один обработчик вызовется
         # повторно, событие не будет записано второй раз.
-        self._current_turn_id = uuid.uuid4().hex
+        self._current_turn_id = str(turn_id or uuid.uuid4().hex)
         # Снимок нужен, чтобы post() отличал факт текущего хода от
         # _last_statement, оставшегося после предыдущего вопроса/обучения.
         self._turn_last_statement_before = self._last_statement
