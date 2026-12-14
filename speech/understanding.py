@@ -865,7 +865,7 @@ class Understanding:
         # безвременное знание: иначе запрос о будущем может получить его как факт.
         if future_temporal_claim:
             if future_hypothesis_stored:
-                return self._done("Сохранила это как ожидание на указанное время. Пока не считаю его свершившимся фактом.")
+                return self._done("Посмотрим, сбудется ли это. Пока это только ожидание, а не произошедшее событие.")
             return self._done("Я распознала указание на будущее, но пока не смогла выделить содержание для проверки.")
 
         return sem.learn(f, text)
@@ -1623,7 +1623,7 @@ class Understanding:
     def _ask_why(self, phrase: str, key: str) -> str:
         self.pending = {"kind": "why", "effect": key, "ts": time.time()}
         return (f"Не знаю, почему {phrase}. Если знаешь — скажи, например: «от …» или «потому что …», "
-                "и мы сможем вместе разобраться в этой причине.")
+                "и я смогу объяснить, почему это происходит.")
 
     def _cause_from_answer(self, t: str) -> Optional[str]:
         low = t.lower().strip(" .!")
