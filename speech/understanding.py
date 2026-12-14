@@ -567,12 +567,19 @@ class Understanding:
             body = sentence[:-1] if suffix else sentence
             # Запятая после вводного маркера вероятности не начинает новое
             # предложение: «Возможно, завтра будет дождь» — одна гипотеза.
-            body_for_split = re.sub(
-                r"^(?:возможно|вероятно|наверное|наверно|вряд\s+ли|врятли|"
-                r"скорее\s+всего|может\s+быть)\s*,\s*",
-                lambda m: m.group(0).replace(",", " "),
+            marker_match = re.search(
+                r"\b(скорее\s+всего|вряд\s+ли|врятли|вероятно|наверное|наверно|"
+                r"возможно|может\s+быть|скорее)\b",
                 body, flags=re.IGNORECASE,
             )
+            body_for_split = body
+            if marker_match:
+                # Переносим оператор к началу только внутренней строки разбора.
+                # Это сохраняет его область действия и для «Он, вероятно, ушёл».
+                before = body[:marker_match.start()].strip(" ,—:\t")
+                marker = marker_match.group(0)
+                after = body[marker_match.end():].strip(" ,—:\t")
+                body_for_split = " ".join(part for part in (marker, before, after) if part)
             # Не разрываем причинную конструкцию по запятой:
             # «насекомые были крупнее, потому что кислорода было больше».
             clauses = [
