@@ -771,7 +771,7 @@ class Deliberation:
                         if normalize(fact.get("source", "") or "") != normalize(holder):
                             continue
                         relation = str(fact.get("relation", "")).upper()
-                        if relation not in ("HAS_PROPERTY", "CAN_DO", "LOCATED_IN"):
+                        if relation not in ("IS_A", "HAS_PROPERTY", "CAN_DO", "LOCATED_IN"):
                             continue
                         target = normalize(fact.get("target", "") or "")
                         if not target:
@@ -785,14 +785,17 @@ class Deliberation:
                         # вызываем judge(), который пока не видит эту связь.
                         nearer_nodes = [subject] + categories[:category_index]
                         try:
-                            contradicted = any(
-                                self.aw._has(node, "NOT_" + relation, target)
+                            # Ближайшее правило перекрывает более общее:
+                            # частное отрицание/утверждение не должно теряться
+                            # при подъёме по цепочке категорий.
+                            overridden = any(
+                                self.aw._has(node, relation, target)
+                                or self.aw._has(node, "NOT_" + relation, target)
                                 for node in nearer_nodes
                             )
-                            already_known = self.aw._has(subject, relation, target)
                         except Exception:
                             continue
-                        if contradicted or already_known:
+                        if overridden:
                             continue
                         try:
                             source_confidence, source_reason = self.source(
@@ -819,6 +822,14 @@ class Deliberation:
                                 "relation": relation,
                                 "target": target,
                                 "source_reason": source_reason,
+                                "confidence": next((
+                                    float(fact.get("confidence"))
+                                    for fact in known_facts
+                                    if normalize(fact.get("source", "") or "") == normalize(holder)
+                                    and str(fact.get("relation", "")).upper() == relation
+                                    and normalize(fact.get("target", "") or "") == target
+                                ), source_confidence),
+                                "provenance": fact.get("provenance", ""),
                             },
                             "path": [subject] + categories[:category_index + 1],
                             "confidence": confidence,
