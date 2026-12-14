@@ -204,6 +204,27 @@ class MemoryReview:
         self_model = getattr(self.core, "self_model", None)
         if self_model is not None:
             try:
+                integrity = self_model.verify_life_history()
+                if integrity.get("available") and integrity.get("integrity_ok"):
+                    parts.append(
+                        "Проверила защищённую историю жизни: "
+                        f"{integrity.get('verified', 0)} исходных эпизодов целы."
+                    )
+                elif integrity.get("available"):
+                    damaged = integrity.get("damaged_episode_keys") or []
+                    self.core.logger.error(
+                        "[Review] обнаружено повреждение защищённой автобиографической памяти: "
+                        + ", ".join(map(str, damaged[:5]))
+                    )
+                    parts.append(
+                        "Обнаружила повреждение части исходной истории жизни; "
+                        "не исправляю и не перезаписываю её автоматически."
+                    )
+            except Exception as e:
+                self.core.logger.error(f"[Review] проверка истории жизни: {e}")
+
+        if self_model is not None:
+            try:
                 reflections = self_model.reflect_on_decision_patterns()
                 for item in reflections:
                     parts.append(
