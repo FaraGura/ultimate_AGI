@@ -222,7 +222,15 @@ class ShadowLearning:
                     continue
             try:
                 if task_id is None:
-                    break
+                    # Маркер остановки — только сигнал пробуждения. Сначала
+                    # дочитываем все сохранённые задачи, даже если очередь была
+                    # заполнена в момент shutdown().
+                    task_id = self._next_pending()
+                    if task_id is None:
+                        if self._stopping.is_set():
+                            break
+                        continue
+                    from_queue = False
                 self._process_task(task_id)
             except Exception as exc:
                 self.logger.error(f"[Теневое мышление] ошибка фонового цикла: {exc}")
