@@ -469,7 +469,14 @@ class AssistantGUI:
 
     def _deliver_dialogue_idle(self):
         try:
-            self._set_busy(False)
+            # Старый idle-callback не должен погасить индикатор, если за это
+            # время уже пришла новая реплика и стартовал следующий worker.
+            with self._dialogue_queue_lock:
+                still_active = (
+                    self._dialogue_worker_active or not self._dialogue_queue.empty()
+                )
+            if not still_active:
+                self._set_busy(False)
         finally:
             with self._dialogue_queue_lock:
                 self._pending_response_callbacks = max(
