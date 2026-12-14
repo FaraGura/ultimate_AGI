@@ -799,23 +799,30 @@ class EchoCore:
             self._remember_episode(user_text, early, None, "MIND_EARLY")
             # Ранний ответ Mind тоже завершает ход диалога: синхронизируем
             # историю и тему Understanding так же, как на обычном пути.
-            self._safe_post(user_text, early)
             response = early
         else:
-            response = self._understand_and_respond(user_text, unknown_word=unknown_word)
+            response = self._understand_and_respond(
+                user_text, unknown_word=unknown_word, defer_post=True
+            )
         try:
-            return mind.finish(user_text, response)
+            final_response = mind.finish(user_text, response)
         except Exception as e:
             self.logger.error(f"[Разум] finish: {e}", exc_info=True)
             mind.current = None
-            return response
+            final_response = response
+        # История должна содержать именно ту формулировку, которую увидел
+        # собеседник, уже после всех изменений Mind.
+        self._safe_post(user_text, final_response)
+        return final_response
 
     def _note(self, mechanism: str, claims=None, detail: str = ""):
         mind = getattr(self, "mind", None)
         if mind is not None:
             mind.note(mechanism, claims, detail)
 
-    def _understand_and_respond(self, user_text: str, unknown_word: str = None) -> str:
+    def _understand_and_respond(
+        self, user_text: str, unknown_word: str = None, defer_post: bool = False
+    ) -> str:
         """Сначала понять реплику, затем ответить; неизвестные слова не теряются,
         даже если основной речевой разбор успешно обработал предложение."""
         u = getattr(self, "understanding", None)
@@ -840,7 +847,8 @@ class EchoCore:
             # Обычный ответ Understanding также должен попасть в автобиографию,
             # а не только в эпизодическую память.
             self._remember_episode(user_text, reply, {"importance": 0.6}, "UNDERSTANDING")
-            self._safe_post(text, reply)
+            if not defer_post:
+                self._safe_post(text, reply)
             return reply
         # Не склеиваем необработанные предложения обратно в одну реплику:
         # иначе речевой акт первого предложения может изменить обработку второго.
@@ -882,7 +890,8 @@ class EchoCore:
         # Необработанные Understanding фрагменты тоже завершаются реальным ответом
         # и должны иметь собственную запись в общей автобиографии.
         self._remember_episode(user_text, response, {"importance": 0.6}, "UNDERSTANDING_FALLBACK")
-        self._safe_post(text, response)
+        if not defer_post:
+            self._safe_post(text, response)
         return response
 
     def _append_unknown_word_question(self, user_text: str, response: str, word: str) -> str:
@@ -1090,11 +1099,15 @@ class EchoCore:
             self._remember_episode(user_text, response, frame, act)
             return response
 
-        # Мнение/гипотеза не становится фактом только потому, что парсер
-        # смог выделить из неё субъект и отношение. Сохраняем сам ход беседы,
-        # но не повышаем его до знания без отдельной проверки.
-        if not user_text.strip().endswith("?") and act not in ("QUESTION", "REFLECTION"):
-            if len(user_text.split()) <= 15 or re.search(r"это|значит|называется|имеет|является", user_text.lower()):
+        # Извлечение знаний допустимо только когда старый фреймовый разбор
+        # действительно выделил структуру сообщения. Короткая фраза сама по
+        # себе не является признаком учебного утверждения: это может быть
+        # реакция, оценка или продолжение разговора.
+        frame_is_empty = not (
+            frame and (frame.get("action") or (frame.get("actor") and frame.get("object")))
+        )
+        if (not frame_is_empty and not user_text.strip().endswith("?")
+                and act not in ("QUESTION", "REFLECTION")):
                 saved = []
                 for extracted in self.knowledge_extractor.extract_all(user_text):
                     fact = self._learn_fact(extracted["subject"], extracted["relation"],
@@ -1217,7 +1230,6 @@ class EchoCore:
             if "knowledge_base" in sources or "causal_graph" in sources:
                 search_result = self._semantic_search(user_text)
 
-        frame_is_empty = not (frame and (frame.get("action") or (frame.get("actor") and frame.get("object"))))
         if (frame_is_empty and not self.is_greeting(user_text) and not search_result
                 and not getattr(self, "_defer_unknown_word_prompt", False)):
             unknown = self._find_unknown_word(user_text)
