@@ -1079,13 +1079,12 @@ class EchoCore:
         return response
 
     def _append_unknown_word_question(self, user_text: str, response: str, word: str) -> str:
-        """Добавляет один учебный вопрос к обычному ответу, не заменяя сам ответ."""
-        if not word or self.dialogue_controller.pending_teach.is_active():
-            return response
-        self.dialogue_controller.pending_teach.start_teaching(word)
-        self._note("ask_unknown", detail=word)
-        question = self.curiosity_engine.compose_unknown_word_question(word)
-        return f"{response.strip()} {question}".strip()
+        """Не прерывает обычный ответ автоматическим переходом в режим обучения.
+
+        Неизвестная лексика остаётся кандидатом для фонального анализа;
+        уточнение допустимо только если без него невозможно ответить.
+        """
+        return response
 
     def _safe_post(self, text: str, response: str):
         try:
@@ -1418,11 +1417,14 @@ class EchoCore:
                 and not getattr(self, "_defer_unknown_word_prompt", False)):
             unknown = self._find_unknown_word(user_text)
             if unknown:
-                question = self.curiosity_engine.compose_unknown_word_question(unknown)
-                self._note("ask_unknown", detail=unknown)
-                response = f"[{self.state.cognitive.mode.upper()}] {question}"
+                # Если смысл реплики не удалось восстановить, просим контекст,
+                # но не превращаем обычный разговор в урок с PendingTeach.
+                response = (
+                    f"[{self.state.cognitive.mode.upper()}] "
+                    f"Я пока не уловила, что означает «{unknown}» именно здесь. "
+                    "Можешь пояснить, что ты имеешь в виду?"
+                )
                 self._remember_episode(user_text, response, frame, act)
-                self.dialogue_controller.pending_teach.start_teaching(unknown)
                 return response
 
         if not search_result:
