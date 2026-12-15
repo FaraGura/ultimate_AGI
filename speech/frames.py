@@ -438,7 +438,7 @@ class Parser:
             }
             if w in comparative:
                 prop = comparative[w]
-                if nouns and not any("nomn" in ref.cases for ref in nouns) and not cand_nom:
+                if nouns and not any(ref.case == "nomn" for ref in nouns) and not cand_nom:
                     # «кислорода было больше»: родительный участник задаёт
                     # измеряемую величину, а не теряется как дополнение.
                     ref = nouns[-1]
@@ -524,18 +524,18 @@ class Parser:
             return True
         free = []
         for r in nouns:
-            if "datv" in r.cases and not ({"nomn", "accs"} & r.cases) and r.anim:
+            if r.case == "datv" and r.anim:
                 cand_dat.append((r.pos, r))
             else:
                 free.append(r)
         if not cand_nom and free and (finite or f.copula or not f.pred or f.pred_pos in ("STATE",)):
-            subj = next((r for r in free if "nomn" in r.cases and agrees(r) and r.pos < verb_pos), None) \
-                or next((r for r in free if "nomn" in r.cases and agrees(r)), None)
+            subj = next((r for r in free if r.case == "nomn" and agrees(r) and r.pos < verb_pos), None) \
+                or next((r for r in free if r.case == "nomn" and agrees(r)), None)
             if subj is not None:
                 cand_nom.append((subj.pos, subj))
                 free.remove(subj)
         for r in free:
-            if (f.copula or (not f.pred and cand_nom)) and "nomn" in r.cases and not f.nominal and cand_nom:
+            if (f.copula or (not f.pred and cand_nom)) and r.case == "nomn" and not f.nominal and cand_nom:
                 f.nominal = r
             else:
                 cand_obj.append((r.pos, r))
@@ -570,7 +570,7 @@ class Parser:
         if f.subj is None and f.wh in ("кто", "что") and f.wh_role == "subj":
             f.subj = Ref(kind="wh", lemma=f.wh, surface=f.wh)
         # «является ли кит рыбой», «был рыбой» — творительный при связке = именная часть
-        if f.pred in COPULA_VERBS and f.obj is not None and "ablt" in (f.obj.cases or {f.obj.case}):
+        if f.pred in COPULA_VERBS and f.obj is not None and f.obj.case == "ablt":
             f.nominal, f.obj = f.obj, None
             f.copula = True
         # «кит — млекопитающее» без глагола
