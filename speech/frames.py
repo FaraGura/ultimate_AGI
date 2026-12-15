@@ -628,9 +628,11 @@ class Parser:
         # Не теряем контекстный выбор _best(): раньше повторный разбор
         # без контекста мог снова подменить его первым вариантом pymorphy.
         noun = p if p is not None and p.tag.POS == "NOUN" else parses[0]
+        # Не приписываем слову все падежи только потому, что форма
+        # не склоняется или морфолог не смог определить падеж.
+        # Пустое множество означает: падеж не выражен самой формой;
+        # роль должна определяться синтаксисом и управлением, а не выдуманным падежом.
         cases = {q.tag.case for q in parses if q.tag.case and q.normal_form == noun.normal_form}
-        if latin or not cases:
-            cases = {"nomn", "accs", "gent", "datv", "ablt", "loct"}
         lemma = w if latin else noun.normal_form
         if w in names:
             lemma = w
