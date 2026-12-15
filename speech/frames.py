@@ -195,7 +195,7 @@ class Parser:
             })
         return evidence
 
-    def _best(self, w: str, prefer=None, context_words=None, index=None):
+    def _best(self, w: str, prefer=None, context_words=None, index=None, governing_prep=None):
         """Выбирает морфологический разбор с учётом локального согласования.
 
         Порядок pymorphy остаётся резервом: контекст влияет только при наличии
@@ -247,9 +247,11 @@ class Parser:
                     score += 0.15
             # Предлог задаёт падежную рамку; используем уже имеющуюся
             # грамматическую модель управления, не перечень слов-исключений.
-            if index > 0:
-                previous = context_words[index - 1]
-                allowed_cases = {case for prep, case in PREP_ROLE if prep == previous}
+            prep_context = governing_prep
+            if prep_context is None and index > 0:
+                prep_context = context_words[index - 1]
+            if prep_context:
+                allowed_cases = {case for prep, case in PREP_ROLE if prep == prep_context}
                 candidate_case = getattr(candidate.tag, "case", None)
                 if candidate_case and candidate_case in allowed_cases:
                     score += 0.20
@@ -353,7 +355,7 @@ class Parser:
             if w in DEGREE:
                 f.degree.append(w)
                 continue
-            p = self._best(w, context_words=words, index=i)
+            p = self._best(w, context_words=words, index=i, governing_prep=prep)
             pos = str(p.tag.POS) if p and p.tag.POS else ""
             if w == "рядом":
                 pending_spatial_relation = "near" if i + 1 < len(words) and words[i + 1] in ("с", "со") else None
