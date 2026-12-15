@@ -213,7 +213,9 @@ class Mind:
         frame = self._frame(text)
         neg = bool(frame and frame.neg)
 
-        if self.planner.active:
+        # Вопрос собеседника — это запрос к Эхо, а не оценка шага плана.
+        # Не позволяем короткому вопросу вроде «Всё понятно?» продвинуть рассказ.
+        if self.planner.active and not (frame is not None and frame.act == "question"):
             r = self.planner.react(words, neg)
             if r:
                 reply, what = r
