@@ -247,15 +247,6 @@ class Mind:
                     )
                 return None
 
-        # Вопрос собеседника — это запрос к Эхо, а не оценка шага плана.
-        # Не позволяем короткому вопросу вроде «Всё понятно?» продвинуть рассказ.
-        if self.planner.active and not (frame is not None and frame.act == "question"):
-            r = self.planner.react(frame)
-            if r:
-                reply, what = r
-                self.note("plan", detail=what)
-                return "[ПОНИМАНИЕ] " + reply
-
         last = self.log.last()
         if last is None or last.outcome != "pending":
             return None
