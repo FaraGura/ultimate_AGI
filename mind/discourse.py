@@ -1,0 +1,92 @@
+"""Структурная связь реплики с открытым вопросом Эхо.
+
+Модуль не распознаёт ответы по словам-маркерам. Он сопоставляет два
+синтаксико-семантических представления: что Эхо запросила и что собеседник
+действительно выразил. Недостаточное совпадение остаётся неопределённым.
+"""
+from typing import Dict, Optional
+
+from mind.mind import strip_tag
+
+
+class DiscourseRelation:
+    def __init__(self, parser):
+        self.parser = parser
+
+    @staticmethod
+    def _anchors(frame) -> set:
+        if frame is None:
+            return set()
+        values = set()
+        for name in ("subj", "obj", "nominal", "wh_target", "experiencer"):
+            ref = getattr(frame, name, None)
+            lemma = getattr(ref, "lemma", "") if ref is not None else ""
+            if lemma:
+                values.add(str(lemma).casefold())
+        for item in getattr(frame, "adjuncts", []) or []:
+            if len(item) > 3 and item[3] is not None:
+                lemma = getattr(item[3], "lemma", "")
+                if lemma:
+                    values.add(str(lemma).casefold())
+        for ref in getattr(frame, "others", []) or []:
+            lemma = getattr(ref, "lemma", "")
+            if lemma:
+                values.add(str(lemma).casefold())
+        return values
+
+    @staticmethod
+    def _has_content(frame) -> bool:
+        return bool(
+            getattr(frame, "pred", "")
+            or getattr(frame, "nominal", None)
+            or getattr(frame, "nominal_properties", [])
+            or getattr(frame, "subj", None)
+            or getattr(frame, "obj", None)
+        )
+
+    def match(self, previous_echo_reply: str, user_reply: str) -> Optional[Dict]:
+        """Возвращает структурную связь; не выводит согласие из короткой частицы."""
+        if not previous_echo_reply or not user_reply:
+            return None
+        question = self.parser.parse(strip_tag(previous_echo_reply))
+        answer = self.parser.parse(user_reply)
+        if question.act != "question" or answer.act == "question" or not self._has_content(answer):
+            return None
+
+        q_anchors = self._anchors(question)
+        a_anchors = self._anchors(answer)
+        shared = sorted(q_anchors & a_anchors)
+
+        # Вопрос на истинность требует совпадения предиката и участника.
+        # Это позволяет сопоставить содержательный ответ, но не угадать
+        # значение однословного «да/нет» без семантического основания.
+        if question.wh_role == "truth":
+            same_predicate = bool(question.pred and answer.pred == question.pred)
+            if not same_predicate or not shared:
+                return None
+            return {
+                "relation": "answers_truth_question",
+                "question_predicate": question.pred,
+                "shared_concepts": shared,
+                "polarity": "derived_from_answer_frame",
+            }
+
+        # Вопрос с открытым местом ответа связывается с репликой,
+        # если в ней присутствует тот же предмет разговора.
+        if shared:
+            return {
+                "relation": "answers_open_question",
+                "expected_role": question.wh_role,
+                "shared_concepts": shared,
+            }
+
+        # У вопросов без выраженного предметного якоря (например,
+        # о состоянии или способе действия) остаётся только факт
+        # содержательного ответа; уверенность намеренно невысока.
+        if not q_anchors and question.wh_role in {"manner", "time", "cause", "purpose"}:
+            return {
+                "relation": "possible_answer",
+                "expected_role": question.wh_role,
+                "shared_concepts": [],
+            }
+        return None
