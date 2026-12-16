@@ -54,7 +54,7 @@ class DiscourseRelation:
             return None
         previous_text = _strip_tag(previous_echo_reply)
         question_parts = [
-            part.strip() for part in re.split(r"(?<=[.!?])\\s+", previous_text)
+            part.strip() for part in re.split(r"(?<=[.!?])\s+", previous_text)
             if part.strip().endswith("?")
         ]
         if not question_parts:
@@ -64,7 +64,7 @@ class DiscourseRelation:
             return None
 
         answer_parts = [
-            part.strip() for part in re.split(r"(?<=[.!?])\\s+", user_reply)
+            part.strip() for part in re.split(r"(?<=[.!?])\s+", user_reply)
             if part.strip()
         ]
         answers = [self.parser.parse(part) for part in answer_parts]
