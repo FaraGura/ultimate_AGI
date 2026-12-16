@@ -22,7 +22,7 @@ from typing import Dict, List, Optional
 from echo_core.causal_graph import normalize
 
 from mind.actions import INTENTS, MECHANISMS, Action, ActionLog, Step
-from mind.consequences import Reliability, classify_feedback, decide, percent
+from mind.consequences import Reliability, decide, percent
 from mind.deliberation import Deliberation
 from mind.lexicon import Lexicon
 from mind.planner import Planner
@@ -228,7 +228,7 @@ class Mind:
         if frame is not None and frame.act == "question" and frame.subj is not None and frame.subj.kind == "self":
             return None         # «ты уверена? почему ты так ответила?» — это ещё не оценка
         if not last.makes_claims:
-            if self._confused(words, neg) and len(words) <= 4:
+            if self._confused(frame) and len(words) <= 4:
                 self._record_expression_feedback(last, "misunderstood", text)
                 return self._explain_by_steps(last)
             last.outcome = "unresolved"
@@ -236,11 +236,13 @@ class Mind:
             self._sync_autobiographical_outcome(last)
             return None
 
+        # Оценку прошлого ответа принимаю только при сопоставлении
+        # содержания новой реплики с конкретными утверждениями Эхо.
+        # Одно слово или набор оценочных слов сами по себе не доказывают
+        # ни согласия, ни возражения.
         verdict = self._contradiction(text, last)
         if verdict is not None:
             self._contradicted = verdict < 0
-        elif len(words) <= 6:
-            verdict = classify_feedback(self.lex, words, neg)
         if verdict is None:
             if self._confused(words, neg) and len(words) <= 4:
                 self._record_expression_feedback(last, "misunderstood", text)
@@ -268,10 +270,7 @@ class Mind:
                 # чем увереннее я была, тем неприятнее ошибка
                 a.feel(-(0.04 + 0.08 * max(0.0, min(1.0, last.confidence))), f"меня поправили: «{said}»")
 
-        bare = self.lex.only(words, "RIGHT", "WRONG")
         self._hedged = hedged
-        if bare:
-            return self._accept_feedback(last, verdict, hedged)
         return None
 
     def _accept_feedback(self, last: Action, verdict: int, hedged: bool) -> str:
@@ -320,13 +319,18 @@ class Mind:
         else:
             self.rel.update(mech, "fast", success)
 
-    def _confused(self, words: List[str], neg: bool) -> bool:
-        return any(w.startswith("не") and len(w) > 4 and self.lex.has(w[2:], "UNDERSTAND") for w in words) or \
-            (neg and bool(self.lex.any_in(words, "UNDERSTAND")))
+    def _confused(self, frame) -> bool:
+        """Непонимание определяется по отрицанию смыслового сказуемого."""
+        return bool(
+            frame is not None
+            and frame.neg
+            and frame.pred
+            and self.lex.has(frame.pred, "UNDERSTAND")
+        )
 
     def _contradiction(self, text: str, last: Action) -> Optional[int]:
         """Собеседник сказал то же, что я (+1), или обратное (−1)?"""
-        body = re.sub(r"^\s*(нет|да|неа|ага)\s*[,.!—-]*\s*", "", text.strip(), flags=re.IGNORECASE)
+        body = text.strip()
         if not body or body.endswith("?"):
             return None
         try:
