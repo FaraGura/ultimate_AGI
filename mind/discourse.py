@@ -52,37 +52,58 @@ class DiscourseRelation:
         """Возвращает структурную связь; не выводит согласие из короткой частицы."""
         if not previous_echo_reply or not user_reply:
             return None
-        question = self.parser.parse(_strip_tag(previous_echo_reply))
-        answer = self.parser.parse(user_reply)
-        if question.act != "question" or answer.act == "question" or not self._has_content(answer):
+        previous_text = _strip_tag(previous_echo_reply)
+        question_parts = [
+            part.strip() for part in re.split(r"(?<=[.!?])\\s+", previous_text)
+            if part.strip().endswith("?")
+        ]
+        if not question_parts:
+            return None
+        question = self.parser.parse(question_parts[-1])
+        if question.act != "question":
+            return None
+
+        answer_parts = [
+            part.strip() for part in re.split(r"(?<=[.!?])\\s+", user_reply)
+            if part.strip()
+        ]
+        answers = [self.parser.parse(part) for part in answer_parts]
+        answers = [answer for answer in answers
+                   if answer.act != "question" and self._has_content(answer)]
+        if not answers:
             return None
 
         q_anchors = self._anchors(question)
-        a_anchors = self._anchors(answer)
-        shared = sorted(q_anchors & a_anchors)
+        matches = []
+        for answer in answers:
+            a_anchors = self._anchors(answer)
+            shared = sorted(q_anchors & a_anchors)
+            matches.append((answer, shared))
 
         # Вопрос на истинность требует совпадения предиката и участника.
         # Это позволяет сопоставить содержательный ответ, но не угадать
         # значение однословного «да/нет» без семантического основания.
         if question.wh_role == "truth":
-            same_predicate = bool(question.pred and answer.pred == question.pred)
-            if not same_predicate or not shared:
-                return None
-            return {
-                "relation": "answers_truth_question",
-                "question_predicate": question.pred,
-                "shared_concepts": shared,
-                "polarity": "derived_from_answer_frame",
-            }
+            for answer, shared in matches:
+                same_predicate = bool(question.pred and answer.pred == question.pred)
+                if same_predicate and shared:
+                    return {
+                        "relation": "answers_truth_question",
+                        "question_predicate": question.pred,
+                        "shared_concepts": shared,
+                        "polarity": "derived_from_answer_frame",
+                    }
+            return None
 
         # Вопрос с открытым местом ответа связывается с репликой,
         # если в ней присутствует тот же предмет разговора.
-        if shared:
-            return {
-                "relation": "answers_open_question",
-                "expected_role": question.wh_role,
-                "shared_concepts": shared,
-            }
+        for answer, shared in matches:
+            if shared:
+                return {
+                    "relation": "answers_open_question",
+                    "expected_role": question.wh_role,
+                    "shared_concepts": shared,
+                }
 
         # У вопросов без выраженного предметного якоря (например,
         # о состоянии или способе действия) остаётся только факт
