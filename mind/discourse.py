@@ -7,7 +7,7 @@
 from typing import Dict, Optional
 import re
 
-_TAG = re.compile(r"^\\s*\\[[^\\]]{1,20}\\]\\s*")
+_TAG = re.compile(r"^\s*\[[^\]]{1,20}\]\s*")
 
 def _strip_tag(text: str) -> str:
     return _TAG.sub("", text or "").strip()
