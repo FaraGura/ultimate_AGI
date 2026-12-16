@@ -26,6 +26,7 @@ from mind.consequences import Reliability, decide, percent
 from mind.deliberation import Deliberation
 from mind.lexicon import Lexicon
 from mind.planner import Planner
+from mind.discourse import DiscourseRelation
 
 TAG_RE = re.compile(r"^\s*\[[^\]]{1,20}\]\s*")
 
@@ -48,6 +49,8 @@ class Mind:
         self.rel = Reliability(self.db)
         self.deliberation = Deliberation(core)
         self.planner = Planner(core, self.lex)
+        self.discourse = DiscourseRelation(core.understanding.sem.parser)
+        self._incoming_discourse = None
         try:
             from speech.expression_learning import ExpressionLearning
             self.expression_learning = ExpressionLearning(core)
@@ -131,6 +134,14 @@ class Mind:
                 self.core.logger.debug(f"[Речь] сравнение выражений: {e}")
         self.current.decision = dict(plan)
         self.current.thoughts.extend(plan.get("thoughts", []))
+        if self._incoming_discourse:
+            plan["incoming_discourse"] = dict(self._incoming_discourse)
+            self.current.decision["incoming_discourse"] = dict(self._incoming_discourse)
+            self.current.thoughts.append(
+                "Связала реплику с открытым вопросом по смысловым участникам; "
+                "это контекст ответа, а не подтверждение прежних утверждений."
+            )
+            self._incoming_discourse = None
         self.response_plan = plan
 
     def note(self, mechanism: str, claims: Optional[List[Dict]] = None, detail: str = ""):
@@ -211,6 +222,23 @@ class Mind:
     def perceive(self, text: str) -> Optional[str]:
         words = self._words(text)
         frame = self._frame(text)
+
+        # Сначала проверяю, является ли содержательная реплика ответом
+        # на мой предыдущий вопрос. Связь выводится из двух Frame, а не
+        # из слов-маркеров. Само по себе это не подтверждает мои факты.
+        previous = self.log.last()
+        if previous is not None and previous.reply:
+            try:
+                relation = self.discourse.match(previous.reply, text)
+            except Exception as exc:
+                self.core.logger.debug(f"[Диалог] сопоставление ответа с вопросом: {exc}")
+                relation = None
+            if relation is not None:
+                previous.outcome = "answered"
+                previous.decision["discourse_response"] = relation
+                self.log.save(previous)
+                self._incoming_discourse = relation
+                return None
 
         # Вопрос собеседника — это запрос к Эхо, а не оценка шага плана.
         # Не позволяем короткому вопросу вроде «Всё понятно?» продвинуть рассказ.
