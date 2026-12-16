@@ -216,7 +216,7 @@ class Mind:
         # Вопрос собеседника — это запрос к Эхо, а не оценка шага плана.
         # Не позволяем короткому вопросу вроде «Всё понятно?» продвинуть рассказ.
         if self.planner.active and not (frame is not None and frame.act == "question"):
-            r = self.planner.react(words, neg)
+            r = self.planner.react(frame)
             if r:
                 reply, what = r
                 self.note("plan", detail=what)
