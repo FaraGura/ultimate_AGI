@@ -702,30 +702,32 @@ class Mind:
 
     # ═════════════ Вопросы о моих действиях ═════════════
     def reflect(self, f, text: str) -> Optional[str]:
+        """Отвечает на вопросы о собственном действии по структуре вопроса.
+
+        Не ищет глагол в словаре «действий»: адресат, временная отнесённость
+        и вопросительная роль определяют, относится ли вопрос к прошлому ходу.
+        """
         if f is None or f.act != "question" or f.subj is None or f.subj.kind != "self":
             return None
-        words = self._words(text)
-        acts = bool(f.pred) and self.lex.has(f.pred, "ACT")
-        certain = not acts and bool(self.lex.any_in(words, "CERTAIN"))
-        if not acts and not certain:
+
+        # Причина, цель и способ прямо запрашивают основание/ход действия.
+        asks_reason = f.wh in ("зачем", "почему")
+        asks_manner = f.wh == "как" and (f.deictic or f.tense == "past")
+        asks_about_past = f.tense == "past" and f.wh_role in ("obj", "pred", "subj")
+        asks_about_referent = f.deictic and f.wh_role in ("obj", "pred", "cause", "purpose", "manner")
+        if not (asks_reason or asks_manner or asks_about_past or asks_about_referent):
             return None
-        deixis = any(w in ("это", "так", "такое") for w in words)
-        if acts and not (f.tense == "past" or deixis or f.wh in ("зачем", "почему")):
-            return None
+
         last = self.log.last()
         self.note("reflection")
         if last is None:
             return "Я пока ничего не сделала — мы только начали."
-        if certain:
-            return self._certainty(last)
         if f.wh == "зачем":
             return self._purpose(last)
         if f.wh == "почему":
             return self._reasons(last)
-        if f.wh == "что":
+        if f.wh == "что" or asks_about_past:
             return self._what(last)
-        if f.wh == "ли" and f.pred in ("подумать", "думать", "проверить"):
-            return self._did_think(last)
         return self._how(last)
 
     def _you_said(self, last: Action) -> str:
