@@ -82,6 +82,7 @@ class Frame:
     wh_target: Optional[Ref] = None  # предмет, признак которого запрашивается («какой чай?»)
     mood: str = "indicative"  # indicative | conditional; «бы» не превращает гипотезу в факт
     modal_particles: List[str] = field(default_factory=list)
+    operators: List[Dict] = field(default_factory=list)  # модальность и отрицание с явной областью действия
     demonstratives: List[Tuple[str, int]] = field(default_factory=list)  # указательные формы и позиции в реплике
     neg: bool = False
     negation_scopes: List[Dict] = field(default_factory=list)  # отрицания, привязанные к синтаксическим носителям
@@ -319,6 +320,13 @@ class Parser:
             if w in ("бы", "б"):
                 f.modal_particles.append(w)
                 f.mood = "conditional"
+                f.operators.append({
+                    "kind": "conditional",
+                    "token_index": i,
+                    "target": f.pred or "",
+                    "target_role": "matrix_predicate",
+                    "scope": "predicate",
+                })
                 continue
             if w == "не":
                 # «не пушистая кошка»: отрицание относится к определению,
@@ -330,9 +338,12 @@ class Parser:
                 if look < len(words):
                     next_parse = self._best(words[look], context_words=words, index=look)
                     next_pos = str(next_parse.tag.POS or "") if next_parse else ""
+                    previous = i - 1
+                    while previous >= 0 and words[previous] in ("не", "бы", "б"):
+                        previous -= 1
                     copular_predicate = (
-                        i > 0
-                        and self._best(words[i - 1], context_words=words, index=i - 1).normal_form == "быть"
+                        previous >= 0
+                        and self._best(words[previous], context_words=words, index=previous).normal_form == "быть"
                     )
                     if not copular_predicate and next_pos in ("ADJF", "PRTF") and self._next_noun(words, look, context_words=words) is not None:
                         pending_modifier_negation = True
@@ -350,11 +361,18 @@ class Parser:
                             "pos": next_pos, "scope": "nominal_modifier",
                         })
                         continue
-                    f.negation_scopes.append({
+                    scope = (
+                        "copular_complement" if copular_predicate and next_pos in ("ADJF", "ADJS", "PRTF", "PRTS")
+                        else "infinitive_or_predicate" if next_pos in ("INFN", "VERB")
+                        else "predicate_or_clause"
+                    )
+                    entry = {
                         "token_index": i, "target_index": look,
                         "target": words[look], "lemma": next_parse.normal_form if next_parse else words[look],
-                        "pos": next_pos, "scope": "predicate_or_clause",
-                    })
+                        "pos": next_pos, "scope": scope,
+                    }
+                    f.negation_scopes.append(entry)
+                    f.operators.append({"kind": "negation", **entry})
                 f.neg = True
                 continue
             if w == "чем" and any(
@@ -497,6 +515,19 @@ class Parser:
                 # Числительное — количество, не качественное свойство объекта.
                 continue
             if pos in ("ADJF", "PRTF", "ADJS"):
+                # Прилагательное после инфинитива-связки — именная часть,
+                # даже если дальше в предложении встречается другое существительное.
+                previous = i - 1
+                while previous >= 0 and words[previous] in ("не", "бы", "б"):
+                    previous -= 1
+                follows_copular_infinitive = (
+                    previous >= 0
+                    and self._best(words[previous], context_words=words, index=previous).normal_form == "быть"
+                )
+                if follows_copular_infinitive:
+                    f.nominal = Ref(kind="thing", lemma=self._adj_lemma(p), surface=w)
+                    f.copula = True
+                    continue
                 # Определение перед существительным либо свойство после него.
                 nxt = self._next_noun(words, i, context_words=words)
                 if nxt is not None and not (dash and not cand_nom):
