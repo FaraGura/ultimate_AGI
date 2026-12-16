@@ -211,7 +211,6 @@ class Mind:
     def perceive(self, text: str) -> Optional[str]:
         words = self._words(text)
         frame = self._frame(text)
-        neg = bool(frame and frame.neg)
 
         # Вопрос собеседника — это запрос к Эхо, а не оценка шага плана.
         # Не позволяем короткому вопросу вроде «Всё понятно?» продвинуть рассказ.
