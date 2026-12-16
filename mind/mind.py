@@ -50,7 +50,6 @@ class Mind:
         self.deliberation = Deliberation(core)
         self.planner = Planner(core, self.lex)
         self.discourse = DiscourseRelation(core.understanding.sem.parser)
-        self._incoming_discourse = None
         try:
             from speech.expression_learning import ExpressionLearning
             self.expression_learning = ExpressionLearning(core)
@@ -134,14 +133,6 @@ class Mind:
                 self.core.logger.debug(f"[Речь] сравнение выражений: {e}")
         self.current.decision = dict(plan)
         self.current.thoughts.extend(plan.get("thoughts", []))
-        if self._incoming_discourse:
-            plan["incoming_discourse"] = dict(self._incoming_discourse)
-            self.current.decision["incoming_discourse"] = dict(self._incoming_discourse)
-            self.current.thoughts.append(
-                "Связала реплику с открытым вопросом по смысловым участникам; "
-                "это контекст ответа, а не подтверждение прежних утверждений."
-            )
-            self._incoming_discourse = None
         self.response_plan = plan
 
     def note(self, mechanism: str, claims: Optional[List[Dict]] = None, detail: str = ""):
@@ -237,7 +228,14 @@ class Mind:
                 previous.outcome = "answered"
                 previous.decision["discourse_response"] = relation
                 self.log.save(previous)
-                self._incoming_discourse = relation
+                if self.current is not None:
+                    self.current.decision["incoming_discourse"] = dict(relation)
+                    self.response_plan = self.response_plan or {}
+                    self.response_plan["incoming_discourse"] = dict(relation)
+                    self.current.thoughts.append(
+                        "Связала реплику с открытым вопросом по смысловым участникам; "
+                        "это контекст ответа, а не подтверждение прежних утверждений."
+                    )
                 return None
 
         # Вопрос собеседника — это запрос к Эхо, а не оценка шага плана.
