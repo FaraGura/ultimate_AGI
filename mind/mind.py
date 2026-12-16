@@ -48,7 +48,7 @@ class Mind:
         self.log = ActionLog(self.db)
         self.rel = Reliability(self.db)
         self.deliberation = Deliberation(core)
-        self.planner = Planner(core, self.lex)
+        self.planner = Planner(core)
         self.discourse = DiscourseRelation(core.understanding.sem.parser)
         try:
             from speech.expression_learning import ExpressionLearning
