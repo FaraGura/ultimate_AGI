@@ -366,10 +366,20 @@ class Parser:
                         else "infinitive_or_predicate" if next_pos in ("INFN", "VERB")
                         else "predicate_or_clause"
                     )
+                    # Ближайший предшествующий предикат — непосредственный
+                    # носитель вложенного действия: «не быть» внутри «не смогла».
+                    parent_target = None
+                    for parent_index in range(i - 1, -1, -1):
+                        parent_parse = self._best(
+                            words[parent_index], context_words=words, index=parent_index
+                        )
+                        if parent_parse.tag.POS in ("VERB", "INFN"):
+                            parent_target = parent_parse.normal_form
+                            break
                     entry = {
                         "token_index": i, "target_index": look,
                         "target": words[look], "lemma": next_parse.normal_form if next_parse else words[look],
-                        "pos": next_pos, "scope": scope,
+                        "pos": next_pos, "scope": scope, "scope_parent": parent_target,
                     }
                     f.negation_scopes.append(entry)
                     f.operators.append({"kind": "negation", **entry})
