@@ -5,8 +5,12 @@
 действительно выразил. Недостаточное совпадение остаётся неопределённым.
 """
 from typing import Dict, Optional
+import re
 
-from mind.mind import strip_tag
+_TAG = re.compile(r"^\\s*\\[[^\\]]{1,20}\\]\\s*")
+
+def _strip_tag(text: str) -> str:
+    return _TAG.sub("", text or "").strip()
 
 
 class DiscourseRelation:
@@ -48,7 +52,7 @@ class DiscourseRelation:
         """Возвращает структурную связь; не выводит согласие из короткой частицы."""
         if not previous_echo_reply or not user_reply:
             return None
-        question = self.parser.parse(strip_tag(previous_echo_reply))
+        question = self.parser.parse(_strip_tag(previous_echo_reply))
         answer = self.parser.parse(user_reply)
         if question.act != "question" or answer.act == "question" or not self._has_content(answer):
             return None
