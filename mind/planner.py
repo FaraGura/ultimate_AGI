@@ -42,10 +42,9 @@ class Plan:
 
 
 class Planner:
-    def __init__(self, core, lex):
+    def __init__(self, core):
         self.core = core
         self.db = core.db
-        self.lex = lex
         self.plan: Optional[Plan] = None
         self.db.execute("""CREATE TABLE IF NOT EXISTS mind_person (
                                node TEXT PRIMARY KEY, chunk INTEGER, understood INTEGER DEFAULT 0,
