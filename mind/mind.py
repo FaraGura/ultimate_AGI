@@ -244,7 +244,7 @@ class Mind:
         if verdict is not None:
             self._contradicted = verdict < 0
         if verdict is None:
-            if self._confused(words, neg) and len(words) <= 4:
+            if self._confused(frame) and len(words) <= 4:
                 self._record_expression_feedback(last, "misunderstood", text)
                 return self._explain_by_steps(last)
             # Отсутствие возражения не является подтверждением.
@@ -272,35 +272,6 @@ class Mind:
 
         self._hedged = hedged
         return None
-
-    def _accept_feedback(self, last: Action, verdict: int, hedged: bool) -> str:
-        """Короткое «верно / нет» на мой ответ с утверждением: это оценка именно того,
-        что я утверждала. Подтверждённый вывод становится проверенным знанием,
-        отвергнутый — запоминается наоборот."""
-        self.note("feedback", detail="confirmed" if verdict > 0 else "corrected")
-        aw, core = self.core.awareness, self.core
-        claims = last.claims
-        core._last_statement = None
-        if len(claims) != 1:
-            if verdict > 0:
-                return "[ПОНИМАНИЕ] Хорошо, значит, я не ошиблась."
-            return "[ПОНИМАНИЕ] Поняла, где-то я ошиблась. Где именно — скажешь?"
-        c = claims[0]
-        holds = bool(c["verdict"]) if verdict > 0 else not c["verdict"]
-        rel = c["rel"] if holds else "NOT_" + c["rel"]
-        core._current_user_text = last.user_text
-        try:
-            core._learn_fact(c["s"], rel, c["o"], method="statement" if verdict > 0 else "correction")
-        except Exception as e:
-            core.logger.error(f"[Разум] не запомнила оценку: {e}")
-        core._last_statement = None
-        said = aw._say(c["s"], c["rel"], c["o"], holds)
-        if verdict > 0:
-            head = "Хорошо, значит, я рассудила верно." if last.mode == "deliberate" else "Хорошо, значит, я не ошиблась."
-            return f"[ПОНИМАНИЕ] {head} Теперь это не догадка: {said}." if len(c.get("path") or []) > 1 \
-                else f"[ПОНИМАНИЕ] {head}"
-        head = "Я так и сомневалась." if hedged else "Поняла, я ошиблась."
-        return f"[ПОНИМАНИЕ] {head} Теперь я понимаю, что ошиблась в следующем: {said}."
 
     def _credit(self, last: Action, success: bool, hedged: bool):
         """Кому засчитать результат. Ответ подумав, с оговоркой, оказался неверным — значит,
