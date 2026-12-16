@@ -225,6 +225,15 @@ class Mind:
                 self.core.logger.debug(f"[Диалог] сопоставление ответа с вопросом: {exc}")
                 relation = None
             if relation is not None and relation.get("relation") != "possible_answer":
+                if self.planner.active:
+                    planned = self.planner.react(frame, relation)
+                    if planned:
+                        reply, what = planned
+                        previous.outcome = "answered"
+                        previous.decision["discourse_response"] = relation
+                        self.log.save(previous)
+                        self.note("plan", detail=what)
+                        return "[ПОНИМАНИЕ] " + reply
                 previous.outcome = "answered"
                 previous.decision["discourse_response"] = relation
                 self.log.save(previous)
