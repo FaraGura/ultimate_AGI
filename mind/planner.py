@@ -152,9 +152,9 @@ class Planner:
         p.history.append(text)
         if p.idx + 1 < len(p.messages):
             nxt = p.messages[p.idx + 1][0]
-            tail = f" Дальше — {nxt}?" if nxt != title else " Продолжить?"
+            tail = f" Что ещё ты знаешь о {self.sem.r.noun(p.topic, 'loct')}?"
         else:
-            tail = f" Это всё, что я знаю про {self.sem.r.noun(p.topic, 'accs')}. Всё понятно?"
+            tail = f" Это всё, что я знаю про {self.sem.r.noun(p.topic, 'accs')}. Что ты думаешь о {self.sem.r.noun(p.topic, 'loct')}?"
             p.finished = True
         return text + tail
 
