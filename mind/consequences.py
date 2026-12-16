@@ -67,20 +67,3 @@ def decide(rel: Reliability, mechanism: str, energy: float) -> Dict:
 
 def percent(x: float) -> str:
     return f"{int(round(100 * x))}%"
-
-
-def classify_feedback(lex, words, negated: bool) -> Optional[int]:
-    """+1 — подтверждение, −1 — поправка, None — это не оценка. Только по значениям слов."""
-    right = lex.any_in(words, "RIGHT")
-    wrong = lex.any_in(words, "WRONG")
-    if not right and not wrong:
-        return None
-    score = len(right) - len(wrong)
-    if negated and right and not wrong:
-        score = -score                  # «не правильно», «ты не права»
-    elif negated and wrong and not right:
-        score = -score                  # «ты не ошиблась»
-    if score == 0:
-        first = words[0] if words else ""
-        score = 1 if lex.has(first, "RIGHT") else -1 if lex.has(first, "WRONG") else 0
-    return (1 if score > 0 else -1) if score else None
