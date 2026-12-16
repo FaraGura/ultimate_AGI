@@ -98,8 +98,32 @@ class Lexicon:
     def any_in(self, words: Iterable[str], cls: str) -> List[str]:
         return [w for w in words if self.has(w, cls)]
 
+    def _is_function_word(self, word: str) -> bool:
+        """Определяет служебность по морфологическому разбору, а не по списку форм."""
+        if not self.morph:
+            return False
+        try:
+            parses = self.morph.parse(normalize(word))
+        except Exception:
+            return False
+        if not parses:
+            return False
+        function_pos = {"PREP", "CONJ", "PRCL", "NPRO", "INTJ"}
+        return all(str(p.tag.POS or "") in function_pos for p in parses[:4])
+
     def only(self, words: List[str], *classes: str) -> bool:
-        """Фраза состоит только из слов этих классов (и частицы «не», «ты», «я»)."""
-        filler = {"не", "ты", "я", "а", "ну", "вот", "всё", "все", "так", "это", "меня", "мне", "уж"}
-        content = [w for w in words if normalize(w) not in filler]
-        return bool(content) and all(self.classes(w) & set(classes) for w in content)
+        """Проверяет, что смысловые слова фразы принадлежат заданным категориям.
+
+        Служебные части речи определяются морфологически. Слово с собственной
+        категорией всегда учитывается, даже если оно может быть частицей или
+        местоимением («да», «нет» и т. п.).
+        """
+        accepted = set(classes)
+        content = []
+        for word in words:
+            word_classes = self.classes(word)
+            if word_classes & accepted:
+                content.append(word)
+            elif not self._is_function_word(word):
+                content.append(word)
+        return bool(content) and all(self.classes(word) & accepted for word in content)
