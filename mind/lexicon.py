@@ -39,15 +39,36 @@ class Lexicon:
         self._cache = {}
 
     def _seed(self):
+        # Языковые категории хранятся отдельно от знаний о внешнем мире.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS mind_lexicon (
+                               word TEXT NOT NULL,
+                               category TEXT NOT NULL,
+                               source TEXT NOT NULL DEFAULT 'innate',
+                               status TEXT NOT NULL DEFAULT 'active',
+                               PRIMARY KEY (word, category)
+                           )""")
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_mind_lexicon_word "
+                        "ON mind_lexicon(word, status)")
+
+        # Однократно переносим прежние SIGNALS-записи, чтобы не потерять
+        # уже существовавшие категории и пользовательские изменения.
+        self.db.execute("""INSERT OR IGNORE INTO mind_lexicon (word, category, source, status)
+                           SELECT subject, UPPER(object), method, status
+                           FROM learning_journal
+                           WHERE relation=? AND subject IS NOT NULL AND object IS NOT NULL""",
+                        (RELATION,))
+
         if self.db.fetchone("SELECT 1 FROM persistent_state WHERE key=?", (FLAG,)):
             return
-        self.core._current_user_text = "врождённое знание: слова о действиях и оценках"
+
+        # Начальные языковые категории — в отдельном хранилище, не в базе фактов.
         for cls, words in WORDS.items():
-            for w in words:
-                self.core._learn_fact(w, RELATION, cls.lower(), method="innate", confidence=0.9)
-        self.core._last_statement = None
-        self.db.execute("UPDATE learning_journal SET created=1, updated=1 WHERE method='innate' AND relation=?",
-                        (RELATION,))
+            for word in words:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO mind_lexicon (word, category, source, status) "
+                    "VALUES (?, ?, 'innate', 'active')",
+                    (normalize(word), cls,))
+
         self.db.execute("INSERT OR REPLACE INTO persistent_state (key, value) VALUES (?, '1')", (FLAG,))
 
     def lemmas(self, word: str) -> Set[str]:
@@ -63,8 +84,10 @@ class Lexicon:
             return self._cache[w]
         found = set()
         for lemma in self.lemmas(w):
-            for r in self.db.fetchall("SELECT object FROM learning_journal WHERE subject=? AND relation=? "
-                                      "AND status='active'", (lemma, RELATION)):
+            for r in self.db.fetchall(
+                "SELECT category FROM mind_lexicon WHERE word=? AND status='active'",
+                (lemma,)
+            ):
                 found.add(r[0].upper())
         self._cache[w] = found
         return found
