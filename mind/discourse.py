@@ -91,7 +91,6 @@ class DiscourseRelation:
                         "relation": "answers_truth_question",
                         "question_predicate": question.pred,
                         "shared_concepts": shared,
-                        "polarity": "derived_from_answer_frame",
                     }
             return None
 
