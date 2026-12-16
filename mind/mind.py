@@ -227,13 +227,13 @@ class Mind:
         # на мой предыдущий вопрос. Связь выводится из двух Frame, а не
         # из слов-маркеров. Само по себе это не подтверждает мои факты.
         previous = self.log.last()
-        if previous is not None and previous.reply:
+        if previous is not None and previous.outcome == "pending" and previous.reply:
             try:
                 relation = self.discourse.match(previous.reply, text)
             except Exception as exc:
                 self.core.logger.debug(f"[Диалог] сопоставление ответа с вопросом: {exc}")
                 relation = None
-            if relation is not None:
+            if relation is not None and relation.get("relation") != "possible_answer":
                 previous.outcome = "answered"
                 previous.decision["discourse_response"] = relation
                 self.log.save(previous)
