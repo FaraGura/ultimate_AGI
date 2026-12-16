@@ -84,6 +84,7 @@ class Frame:
     modal_particles: List[str] = field(default_factory=list)
     demonstratives: List[Tuple[str, int]] = field(default_factory=list)  # указательные формы и позиции в реплике
     neg: bool = False
+    negation_scopes: List[Dict] = field(default_factory=list)  # отрицания, привязанные к синтаксическим носителям
     pred: str = ""               # лемма сказуемого (глагол, прилагательное, слово состояния)
     pred_pos: str = ""
     pred_word: str = ""
@@ -331,10 +332,25 @@ class Parser:
                     next_pos = str(next_parse.tag.POS or "") if next_parse else ""
                     if next_pos in ("ADJF", "PRTF") and self._next_noun(words, look, context_words=words) is not None:
                         pending_modifier_negation = True
+                        f.negation_scopes.append({
+                            "token_index": i, "target_index": look,
+                            "target": words[look], "lemma": next_parse.normal_form,
+                            "pos": next_pos, "scope": "nominal_modifier",
+                        })
                         continue
                     if next_pos in ("ADJF", "ADJS", "PRTF", "PRTS") and nouns:
                         pending_modifier_negation = True
+                        f.negation_scopes.append({
+                            "token_index": i, "target_index": look,
+                            "target": words[look], "lemma": next_parse.normal_form,
+                            "pos": next_pos, "scope": "nominal_modifier",
+                        })
                         continue
+                    f.negation_scopes.append({
+                        "token_index": i, "target_index": look,
+                        "target": words[look], "lemma": next_parse.normal_form if next_parse else words[look],
+                        "pos": next_pos, "scope": "predicate_or_clause",
+                    })
                 f.neg = True
                 continue
             if w == "чем" and any(
