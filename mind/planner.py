@@ -179,120 +179,45 @@ class Planner:
     def active(self) -> bool:
         return self.plan is not None
 
-    def _frame_terms(self, frame) -> List[str]:
-        """Извлекает смысловые опоры из разбора, а не сканирует все слова реплики."""
-        if frame is None:
-            return []
-        terms = []
-        for value in (getattr(frame, "pred", ""), getattr(frame, "pred_word", ""),
-                      getattr(frame, "xcomp", "")):
-            if value:
-                terms.extend(str(value).split())
-        for ref in (getattr(frame, "subj", None), getattr(frame, "obj", None),
-                    getattr(frame, "nominal", None), getattr(frame, "experiencer", None)):
-            if ref is not None and getattr(ref, "lemma", ""):
-                terms.append(ref.lemma)
-        for prop in getattr(frame, "nominal_properties", []) or []:
-            if prop and prop[0]:
-                terms.append(prop[0])
-        for item in getattr(frame, "adjuncts", []) or []:
-            ref = item[3] if len(item) > 3 else None
-            if ref is not None and getattr(ref, "lemma", ""):
-                terms.append(ref.lemma)
-        # Для однословных реплик без сказуемого сохраняем морфологические
-        # кандидаты: так частица/междометие не теряется только из-за отсутствия
-        # обычной предикативной конструкции.
-        if not terms and len(getattr(frame, "words", []) or []) <= 3:
-            for evidence in getattr(frame, "morphology", []) or []:
-                if evidence.get("pos") not in {"PREP", "CONJ"}:
-                    lemma = evidence.get("lemma")
-                    if lemma:
-                        terms.append(lemma)
-        return list(dict.fromkeys(terms))
+    def react(self, frame, discourse_relation=None) -> Optional[Tuple[str, str]]:
+        """Продвигает план только при установленной связи с заданным вопросом.
 
-    def _has_frame_category(self, frame, category: str) -> bool:
-        return any(self.lex.has(term, category) for term in self._frame_terms(frame))
-
-    def react(self, frame) -> Optional[Tuple[str, str]]:
-        """Реагирует на смысловые опоры разобранной реплики в контексте активного плана."""
+        Значение ответа не угадывается по словам: отношение должно быть
+        выведено общим механизмом понимания диалога.
+        """
         p = self.plan
-        words = getattr(frame, "words", []) if frame is not None else []
-        if p is None or frame is None or not words or len(words) > 7:
-            if p is not None:
-                p.idle += 1
-                if p.idle > MAX_IDLE_TURNS:
-                    self.plan = None
+        if p is None or frame is None or not discourse_relation:
             return None
-
-        # Сначала учитываем грамматическую структуру. Отрицание относится
-        # к предикату, а не автоматически ко всему набору слов.
-        terms = self._frame_terms(frame)
-        understood = any(self.lex.has(term, "UNDERSTAND") for term in terms)
-        continued = any(self.lex.has(term, "CONTINUE") for term in terms)
-        stopped = any(self.lex.has(term, "STOP") for term in terms)
-        right = any(self.lex.has(term, "RIGHT") for term in terms)
-        wrong = any(self.lex.has(term, "WRONG") for term in terms)
-        confused = bool(frame.neg and understood)
-
-        # Короткое отрицательное подтверждение после завершённого объяснения
-        # относится к вопросу «всё понятно?», но не всякое «нет» в предложении.
-        bare_feedback = (
-            len(words) <= 2
-            and not getattr(frame, "pred", "")
-            and not getattr(frame, "subj", None)
-            and not getattr(frame, "obj", None)
-        )
-        if p.finished and not confused and bare_feedback and wrong and not understood:
-            confused = True
-
-        if not (confused or understood or continued or stopped or right or wrong):
-            p.idle += 1
-            return None
-
-        if p.paused:
-            # После другого разговора возвращение требует именно сигнала
-            # продолжения; простая оценка прошлого объяснения не возобновляет план.
-            if confused or not continued or right:
-                return None
-            p.paused = False
-            p.idle = 0
-            if not p.finished:
-                p.idx += 1
-                if p.idx >= len(p.messages):
-                    self.plan = None
-                    return None
-                return f"Вернусь к рассказу про {self.sem.r.noun(p.topic, 'accs')}. " + self._deliver(), "resumed"
-            self.plan = None
+        relation = discourse_relation.get("relation")
+        shared = discourse_relation.get("shared_concepts") or []
+        if relation != "answers_open_question" or not shared:
             return None
 
         p.idle = 0
-        if confused:
-            self._adjust(False)
-            p.attempts += 1
-            single = len(p.messages[p.idx][1]) == 1
-            if p.attempts == 1 and not single:
-                return self._deliver_again("simpler"), "not_understood"
-            if p.attempts == 1 and single:
-                p.attempts = 2
-            if p.attempts == 2:
-                return self._deliver_again("analogy"), "not_understood"
-            return ("Не знаю, как сказать ещё проще. Что именно непонятно — какое слово или какая часть?",
-                    "not_understood")
+        if p.paused:
+            p.paused = False
+            if p.finished:
+                self.plan = None
+                return None
+            p.idx += 1
+            if p.idx >= len(p.messages):
+                self.plan = None
+                return None
+            return (
+                f"Вернусь к рассказу про {self.sem.r.noun(p.topic, 'accs')}. "
+                + self._deliver(),
+                "resumed",
+            )
 
-        stop = stopped and not continued and not understood
         if p.finished:
             self.plan = None
-            if stop or understood or right:
-                self._adjust(True)
-                return "Хорошо. Если захочешь, расскажу ещё о чём-нибудь.", "finished"
-            return "Хорошо.", "finished"
-        if stop:
-            self.plan = None
-            return "Хорошо, остановлюсь. Если захочешь продолжить — попроси рассказать снова.", "stopped"
-        if understood or right or continued:
-            self._adjust(True)
+            return None
+
         p.idx += 1
         p.attempts = 0
+        if p.idx >= len(p.messages):
+            self.plan = None
+            return None
         return self._deliver(), "next"
 
     def _deliver_again(self, how: str) -> str:
