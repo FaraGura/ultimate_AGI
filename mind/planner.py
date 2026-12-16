@@ -141,7 +141,7 @@ class Planner:
 
     def _deliver(self, how: str = "") -> str:
         p = self.plan
-        title, units = p.messages[p.idx]
+        _, units = p.messages[p.idx]
         if how == "simpler":
             text = "Скажу проще. " + self.body(p.topic, units, one_by_one=True)
         elif how == "analogy":
@@ -150,7 +150,6 @@ class Planner:
             text = self.body(p.topic, units)
         p.history.append(text)
         if p.idx + 1 < len(p.messages):
-            nxt = p.messages[p.idx + 1][0]
             tail = f" Что ещё ты знаешь о {self.sem.r.noun(p.topic, 'loct')}?"
         else:
             tail = f" Это всё, что я знаю про {self.sem.r.noun(p.topic, 'accs')}. Что ты думаешь о {self.sem.r.noun(p.topic, 'loct')}?"
