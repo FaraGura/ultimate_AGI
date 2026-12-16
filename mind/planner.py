@@ -179,27 +179,80 @@ class Planner:
     def active(self) -> bool:
         return self.plan is not None
 
-    def react(self, words: List[str], negated: bool) -> Optional[Tuple[str, str]]:
-        """→ (ответ, что произошло) или None, если реплика — не реакция на план."""
+    def _frame_terms(self, frame) -> List[str]:
+        """Извлекает смысловые опоры из разбора, а не сканирует все слова реплики."""
+        if frame is None:
+            return []
+        terms = []
+        for value in (getattr(frame, "pred", ""), getattr(frame, "pred_word", ""),
+                      getattr(frame, "xcomp", "")):
+            if value:
+                terms.extend(str(value).split())
+        for ref in (getattr(frame, "subj", None), getattr(frame, "obj", None),
+                    getattr(frame, "nominal", None), getattr(frame, "experiencer", None)):
+            if ref is not None and getattr(ref, "lemma", ""):
+                terms.append(ref.lemma)
+        for prop in getattr(frame, "nominal_properties", []) or []:
+            if prop and prop[0]:
+                terms.append(prop[0])
+        for item in getattr(frame, "adjuncts", []) or []:
+            ref = item[3] if len(item) > 3 else None
+            if ref is not None and getattr(ref, "lemma", ""):
+                terms.append(ref.lemma)
+        # Для однословных реплик без сказуемого сохраняем морфологические
+        # кандидаты: так частица/междометие не теряется только из-за отсутствия
+        # обычной предикативной конструкции.
+        if not terms and len(getattr(frame, "words", []) or []) <= 3:
+            for evidence in getattr(frame, "morphology", []) or []:
+                if evidence.get("pos") not in {"PREP", "CONJ"}:
+                    lemma = evidence.get("lemma")
+                    if lemma:
+                        terms.append(lemma)
+        return list(dict.fromkeys(terms))
+
+    def _has_frame_category(self, frame, category: str) -> bool:
+        return any(self.lex.has(term, category) for term in self._frame_terms(frame))
+
+    def react(self, frame) -> Optional[Tuple[str, str]]:
+        """Реагирует на смысловые опоры разобранной реплики в контексте активного плана."""
         p = self.plan
-        if p is None or not words or len(words) > 5:
+        words = getattr(frame, "words", []) if frame is not None else []
+        if p is None or frame is None or not words or len(words) > 7:
             if p is not None:
                 p.idle += 1
                 if p.idle > MAX_IDLE_TURNS:
                     self.plan = None
             return None
-        lex = self.lex
-        confused = any(w.startswith("не") and len(w) > 4 and lex.has(w[2:], "UNDERSTAND") for w in words) or \
-            (negated and lex.any_in(words, "UNDERSTAND"))
-        if not confused and not lex.only(words, "UNDERSTAND", "CONTINUE", "STOP", "RIGHT",
-                                             *(("WRONG",) if p.finished else ())):
+
+        # Сначала учитываем грамматическую структуру. Отрицание относится
+        # к предикату, а не автоматически ко всему набору слов.
+        terms = self._frame_terms(frame)
+        understood = any(self.lex.has(term, "UNDERSTAND") for term in terms)
+        continued = any(self.lex.has(term, "CONTINUE") for term in terms)
+        stopped = any(self.lex.has(term, "STOP") for term in terms)
+        right = any(self.lex.has(term, "RIGHT") for term in terms)
+        wrong = any(self.lex.has(term, "WRONG") for term in terms)
+        confused = bool(frame.neg and understood)
+
+        # Короткое отрицательное подтверждение после завершённого объяснения
+        # относится к вопросу «всё понятно?», но не всякое «нет» в предложении.
+        bare_feedback = (
+            len(words) <= 2
+            and not getattr(frame, "pred", "")
+            and not getattr(frame, "subj", None)
+            and not getattr(frame, "obj", None)
+        )
+        if p.finished and not confused and bare_feedback and wrong and not understood:
+            confused = True
+
+        if not (confused or understood or continued or stopped or right or wrong):
             p.idle += 1
             return None
-        if p.finished and not confused and lex.any_in(words, "WRONG") and not lex.any_in(words, "UNDERSTAND"):
-            confused = True             # «Всё понятно?» — «нет»
+
         if p.paused:
-            # после другого разговора «понятно / не понял» — уже не о плане; вернуться можно «дальше»
-            if confused or not [w for w in lex.any_in(words, "CONTINUE") if not lex.has(w, "RIGHT")]:
+            # После другого разговора возвращение требует именно сигнала
+            # продолжения; простая оценка прошлого объяснения не возобновляет план.
+            if confused or not continued or right:
                 return None
             p.paused = False
             p.idle = 0
@@ -211,11 +264,12 @@ class Planner:
                 return f"Вернусь к рассказу про {self.sem.r.noun(p.topic, 'accs')}. " + self._deliver(), "resumed"
             self.plan = None
             return None
+
         p.idle = 0
         if confused:
             self._adjust(False)
             p.attempts += 1
-            single = len(p.messages[p.idx][1]) == 1      # один факт проще не скажешь — сразу сравнение
+            single = len(p.messages[p.idx][1]) == 1
             if p.attempts == 1 and not single:
                 return self._deliver_again("simpler"), "not_understood"
             if p.attempts == 1 and single:
@@ -224,17 +278,18 @@ class Planner:
                 return self._deliver_again("analogy"), "not_understood"
             return ("Не знаю, как сказать ещё проще. Что именно непонятно — какое слово или какая часть?",
                     "not_understood")
-        stop = lex.any_in(words, "STOP") and not lex.any_in(words, "CONTINUE") and not lex.any_in(words, "UNDERSTAND")
+
+        stop = stopped and not continued and not understood
         if p.finished:
             self.plan = None
-            if stop or lex.any_in(words, "UNDERSTAND") or lex.any_in(words, "RIGHT"):
+            if stop or understood or right:
                 self._adjust(True)
                 return "Хорошо. Если захочешь, расскажу ещё о чём-нибудь.", "finished"
             return "Хорошо.", "finished"
         if stop:
             self.plan = None
             return "Хорошо, остановлюсь. Если захочешь продолжить — попроси рассказать снова.", "stopped"
-        if lex.any_in(words, "UNDERSTAND") or p.attempts == 0:
+        if understood or right or continued:
             self._adjust(True)
         p.idx += 1
         p.attempts = 0
