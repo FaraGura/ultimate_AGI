@@ -330,7 +330,11 @@ class Parser:
                 if look < len(words):
                     next_parse = self._best(words[look], context_words=words, index=look)
                     next_pos = str(next_parse.tag.POS or "") if next_parse else ""
-                    if next_pos in ("ADJF", "PRTF") and self._next_noun(words, look, context_words=words) is not None:
+                    copular_predicate = (
+                        i > 0
+                        and self._best(words[i - 1], context_words=words, index=i - 1).normal_form == "быть"
+                    )
+                    if not copular_predicate and next_pos in ("ADJF", "PRTF") and self._next_noun(words, look, context_words=words) is not None:
                         pending_modifier_negation = True
                         f.negation_scopes.append({
                             "token_index": i, "target_index": look,
@@ -338,7 +342,7 @@ class Parser:
                             "pos": next_pos, "scope": "nominal_modifier",
                         })
                         continue
-                    if next_pos in ("ADJF", "ADJS", "PRTF", "PRTS") and nouns:
+                    if not copular_predicate and next_pos in ("ADJF", "ADJS", "PRTF", "PRTS") and nouns:
                         pending_modifier_negation = True
                         f.negation_scopes.append({
                             "token_index": i, "target_index": look,
