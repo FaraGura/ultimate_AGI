@@ -113,6 +113,10 @@ class ShadowLearning:
             "resolution_basis": "TEXT NOT NULL DEFAULT ''",
             "resolved_at": "REAL",
             "user_responses_json": "TEXT NOT NULL DEFAULT '[]'",
+            "pending_question_id": "TEXT NOT NULL DEFAULT ''",
+            "pending_question_text": "TEXT NOT NULL DEFAULT ''",
+            "last_asked": "REAL",
+            "ask_count": "INTEGER NOT NULL DEFAULT 0",
         }
         for name, definition in focus_migrations.items():
             if name not in focus_columns:
@@ -638,6 +642,105 @@ class ShadowLearning:
         )
         return True
 
+    def next_user_sleep_question(self, core, reminder_seconds=86400):
+        """Выдаёт один открытый вопрос человеку и сохраняет точную формулировку.
+
+        Незакрытый вопрос остаётся ожидающим ответа; повторно он задаётся
+        только как напоминание после большого интервала.
+        """
+        now = time.time()
+        pending = self.db.fetchone(
+            """SELECT focus_key, pending_question_id, pending_question_text, last_asked
+               FROM shadow_sleep_focus
+               WHERE status='open' AND pending_question_id<>''
+               ORDER BY last_asked ASC LIMIT 1"""
+        )
+        if pending:
+            last_asked = float(pending[3] or 0.0)
+            if now - last_asked < max(3600, float(reminder_seconds)):
+                return ""
+            self.db.execute(
+                "UPDATE shadow_sleep_focus SET last_asked=? WHERE focus_key=?",
+                (now, pending[0]),
+            )
+            return str(pending[2] or "")
+
+        focuses = self.prioritized_sleep_focus(limit=100, status="open")
+        for focus in focuses:
+            if int(focus.get("evidence_count") or 0) < 2:
+                continue
+            row = self.db.fetchone(
+                """SELECT last_asked, pending_question_id
+                   FROM shadow_sleep_focus WHERE focus_key=?""",
+                (str(focus.get("focus_key") or ""),),
+            )
+            if not row or row[1]:
+                continue
+            if row[0] is not None and now - float(row[0]) < 7200:
+                continue
+            evidence = focus.get("evidence") or []
+            variants = list(dict.fromkeys(
+                str(item.get("object") or "").strip()
+                for item in evidence
+                if isinstance(item, dict) and str(item.get("object") or "").strip()
+            ))
+            subject = str(focus.get("subject") or "").strip()
+            relation = str(focus.get("relation") or "").strip()
+            if not subject or not relation or not variants:
+                continue
+            try:
+                first = core._fact_to_text({
+                    "source": subject, "relation": relation, "target": variants[0]
+                }).strip()
+            except Exception:
+                first = f"{subject} — {relation} — {variants[0]}"
+            if focus.get("type") == "divergent_evidence" and len(variants) > 1:
+                try:
+                    second = core._fact_to_text({
+                        "source": subject, "relation": relation, "target": variants[1]
+                    }).strip()
+                except Exception:
+                    second = f"{subject} — {relation} — {variants[1]}"
+                question = (
+                    "У меня остался вопрос, который я пока не смогла разрешить. "
+                    f"В разных эпизодах у меня получились такие связи: «{first}» "
+                    f"и «{second}». Это действительно разные условия или я неверно "
+                    "связала наблюдения? Если можешь, помоги мне их различить."
+                )
+            else:
+                question = (
+                    "Я продолжаю разбираться с одной закономерностью. "
+                    f"В нескольких эпизодах у меня повторялась связь: «{first}». "
+                    "Как ты это понимаешь? Есть ли условие, которое я пока упускаю?"
+                )
+            question_id = uuid.uuid4().hex
+            self.db.execute(
+                """UPDATE shadow_sleep_focus
+                   SET pending_question_id=?, pending_question_text=?,
+                       last_asked=?, ask_count=ask_count+1
+                   WHERE focus_key=? AND status='open'
+                     AND pending_question_id=''""",
+                (question_id, question, now, focus["focus_key"]),
+            )
+            return question
+        return ""
+
+    def pending_sleep_question(self):
+        """Возвращает точный вопрос, ожидающий ответа собеседника."""
+        row = self.db.fetchone(
+            """SELECT focus_key, pending_question_id, pending_question_text
+               FROM shadow_sleep_focus
+               WHERE status='open' AND pending_question_id<>''
+               ORDER BY last_asked ASC LIMIT 1"""
+        )
+        if not row:
+            return None
+        return {
+            "focus_key": str(row[0]),
+            "action_id": str(row[1]),
+            "text": str(row[2] or ""),
+        }
+
     def record_sleep_focus_reply(
         self, focus_key, action_id, reply_text, discourse_relation
     ):
@@ -674,9 +777,11 @@ class ShadowLearning:
             "status": "pending_reflection",
         })
         self.db.execute(
-            """UPDATE shadow_sleep_focus SET user_responses_json=?
+            """UPDATE shadow_sleep_focus
+               SET user_responses_json=?, pending_question_id='',
+                   pending_question_text='', last_reviewed=?
                WHERE focus_key=?""",
-            (json.dumps(responses[-30:], ensure_ascii=False), focus_key),
+            (json.dumps(responses[-30:], ensure_ascii=False), time.time(), focus_key),
         )
         return True
 
