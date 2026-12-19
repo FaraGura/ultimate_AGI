@@ -242,7 +242,9 @@ class Mind:
                                 pending_question["text"], text, evidence
                             )
                             hypothesis_review = self.discourse.compare_sleep_hypotheses(
-                                evidence, user_explanation=text
+                                evidence,
+                                user_explanation=text,
+                                awareness=getattr(self.core, "awareness", None),
                             )
                             hypothesis_version = shadow.save_sleep_hypothesis_review(
                                 focus_key, hypothesis_review
@@ -268,9 +270,11 @@ class Mind:
                                 "Сопоставила ответ собеседника с исходными эпизодами. "
                                 f"Структурный результат: {analysis.get('status')}; "
                                 "это проверка связи, а не оценка истинности ответа. "
-                                f"Сформировано конкурирующих вариантов: "
+                                f"Сформировано вариантов: "
                                 f"{len(hypothesis_review.get('hypotheses') or [])}; "
-                                "частота эпизодов не считается доказательством."
+                                f"кандидатов обобщённой модели: "
+                                f"{len(hypothesis_review.get('generalized_models') or [])}. "
+                                "Обобщения остаются гипотезами; частота не считается доказательством."
                             )
                             status = analysis.get("status")
                             subject = str((focus or {}).get("subject") or "эту связь")
