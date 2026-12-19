@@ -327,12 +327,129 @@ class DiscourseRelation:
                 })
         return shared
 
+    @staticmethod
+    def _profile_dimensions(profile):
+        """Преобразует синтаксический профиль эпизода в сопоставимые измерения."""
+        if not profile:
+            return {}
+        dimensions = {}
+        for field in ("predicate", "negated", "mood"):
+            value = profile.get(field)
+            if value not in ("", None):
+                dimensions["main." + field] = str(value)
+        for role, condition in (profile.get("conditions") or {}).items():
+            for field, value in condition.items():
+                if value not in ("", None):
+                    dimensions[f"condition.{role}.{field}"] = str(value)
+        for item in profile.get("adjuncts") or []:
+            key = ".".join((
+                "adjunct",
+                str(item.get("role") or ""),
+                str(item.get("preposition") or ""),
+                str(item.get("owner") or ""),
+            ))
+            value = item.get("value")
+            if value not in ("", None):
+                dimensions[key] = str(value)
+        return dimensions
+
+    def _induce_context_patterns(self, records):
+        """Ищет повторяющуюся структуру при меняющихся наблюдаемых вариантах.
+
+        Это не поиск синонимов и не доказательство закона: механизм выделяет
+        устойчивые структурные признаки и отдельно показывает изменяющиеся.
+        """
+        groups = {}
+        for record in records:
+            key = (record["subject"].casefold(), record["relation"])
+            groups.setdefault(key, []).append(record)
+
+        patterns = []
+        for (_, relation), items in groups.items():
+            observation_ids = list(dict.fromkeys(
+                item.get("observation_id") for item in items
+                if item.get("observation_id") is not None
+            ))
+            targets = list(dict.fromkeys(item["target"] for item in items))
+            if len(observation_ids) < 2 or len(targets) < 2:
+                continue
+
+            dimensions_by_episode = []
+            for item in items:
+                dimensions_by_episode.append((
+                    item.get("observation_id"),
+                    self._profile_dimensions(item.get("context_profile") or {}),
+                ))
+            all_keys = set().union(
+                *(set(dimensions) for _, dimensions in dimensions_by_episode)
+            ) if dimensions_by_episode else set()
+
+            invariant = []
+            varying = []
+            for dimension in sorted(all_keys):
+                values = []
+                for observation_id, dimensions in dimensions_by_episode:
+                    value = dimensions.get(dimension)
+                    if value is not None:
+                        values.append((observation_id, value))
+                unique = list(dict.fromkeys(value.casefold() for _, value in values))
+                if len(values) < 2:
+                    continue
+                entry = {
+                    "dimension": dimension,
+                    "values": list(dict.fromkeys(value for _, value in values)),
+                    "observation_ids": list(dict.fromkeys(
+                        observation_id for observation_id, _ in values
+                    )),
+                }
+                if len(unique) == 1:
+                    invariant.append(entry)
+                else:
+                    varying.append(entry)
+
+            if not invariant:
+                continue
+            patterns.append({
+                "kind": "inductive_context_pattern",
+                "relation": relation,
+                "observed_targets": targets,
+                "invariant_structure": invariant,
+                "varying_dimensions": [
+                    {
+                        "dimension": "observed_target",
+                        "values": targets,
+                        "observation_ids": observation_ids,
+                    },
+                    *varying,
+                ],
+                "supporting_observations": observation_ids,
+                "support_count": len(observation_ids),
+                "source_variants": [
+                    {
+                        "subject": item["subject"],
+                        "relation": item["relation"],
+                        "target": item["target"],
+                        "observation_id": item.get("observation_id"),
+                    }
+                    for item in items
+                ],
+                "generalization_basis": "shared_observed_structure",
+                "status": "candidate_generalization",
+                "truth_assessed": False,
+                "promoted_to_knowledge": False,
+                "model_note": (
+                    "Выделена повторяющаяся структура при разных наблюдаемых "
+                    "вариантах. Причинность и область применимости не установлены."
+                ),
+            })
+        return patterns
+
     def generalize_sleep_evidence(self, evidence, awareness=None, focus_subject="", focus_relation="") -> Dict:
         """Строит осторожные общие модели из разных эпизодов.
 
-        Обобщение разрешено только через уже известные связи IS_A в памяти
-        либо при совпадении понятий. Исходные свидетельства не сливаются,
-        частота не трактуется как истинность, модель не становится фактом.
+        Используются известные категории/отношения и повторяющаяся структура
+        контекстов. Исходные свидетельства не сливаются, частота не трактуется
+        как истинность, модель не становится фактом.
         """
         records = []
         seen = set()
@@ -467,6 +584,7 @@ class DiscourseRelation:
                         model["source_variants"].append(variant)
 
         result = list(models.values())
+        result.extend(self._induce_context_patterns(records))
         for model in result:
             model["support_count"] = len(model["supporting_observations"])
             shared_context = []
