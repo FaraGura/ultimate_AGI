@@ -5,6 +5,8 @@ Curiosity Engine v2.0 — детерминированное любопытст�
 """
 import random
 import time
+import hashlib
+import json
 from typing import Optional, List, Dict, Set
 from utils.utils_logger import get_logger
 
@@ -30,6 +32,172 @@ class CuriosityEngine:
             "зовут", "имя", "кто ты", "что ты такое",
             "как тебя", "твоё имя"
         ]
+        self._ensure_interest_storage()
+
+
+    def _ensure_interest_storage(self):
+        """Сохраняет найденные смысловые мосты как открытые интересы, не как факты."""
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS curiosity_interests (
+                interest_key TEXT PRIMARY KEY,
+                anchor TEXT NOT NULL,
+                bridge_kind TEXT NOT NULL,
+                evidence_json TEXT NOT NULL,
+                question_text TEXT NOT NULL,
+                interest_score REAL NOT NULL DEFAULT 0.0,
+                status TEXT NOT NULL DEFAULT 'open',
+                first_seen REAL NOT NULL,
+                last_seen REAL NOT NULL,
+                asked_at REAL,
+                ask_count INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_curiosity_open ON curiosity_interests(status, interest_score, last_seen)"
+        )
+
+    @staticmethod
+    def _edge_identity(item):
+        source = str(item.get("source") or "").strip().lower()
+        relation = str(item.get("relation") or "").strip().upper()
+        target = str(item.get("target") or "").strip().lower()
+        return source, relation, target
+
+    def discover_dialogue_interest(self, evidence, dialogue_terms=None):
+        """Находит нетривиальный мост между уже сохранёнными отношениями.
+
+        Совпадение слов само по себе недостаточно: нужны две разные связи,
+        которые сходятся в одном понятии или образуют цепочку. Результат —
+        исследовательский вопрос, а не новый факт или причинный вывод.
+        """
+        now = time.time()
+        terms = {str(item).strip().lower() for item in (dialogue_terms or []) if str(item).strip()}
+        facts = []
+        seen = set()
+        for raw in evidence or []:
+            if not isinstance(raw, dict):
+                continue
+            identity = self._edge_identity(raw)
+            if not all(identity) or identity in seen:
+                continue
+            try:
+                confidence = float(raw.get("confidence", 0.0))
+            except (TypeError, ValueError):
+                confidence = 0.0
+            if confidence < 0.35:
+                continue
+            seen.add(identity)
+            facts.append({
+                "source": identity[0], "relation": identity[1], "target": identity[2],
+                "confidence": max(0.0, min(1.0, confidence)),
+            })
+        if len(facts) < 2:
+            return None
+
+        candidates = []
+        for index, left in enumerate(facts):
+            for right in facts[index + 1:]:
+                if (left["source"], left["relation"], left["target"]) == (
+                    right["source"], right["relation"], right["target"]
+                ):
+                    continue
+                bridge = None
+                bridge_kind = None
+                if left["target"] == right["source"]:
+                    bridge, bridge_kind = left["target"], "chain"
+                elif right["target"] == left["source"]:
+                    bridge, bridge_kind = right["target"], "chain"
+                elif left["source"] == right["source"]:
+                    bridge, bridge_kind = left["source"], "branch"
+                elif left["target"] == right["target"]:
+                    bridge, bridge_kind = left["target"], "convergence"
+                if not bridge:
+                    continue
+                # Нужна опора в текущем разговоре, иначе не вмешиваюсь в него.
+                endpoints = {left["source"], left["target"], right["source"], right["target"]}
+                overlap = endpoints & terms
+                if not overlap:
+                    continue
+                relation_diversity = left["relation"] != right["relation"]
+                if bridge_kind == "branch" and not relation_diversity and left["target"] == right["target"]:
+                    continue
+                score = min(1.0, 0.42 + 0.18 * len(overlap)
+                            + 0.12 * relation_diversity
+                            + 0.14 * min(left["confidence"], right["confidence"]))
+                candidates.append((score, bridge, bridge_kind, left, right))
+
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        score, anchor, bridge_kind, left, right = candidates[0]
+        evidence_pair = [left, right]
+        canonical = json.dumps(
+            [anchor, bridge_kind, sorted(self._edge_identity(item) for item in evidence_pair)],
+            ensure_ascii=False, separators=(",", ":"),
+        )
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        if bridge_kind == "chain":
+            question = (
+                f"Я заметила в памяти две связанные записи: «{left['source']} — {left['relation']} — "
+                f"{left['target']}» и «{right['source']} — {right['relation']} — {right['target']}». "
+                f"Они сходятся на «{anchor}». Как ты думаешь, между этими связями есть общий смысл?"
+            )
+        elif bridge_kind == "branch":
+            question = (
+                f"В памяти обнаружились две разные связи с «{anchor}»: "
+                f"«{left['relation']} → {left['target']}» и «{right['relation']} → {right['target']}». "
+                "Мне интересно, что объединяет эти свойства или следствия."
+            )
+        else:
+            question = (
+                f"Я заметила, что «{left['source']}» и «{right['source']}» связаны с одним понятием "
+                f"«{anchor}», но разными отношениями. Как ты понимаешь это сходство?"
+            )
+        self.db.execute(
+            """INSERT INTO curiosity_interests
+               (interest_key, anchor, bridge_kind, evidence_json, question_text,
+                interest_score, status, first_seen, last_seen, asked_at, ask_count)
+               VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL, 0)
+               ON CONFLICT(interest_key) DO UPDATE SET
+                 interest_score = MAX(curiosity_interests.interest_score, excluded.interest_score),
+                 last_seen = excluded.last_seen""",
+            (key, anchor, bridge_kind, json.dumps(evidence_pair, ensure_ascii=False),
+             question, score, now, now),
+        )
+        row = self.db.fetchone(
+            """SELECT question_text, evidence_json, interest_score, asked_at, status
+               FROM curiosity_interests WHERE interest_key = ?""",
+            (key,),
+        )
+        if not row or row[3] is not None or row[4] != "open":
+            return None
+        try:
+            stored_evidence = json.loads(row[1] or "[]")
+        except Exception:
+            stored_evidence = evidence_pair
+        return {
+            "kind": "curiosity_interest",
+            "interest_key": key,
+            "anchor": anchor,
+            "bridge_kind": bridge_kind,
+            "evidence": stored_evidence,
+            "question": row[0],
+            "interest_score": float(row[2] or score),
+            "status": "open",
+            "is_conclusion": False,
+        }
+
+    def mark_interest_asked(self, interest_key):
+        """Фиксирует факт вопроса, чтобы не повторять его на каждом ходе."""
+        if not interest_key:
+            return False
+        cursor = self.db.execute(
+            """UPDATE curiosity_interests
+               SET asked_at = ?, ask_count = ask_count + 1
+               WHERE interest_key = ? AND status = 'open' AND asked_at IS NULL""",
+            (time.time(), str(interest_key)),
+        )
+        return True
 
     def _is_high_cost_question(self, concept: str) -> bool:
         """Проверяет, не является ли вопрос о концепте слишком базовым для повтора."""
