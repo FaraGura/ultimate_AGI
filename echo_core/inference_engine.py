@@ -65,67 +65,129 @@ class InferenceEngine:
         return conclusion
 
     # ── Индукция ─────────────────────────────────────────────────
+    # ── Индукция ─────────────────────────────────────────────────
     def induce(self, observations: List[dict], target_class: str = None) -> Optional[dict]:
-        """Индуктивное обобщение частных фактов с полным сохранением связей с родителями."""
-        if len(observations) < 2:
+        """
+        Строит ограниченную индуктивную гипотезу только из сопоставимых
+        наблюдений: одна связь, один предикат, разные субъекты.
+        Вывод не становится универсальным правилом.
+        """
+        if not observations or len(observations) < 2:
             return None
 
-        predicates = set(obs.get("target") for obs in observations)
-        if len(predicates) != 1:
+        # Сначала приводим посылки к сопоставимому виду. Нельзя смешивать,
+        # например, «живёт в воде» и «питается рыбой» только из-за общего слова.
+        valid = []
+        for obs in observations:
+            source = str(obs.get("source") or "").strip()
+            target = str(obs.get("target") or "").strip()
+            relation = str(obs.get("relation") or "").strip().upper()
+            try:
+                confidence = float(obs.get("confidence", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if source and target and relation and confidence >= 0.5:
+                valid.append({
+                    "source": source,
+                    "target": target,
+                    "relation": relation,
+                    "confidence": min(1.0, confidence),
+                    "id": obs.get("id"),
+                })
+
+        # Одно наблюдение не должно усиливаться повторным попаданием из
+        # двух поисковых выборок; оставляем по одному факту на субъекта.
+        unique = {}
+        for obs in valid:
+            key = (obs["source"].casefold(), obs["relation"], obs["target"].casefold())
+            previous = unique.get(key)
+            if previous is None or obs["confidence"] > previous["confidence"]:
+                unique[key] = obs
+        valid = list(unique.values())
+        if len(valid) < 2:
             return None
 
-        predicate = predicates.pop()
-        subjects = [obs.get("source") for obs in observations if obs.get("source")]
-        if not subjects:
+        signatures = {(obs["relation"], obs["target"].casefold()) for obs in valid}
+        if len(signatures) != 1:
             return None
 
+        subjects_by_key = {}
+        for obs in valid:
+            subjects_by_key.setdefault(obs["source"].casefold(), obs)
+        if len(subjects_by_key) < 2:
+            return None
+        evidence = list(subjects_by_key.values())
+        subjects = [obs["source"] for obs in evidence]
+        relation, predicate_key = next(iter(signatures))
+        predicate = next(obs["target"] for obs in evidence
+                         if obs["target"].casefold() == predicate_key)
+
+        # Общий класс нельзя просто принять на веру: каждый субъект должен
+        # иметь подтверждённую связь IS_A с этим классом.
         if target_class is None:
             target_class = self._find_common_class(subjects)
-        if not target_class:
+        if not target_class or not self._all_belong_to(subjects, target_class):
             return None
 
-        confidence = min(0.9, 0.5 + (len(observations) * 0.05))
-
+        weakest_evidence = min(obs["confidence"] for obs in evidence)
+        confidence = min(0.75, weakest_evidence * (0.75 + 0.05 * len(evidence)))
         conclusion = {
             "source": target_class,
             "target": predicate,
-            "relation": "induced",
+            "relation": relation,
             "quantifier": "some",
-            "confidence": confidence,
+            "confidence": round(confidence, 3),
             "certainty_type": self.CERTAINTY_TYPES["INDUCTIVE"],
             "provenance": {
                 "engine": "inference_engine",
                 "method": "induction",
-                "sample_size": len(observations),
-                "parents": [obs.get("id") for obs in observations if obs.get("id")],
-                "subjects": subjects[:5],
+                "sample_size": len(evidence),
+                "parents": [obs["id"] for obs in evidence if obs.get("id") is not None],
+                "subjects": subjects,
+                "scope": "observed_subset",
             },
             "context_flags": {"hypothesis": True, "cycle_checked": True},
         }
 
-        if self._is_trivial(conclusion) or self._edge_exists(conclusion) or self._creates_cycle(conclusion):
+        if (self._is_trivial(conclusion) or self._edge_exists(conclusion)
+                or self._creates_cycle(conclusion)):
             return None
         if self.guardian and not self.guardian.stage_a_filter(conclusion):
             return None
         return conclusion
 
     def _find_common_class(self, subjects: List[str]) -> Optional[str]:
+        if not subjects:
+            return None
         for subject in subjects:
-            row = self.db.fetchone(
-                "SELECT target_node_id FROM graph_edges WHERE source_node_id = ? AND relation_type = 'IS_A' LIMIT 1",
+            rows = self.db.fetchall(
+                "SELECT target_node_id FROM graph_edges "
+                "WHERE source_node_id = ? AND UPPER(relation_type) = 'IS_A' "
+                "AND confidence_score >= 0.5 "
+                "AND (status IS NULL OR status NOT IN ('rejected', 'outdated'))",
                 (subject,)
             )
-            if row:
-                class_name = row[0]
-                if all(
-                    self.db.fetchone(
-                        "SELECT 1 FROM graph_edges WHERE source_node_id = ? AND target_node_id = ? AND relation_type = 'IS_A'",
-                        (s, class_name)
-                    )
-                    for s in subjects
-                ):
+            for (class_name,) in rows:
+                if self._all_belong_to(subjects, class_name):
                     return class_name
         return None
+
+    def _all_belong_to(self, subjects: List[str], target_class: str) -> bool:
+        if not subjects or not target_class:
+            return False
+        for subject in subjects:
+            row = self.db.fetchone(
+                "SELECT 1 FROM graph_edges "
+                "WHERE source_node_id = ? AND target_node_id = ? "
+                "AND UPPER(relation_type) = 'IS_A' "
+                "AND confidence_score >= 0.5 "
+                "AND (status IS NULL OR status NOT IN ('rejected', 'outdated')) "
+                "LIMIT 1",
+                (subject, target_class)
+            )
+            if row is None:
+                return False
+        return True
 
     # ── Аналогия ─────────────────────────────────────────────────
     def analogize(self, source_obj: str, target_obj: str) -> List[dict]:
