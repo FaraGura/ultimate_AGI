@@ -269,6 +269,12 @@ class EchoCore:
                 )
         except Exception as e:
             self.logger.debug(f"[Непрерывность] отметка запуска не сохранена: {e}")
+        try:
+            self.self_model.record_self_state_observation(
+                source="session_start", force_boundary=True
+            )
+        except Exception as e:
+            self.logger.debug(f"[Самомодель] снимок начала сессии не сохранён: {e}")
         self.understanding = Understanding(self)
         try:
             seeded = innate_knowledge.seed(self)
@@ -1620,6 +1626,9 @@ class EchoCore:
                     episode_id=episode_id,
                     source="dialogue_episode",
                     confidence=1.0,
+                )
+                self_model.record_self_state_observation(
+                    source="dialogue_episode", episode_id=episode_id
                 )
             except Exception as e:
                 self.logger.debug(f"Автобиографический индекс не обновлён ({e})")
