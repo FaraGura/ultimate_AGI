@@ -26,6 +26,7 @@ from mind.consequences import Reliability, decide, percent
 from mind.deliberation import Deliberation
 from mind.planner import Planner
 from mind.discourse import DiscourseRelation
+from speech.utterance_plan import build_utterance_plan
 
 TAG_RE = re.compile(r"^\s*\[[^\]]{1,20}\]\s*")
 
@@ -699,10 +700,21 @@ class Mind:
             return reply
         u = self.u
         thought = plan.get("response_thought") or {}
+        utterance_plan = build_utterance_plan(thought, strategy)
+        plan["utterance_plan"] = utterance_plan
+        if self.current is not None:
+            self.current.decision["utterance_plan"] = {
+                "version": utterance_plan["version"],
+                "unit_kinds": [item["kind"] for item in utterance_plan["units"]],
+                "source": utterance_plan["source"],
+            }
         if frame is None or not thought.get("can_compose"):
             return reply
         # Не подменяю согласие автоматическим подтверждением.
-        disagreements = thought.get("disagreements") or []
+        disagreements = [
+            item["content"] for item in utterance_plan["units"]
+            if item["kind"] == "disagreement"
+        ]
         if disagreements:
             item = disagreements[0]
             try:
@@ -725,7 +737,10 @@ class Mind:
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение несогласия: {exc}")
         # Новое следствие выражается отдельно от пересказа исходной фразы.
-        conclusions = thought.get("derived_conclusions") or []
+        conclusions = [
+            item["content"] for item in utterance_plan["units"]
+            if item["kind"] == "inference"
+        ]
         if conclusions:
             item = conclusions[0]
             try:
@@ -763,8 +778,9 @@ class Mind:
         try:
             props = u.sem.props(frame)
             allowed = {
-                (item.get("subject"), item.get("relation"), item.get("target"))
-                for item in thought.get("propositions", [])
+                (item["subject"], item["relation"], item["target"])
+                for item in utterance_plan["units"]
+                if item["kind"] == "proposition"
             }
             rendered = []
             for prop in props or []:
