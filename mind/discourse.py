@@ -55,7 +55,7 @@ class DiscourseRelation:
         """
         answer_parts = [
             part.strip() for part in re.split(
-                r"(?<=[.!?])\\s+", _strip_tag(answer_text or "")
+                r"(?<=[.!?])\s+", _strip_tag(answer_text or "")
             ) if part.strip()
         ]
         answer_frames = [
@@ -132,6 +132,93 @@ class DiscourseRelation:
             "target_groups": target_groups,
             "answer_predicates": sorted(answer_predicates),
             "answer_anchors": sorted(answer_anchors)[:12],
+            "truth_assessed": False,
+        }
+
+    def compare_sleep_hypotheses(self, evidence, user_explanation="") -> Dict:
+        """Сохраняет конкурирующие варианты и показывает их связь с эпизодами.
+
+        Разные значения не объявляются логическим противоречием: они могут
+        описывать разные условия. Частота отражает число эпизодов, не истинность.
+        """
+        groups = {}
+        for item in evidence or []:
+            if not isinstance(item, dict):
+                continue
+            target = str(item.get("object") or "").strip()
+            if not target:
+                continue
+            entry = groups.setdefault(target, {
+                "target": target,
+                "supporting_observations": [],
+            })
+            observation_id = item.get("observation_id")
+            if observation_id is not None and observation_id not in entry["supporting_observations"]:
+                entry["supporting_observations"].append(observation_id)
+
+        hypotheses = []
+        for target, entry in groups.items():
+            target_frame = self.parser.parse(target)
+            target_anchors = self._anchors(target_frame)
+            context_links = []
+            for item in evidence or []:
+                if not isinstance(item, dict):
+                    continue
+                source = str(item.get("source_text") or "")
+                source_frame = self.parser.parse(source) if source else None
+                shared = sorted(target_anchors & self._anchors(source_frame))
+                if shared:
+                    context_links.append({
+                        "observation_id": item.get("observation_id"),
+                        "shared_concepts": shared[:8],
+                        "source_predicate": str(
+                            getattr(source_frame, "pred", "") or ""
+                        ) if source_frame is not None else "",
+                    })
+            hypotheses.append({
+                "kind": "observed_target",
+                "target": target,
+                "support_count": len(entry["supporting_observations"]),
+                "supporting_observations": entry["supporting_observations"],
+                "context_links": context_links,
+                "status": "candidate_unresolved",
+                "truth_assessed": False,
+            })
+
+        explanation = str(user_explanation or "").strip()
+        explanation_frame = self.parser.parse(explanation) if explanation else None
+        explanation_anchors = self._anchors(explanation_frame)
+        explanation_links = []
+        if explanation_frame is not None and self._has_content(explanation_frame):
+            for item in evidence or []:
+                if not isinstance(item, dict):
+                    continue
+                source = str(item.get("source_text") or "")
+                target = str(item.get("object") or "")
+                source_frame = self.parser.parse(source) if source else None
+                target_frame = self.parser.parse(target) if target else None
+                shared = explanation_anchors & (
+                    self._anchors(source_frame) | self._anchors(target_frame)
+                )
+                if shared:
+                    explanation_links.append({
+                        "observation_id": item.get("observation_id"),
+                        "shared_concepts": sorted(shared)[:8],
+                    })
+
+        hypotheses.sort(
+            key=lambda item: (-item["support_count"], item["target"].casefold())
+        )
+        return {
+            "hypotheses": hypotheses,
+            "user_explanation": {
+                "text": explanation[:1200],
+                "linked_observations": explanation_links,
+                "status": "contextual_input_not_verified",
+            } if explanation else None,
+            "comparison_basis": "semantic_anchor_overlap_and_episode_provenance",
+            "different_targets_are_not_automatically_contradictions": True,
+            "frequency_is_not_truth": True,
             "truth_assessed": False,
         }
 
