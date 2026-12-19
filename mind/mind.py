@@ -597,7 +597,7 @@ class Mind:
         strategy = plan.get("strategy")
         generic_ack = strip_tag(reply).strip().casefold().rstrip(".!?… ")
         is_generic_ack = generic_ack in {"поняла", "понятно"}
-        if strategy not in ("continue", "align", "answer", "acknowledge"):
+        if strategy not in ("continue", "align", "answer", "acknowledge", "ask"):
             return reply
         u = self.u
         thought = plan.get("response_thought") or {}
@@ -713,6 +713,22 @@ class Mind:
                 candidates = []
                 for link in thought.get("memory_links", []):
                     kind = link.get("kind")
+                    if kind == "curiosity_interest":
+                        if link.get("status") != "open" or link.get("is_conclusion"):
+                            continue
+                        evidence_terms = set(self._words(link.get("anchor", "")))
+                        for evidence in link.get("evidence", []):
+                            if isinstance(evidence, dict):
+                                evidence_terms.update(self._words(evidence.get("source", "")))
+                                evidence_terms.update(self._words(evidence.get("target", "")))
+                        overlap = current_terms & evidence_terms
+                        try:
+                            interest_score = float(link.get("interest_score", 0.0))
+                        except (TypeError, ValueError):
+                            interest_score = 0.0
+                        if overlap and interest_score >= 0.62 and link.get("question"):
+                            candidates.append((interest_score, len(overlap), 0.0, link))
+                        continue
                     if kind == "sleep_focus":
                         if link.get("status") != "open_sleep_question" or link.get("is_conclusion"):
                             continue
@@ -753,6 +769,19 @@ class Mind:
                         reverse=True,
                     )
                     selected = candidates[0][3]
+                    if selected.get("kind") == "curiosity_interest":
+                        curiosity = getattr(self.core, "curiosity_engine", None)
+                        if curiosity is not None:
+                            curiosity.mark_interest_asked(selected.get("interest_key"))
+                        applied = {
+                            "applied_strategy": strategy,
+                            "response_act": "autonomous_curiosity_question",
+                            "response_curiosity_interest": selected,
+                        }
+                        plan.update(applied)
+                        if self.current is not None:
+                            self.current.decision.update(applied)
+                        return f"{statement[:1].upper() + statement[1:]}. {selected['question']}"
                     if selected.get("kind") == "sleep_focus":
                         evidence = selected.get("evidence") or []
                         examples = list(dict.fromkeys(
