@@ -800,6 +800,52 @@ class ShadowLearning:
         )
         return True
 
+    def analyze_sleep_focus_reply(self, focus_key, action_id, analysis):
+        """Прикрепляет структурный разбор к конкретному ответу человека."""
+        row = self.db.fetchone(
+            "SELECT user_responses_json FROM shadow_sleep_focus WHERE focus_key=?",
+            (str(focus_key or ""),),
+        )
+        if not row:
+            return False
+        try:
+            responses = json.loads(row[0] or "[]")
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(responses, list):
+            return False
+        found = False
+        for item in reversed(responses):
+            if isinstance(item, dict) and item.get("action_id") == str(action_id):
+                item["analysis"] = self._json_safe(analysis or {})
+                item["status"] = "analyzed_pending"
+                item["analyzed_at"] = time.time()
+                found = True
+                break
+        if not found:
+            return False
+        self.db.execute(
+            "UPDATE shadow_sleep_focus SET user_responses_json=?, last_reviewed=? WHERE focus_key=?",
+            (json.dumps(responses[-30:], ensure_ascii=False), time.time(), str(focus_key)),
+        )
+        return True
+
+    def set_sleep_focus_followup(self, focus_key, question_text):
+        """Сохраняет уточняющий вопрос, не закрывая исходную исследовательскую тему."""
+        question = str(question_text or "").strip()
+        if not question:
+            return False
+        question_id = uuid.uuid4().hex
+        now = time.time()
+        self.db.execute(
+            """UPDATE shadow_sleep_focus
+               SET pending_question_id=?, pending_question_text=?,
+                   last_asked=?, ask_count=ask_count+1, status='open'
+               WHERE focus_key=?""",
+            (question_id, question[:2000], now, str(focus_key or "")),
+        )
+        return True
+
     def recent_sleep_focus(self, limit=50, status="open"):
         """Возвращает сохранённые вопросы сна вместе с исходными свидетельствами."""
         try:
