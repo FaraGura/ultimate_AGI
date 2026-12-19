@@ -918,6 +918,15 @@ class Deliberation:
                     for item in (focus.get("evidence") or [])[:6]
                     if isinstance(item, dict)
                 ],
+                "user_responses": [
+                    {
+                        "text": str(item.get("text") or "")[:1000],
+                        "status": str(item.get("status") or "pending_reflection"),
+                        "received_at": item.get("received_at"),
+                    }
+                    for item in (focus.get("user_responses") or [])[-5:]
+                    if isinstance(item, dict)
+                ],
                 "matched_terms": list(focus.get("matched_terms") or [])[:8],
                 "relevance": round(max(0.0, min(1.0, float(focus.get("relevance", 0.0)))), 3),
                 "status": "open_sleep_question",
