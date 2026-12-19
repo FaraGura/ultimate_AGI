@@ -88,6 +88,26 @@ class Semantics:
                 return h[0].upper()
         return None
 
+    def semantic_kind(self, predicate: str) -> Optional[str]:
+        """Resolve a predicate's semantic class through learned memory relations.
+
+        A verb is not classified by its spelling. Its EXPRESSES/MEANS meaning
+        is resolved first; IS_A ancestry then supplies broader ontology classes.
+        """
+        meaning = self.expresses(predicate)
+        if not meaning:
+            return None
+        key = normalize(meaning)
+        if key == "cognitive_comprehension":
+            return "COGNITIVE_COMPREHENSION"
+        try:
+            for ancestor, _path in self.u.ancestors(meaning, depth=4):
+                if normalize(ancestor) == "cognitive_comprehension":
+                    return "COGNITIVE_COMPREHENSION"
+        except Exception:
+            return None
+        return None
+
     def _names(self):
         p = self.u.persons
         return {x["name"] for x in p.all() if x.get("name")} if p else set()
