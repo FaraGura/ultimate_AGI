@@ -275,17 +275,27 @@ class DiscourseRelation:
             if not source or not relation or not target:
                 continue
             try:
-                same_source = awareness._lemma_key(source) == awareness._lemma_key(concept)
+                concept_key = awareness._lemma_key(concept)
+                source_key = awareness._lemma_key(source)
+                target_key = awareness._lemma_key(target)
             except Exception:
-                same_source = source.casefold() == concept.casefold()
-            if not same_source:
+                concept_key = (concept.casefold(),)
+                source_key = (source.casefold(),)
+                target_key = (target.casefold(),)
+            if source_key == concept_key:
+                direction, value = "outgoing", target
+            elif target_key == concept_key:
+                # Входящие связи тоже описывают понятие: например, общую
+                # категорию или воздействие, направленное на него.
+                direction, value = "incoming", source
+            else:
                 continue
             negative = relation.startswith("NOT_")
             base_relation = relation[4:] if negative else relation
             if not base_relation:
                 continue
-            profile.setdefault(base_relation, []).append({
-                "value": target,
+            profile.setdefault((direction, base_relation), []).append({
+                "value": value,
                 "polarity": "negative" if negative else "positive",
                 "confidence": fact.get("confidence"),
                 "provenance": fact.get("provenance"),
@@ -294,13 +304,13 @@ class DiscourseRelation:
 
     @classmethod
     def _shared_relation_features(cls, awareness, left, right):
-        """Находит общие типы отношений и сохраняет различающиеся значения."""
+        """Сопоставляет входящие и исходящие отношения, не смешивая их направление."""
         left_profile = cls._relation_profile(awareness, left)
         right_profile = cls._relation_profile(awareness, right)
         shared = []
-        for relation in sorted(set(left_profile) & set(right_profile)):
-            left_values = left_profile[relation]
-            right_values = right_profile[relation]
+        for direction, relation in sorted(set(left_profile) & set(right_profile)):
+            left_values = left_profile[(direction, relation)]
+            right_values = right_profile[(direction, relation)]
             for polarity in ("positive", "negative"):
                 left_items = [item for item in left_values if item["polarity"] == polarity]
                 right_items = [item for item in right_values if item["polarity"] == polarity]
@@ -309,6 +319,7 @@ class DiscourseRelation:
                 left_targets = list(dict.fromkeys(item["value"] for item in left_items))
                 right_targets = list(dict.fromkeys(item["value"] for item in right_items))
                 shared.append({
+                    "direction": direction,
                     "relation": relation,
                     "polarity": polarity,
                     "left_values": left_targets,
@@ -537,7 +548,10 @@ class DiscourseRelation:
                     continue
                 target_category = target_common["term"] if target_common else None
                 feature_signature = tuple(
-                    sorted((item["relation"], item["polarity"]) for item in target_features)
+                    sorted(
+                        (item.get("direction", "outgoing"), item["relation"], item["polarity"])
+                        for item in target_features
+                    )
                 )
                 model_key = (
                     subject_common["term"].casefold(),
