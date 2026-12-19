@@ -37,7 +37,8 @@ def build_utterance_plan(thought: Dict[str, Any], strategy: str = "") -> Dict[st
         target = str(item.get("target") or "").strip()
         if not subject or not relation or not target:
             continue
-        key = (subject.casefold(), relation.casefold(), target.casefold())
+        negated = bool(item.get("negated", False))
+        key = (subject.casefold(), relation.casefold(), target.casefold(), negated)
         if key in seen:
             continue
         seen.add(key)
@@ -47,6 +48,8 @@ def build_utterance_plan(thought: Dict[str, Any], strategy: str = "") -> Dict[st
                 "subject": subject,
                 "relation": relation,
                 "target": target,
+                "negated": negated,
+                "source": str(item.get("source") or "response_thought"),
             },
             "origin": "response_thought",
         })
