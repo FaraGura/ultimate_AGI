@@ -48,6 +48,74 @@ class DiscourseRelation:
             or getattr(frame, "obj", None)
         )
 
+    def analyze_sleep_answer(self, question_text: str, answer_text: str, evidence) -> Dict:
+        """Сопоставляет ответ человека с исходными эпизодами, не оценивая его как истину.
+
+        Результат описывает структурные совпадения и пробелы, а не достоверность.
+        """
+        answer = self.parser.parse(_strip_tag(answer_text or ""))
+        if answer is None or not self._has_content(answer):
+            return {
+                "status": "insufficient_structure",
+                "matched_observations": [],
+                "matched_concepts": [],
+                "unmatched_evidence": [],
+            }
+        answer_anchors = self._anchors(answer)
+        answer_predicate = str(getattr(answer, "pred", "") or "").casefold()
+        matched = []
+        unmatched = []
+        target_groups = {}
+        for item in evidence or []:
+            if not isinstance(item, dict):
+                continue
+            observation_id = item.get("observation_id")
+            source_text = str(item.get("source_text") or "")
+            object_text = str(item.get("object") or "")
+            source_frame = self.parser.parse(source_text) if source_text else None
+            object_frame = self.parser.parse(object_text) if object_text else None
+            source_anchors = self._anchors(source_frame)
+            object_anchors = self._anchors(object_frame)
+            overlap = answer_anchors & (source_anchors | object_anchors)
+            predicate_match = bool(
+                answer_predicate
+                and source_frame is not None
+                and answer_predicate == str(getattr(source_frame, "pred", "") or "").casefold()
+            )
+            if overlap or predicate_match:
+                matched.append({
+                    "observation_id": observation_id,
+                    "shared_concepts": sorted(overlap)[:8],
+                    "predicate_match": predicate_match,
+                })
+                target = object_text.strip()
+                if target:
+                    target_groups.setdefault(target, []).append(observation_id)
+            else:
+                unmatched.append(observation_id)
+
+        matched_ids = [item["observation_id"] for item in matched
+                       if item.get("observation_id") is not None]
+        matched_concepts = sorted({
+            concept for item in matched for concept in item.get("shared_concepts", [])
+        })
+        if not matched:
+            status = "insufficient_link"
+        elif len(target_groups) > 1:
+            status = "multiple_contexts"
+        else:
+            status = "partial_alignment"
+        return {
+            "status": status,
+            "matched_observations": matched_ids,
+            "matched_concepts": matched_concepts,
+            "unmatched_evidence": [value for value in unmatched if value is not None],
+            "target_groups": target_groups,
+            "answer_predicate": answer_predicate,
+            "answer_anchors": sorted(answer_anchors)[:12],
+            "truth_assessed": False,
+        }
+
     def match(self, previous_echo_reply: str, user_reply: str) -> Optional[Dict]:
         """Возвращает структурную связь; не выводит согласие из короткой частицы."""
         if not previous_echo_reply or not user_reply:
