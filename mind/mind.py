@@ -212,6 +212,43 @@ class Mind:
         words = self._words(text)
         frame = self._frame(text)
 
+        # Ответ на вопрос о собственном повторяющемся выборе.
+        # Сохраняю его как свидетельство для размышления, не как установленную истину.
+        self_model = getattr(self.core, "self_model", None)
+        if self_model is not None and self.current is not None:
+            try:
+                pending_self_question = self_model.pending_self_history_question()
+                if pending_self_question and pending_self_question.get("text"):
+                    relation = self.discourse.match(
+                        pending_self_question["text"], text
+                    )
+                    if relation is not None and relation.get("relation") != "possible_answer":
+                        stored = self_model.record_self_history_reply(
+                            pending_self_question.get("question_id"),
+                            text,
+                            relation,
+                        )
+                        if stored:
+                            self.current.decision = self.current.decision or {}
+                            self.current.decision["self_history_user_reply"] = {
+                                "question_id": pending_self_question.get("question_id"),
+                                "pattern_key": pending_self_question.get("pattern_key"),
+                                "relation": dict(relation),
+                                "status": "pending_reflection",
+                                "truth_assessed": False,
+                                "origin": "self_generated_question",
+                            }
+                            self.current.thoughts.append(
+                                "Получила ответ на вопрос о собственном повторяющемся выборе. "
+                                "Сохранила его вместе с вопросом и происхождением; "
+                                "это свидетельство для сопоставления с моими эпизодами, "
+                                "а не обязательная истина."
+                            )
+            except Exception as exc:
+                self.core.logger.debug(
+                    f"[Самомодель] ответ на вопрос о собственном опыте не сохранён: {exc}"
+                )
+
         # Отдельно проверяю ответ на вопрос, который Эхо задала сама
         # через инициативу. Он может прийти спустя много ходов или после
         # перезапуска, поэтому не полагаюсь только на последний элемент Mind.log.
