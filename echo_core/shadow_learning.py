@@ -112,6 +112,7 @@ class ShadowLearning:
             "last_reviewed": "REAL",
             "resolution_basis": "TEXT NOT NULL DEFAULT ''",
             "resolved_at": "REAL",
+            "user_responses_json": "TEXT NOT NULL DEFAULT '[]'",
         }
         for name, definition in focus_migrations.items():
             if name not in focus_columns:
@@ -637,6 +638,48 @@ class ShadowLearning:
         )
         return True
 
+    def record_sleep_focus_reply(
+        self, focus_key, action_id, reply_text, discourse_relation
+    ):
+        """Привязывает содержательный ответ собеседника к заданному вопросу сна.
+
+        Ответ хранится отдельно от исходных наблюдений: он важен для разбора,
+        но не превращается автоматически в подтверждённый факт.
+        """
+        focus_key = str(focus_key or "")
+        action_id = str(action_id or "")
+        reply_text = str(reply_text or "").strip()
+        if not focus_key or not action_id or not reply_text:
+            return False
+        row = self.db.fetchone(
+            "SELECT user_responses_json FROM shadow_sleep_focus WHERE focus_key=?",
+            (focus_key,),
+        )
+        if not row:
+            return False
+        try:
+            responses = json.loads(row[0] or "[]")
+        except (TypeError, ValueError):
+            responses = []
+        if not isinstance(responses, list):
+            responses = []
+        if any(isinstance(item, dict) and item.get("action_id") == action_id
+               for item in responses):
+            return True
+        responses.append({
+            "action_id": action_id,
+            "text": reply_text[:2000],
+            "discourse_relation": self._json_safe(discourse_relation or {}),
+            "received_at": time.time(),
+            "status": "pending_reflection",
+        })
+        self.db.execute(
+            """UPDATE shadow_sleep_focus SET user_responses_json=?
+               WHERE focus_key=?""",
+            (json.dumps(responses[-30:], ensure_ascii=False), focus_key),
+        )
+        return True
+
     def recent_sleep_focus(self, limit=50, status="open"):
         """Возвращает сохранённые вопросы сна вместе с исходными свидетельствами."""
         try:
@@ -647,7 +690,8 @@ class ShadowLearning:
             rows = self.db.fetchall(
                 """SELECT focus_key, subject, relation, focus_type, evidence_json,
                           evidence_count, status, first_seen, last_seen,
-                          review_count, last_reviewed, resolution_basis, resolved_at
+                          review_count, last_reviewed, resolution_basis, resolved_at,
+                          user_responses_json
                    FROM shadow_sleep_focus WHERE status=?
                    ORDER BY last_seen DESC LIMIT ?""",
                 (str(status), limit),
@@ -656,7 +700,8 @@ class ShadowLearning:
             rows = self.db.fetchall(
                 """SELECT focus_key, subject, relation, focus_type, evidence_json,
                           evidence_count, status, first_seen, last_seen,
-                          review_count, last_reviewed, resolution_basis, resolved_at
+                          review_count, last_reviewed, resolution_basis, resolved_at,
+                          user_responses_json
                    FROM shadow_sleep_focus ORDER BY last_seen DESC LIMIT ?""",
                 (limit,),
             )
@@ -666,12 +711,17 @@ class ShadowLearning:
                 evidence = json.loads(row[4] or "[]")
             except (TypeError, ValueError):
                 evidence = []
+            try:
+                user_responses = json.loads(row[13] or "[]")
+            except (TypeError, ValueError):
+                user_responses = []
             result.append({
                 "focus_key": row[0], "subject": row[1], "relation": row[2],
                 "type": row[3], "evidence": evidence, "evidence_count": row[5],
                 "status": row[6], "first_seen": row[7], "last_seen": row[8],
                 "review_count": row[9], "last_reviewed": row[10],
                 "resolution_basis": row[11], "resolved_at": row[12],
+                "user_responses": user_responses if isinstance(user_responses, list) else [],
             })
         return result
 
