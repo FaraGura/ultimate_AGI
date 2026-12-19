@@ -500,6 +500,21 @@ class ShadowLearning:
                            THEN NULL
                            ELSE shadow_sleep_focus.resolved_at
                        END,
+                       pending_question_id=CASE
+                           WHEN shadow_sleep_focus.evidence_json<>excluded.evidence_json
+                           THEN ''
+                           ELSE shadow_sleep_focus.pending_question_id
+                       END,
+                       pending_question_text=CASE
+                           WHEN shadow_sleep_focus.evidence_json<>excluded.evidence_json
+                           THEN ''
+                           ELSE shadow_sleep_focus.pending_question_text
+                       END,
+                       last_asked=CASE
+                           WHEN shadow_sleep_focus.evidence_json<>excluded.evidence_json
+                           THEN NULL
+                           ELSE shadow_sleep_focus.last_asked
+                       END,
                        last_seen=excluded.last_seen""",
                 (
                     focus_key, group["subject"], group["relation"], focus_type,
