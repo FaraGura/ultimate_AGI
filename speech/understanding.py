@@ -744,6 +744,13 @@ class Understanding:
         # Не превращаем «я бы пошёл» или «это могло бы случиться» в факт;
         # реплика остаётся в эпизоде разговора для последующего уточнения.
         if getattr(f, "mood", "indicative") == "conditional" and f.act not in ("question", "command"):
+            expression = sem.operator_expression(f)
+            if mind is not None and mind.current is not None:
+                mind.current.decision["operator_expression"] = expression
+                mind.current.thoughts.append(
+                    "Условное высказывание сохранено как структура с областями действия операторов, "
+                    "а не как подтверждённый факт."
+                )
             self.core._note("dialogue", detail="conditional_statement")
             return None
         if f.act in ("question", "command"):
