@@ -51,6 +51,54 @@ class TemporalReasoner:
                 return None
         return _NUMBER_WORDS.get(self._lemma(token))
 
+    def _relative_expression_span(self, text):
+        """Locate the relative duration phrase using the same morphology as parse()."""
+        matches = list(_TOKEN.finditer(str(text or "")))
+        tokens = [m.group(0).lower() for m in matches]
+        lemmas = [self._lemma(token) for token in tokens]
+        for index, lemma in enumerate(lemmas):
+            if lemma not in _UNIT_SECONDS and tokens[index] not in ("полчаса", "полминуты"):
+                continue
+            start_index = index
+            if index > 0 and self._number(tokens[index - 1]) is not None:
+                start_index = index - 1
+            if start_index > 0 and lemmas[start_index - 1] in ("через", "назад", "тому"):
+                start_index -= 1
+            return matches[start_index].start(), matches[index].end()
+        return None
+
+    def schedule_reminder_request(self, text, frame):
+        """Convert an explicit 'напомнить' command into a durable reminder.
+
+        The command verb establishes intent; the temporal parser supplies the
+        due instant. Ambiguous or non-future time expressions are not scheduled.
+        """
+        if not frame or getattr(frame, "act", "") != "command":
+            return None
+        if getattr(frame, "pred", "") != "напомнить":
+            return None
+        temporal = self.parse(text)
+        if not temporal or temporal.get("direction") != "future":
+            return None
+        span = self._relative_expression_span(text)
+        if not span:
+            return None
+        start, end = span
+        remainder = str(text or "")[:start] + " " + str(text or "")[end:]
+        command_word = str(getattr(frame, "pred_word", "") or "").strip()
+        if command_word:
+            remainder = re.sub(
+                r"^\\s*" + re.escape(command_word) + r"\\b",
+                "", remainder, count=1, flags=re.IGNORECASE,
+            )
+        description = re.sub(r"^[\\s,.:;—-]+|[\\s,.:;!?—-]+$", "", remainder)
+        description = re.sub(r"\\s+", " ", description).strip()
+        if not description:
+            return None
+        return self.time_sense.schedule_reminder(
+            description, remind_at=temporal.get("anchor_utc"), source="spoken_reminder"
+        )
+
     def parse(self, text, reference=None):
         """Return a normalized interval/anchor, or None when no clear time is stated.
 
