@@ -35,9 +35,27 @@ class CuriosityEngine:
                 first_seen REAL NOT NULL,
                 last_seen REAL NOT NULL,
                 asked_at REAL,
-                ask_count INTEGER NOT NULL DEFAULT 0
+                ask_count INTEGER NOT NULL DEFAULT 0,
+                user_reply TEXT,
+                reply_relation_json TEXT,
+                replied_at REAL,
+                reply_status TEXT NOT NULL DEFAULT 'unanswered'
             )"""
         )
+        # Безопасная миграция уже существующей таблицы.
+        columns = {
+            row[1] for row in self.db.fetchall("PRAGMA table_info(curiosity_interests)")
+        }
+        for name, definition in (
+            ("user_reply", "TEXT"),
+            ("reply_relation_json", "TEXT"),
+            ("replied_at", "REAL"),
+            ("reply_status", "TEXT NOT NULL DEFAULT 'unanswered'"),
+        ):
+            if name not in columns:
+                self.db.execute(
+                    f"ALTER TABLE curiosity_interests ADD COLUMN {name} {definition}"
+                )
         self.db.execute(
             "CREATE INDEX IF NOT EXISTS idx_curiosity_open "
             "ON curiosity_interests(status, interest_score, last_seen)"
@@ -201,6 +219,29 @@ class CuriosityEngine:
             (time.time(), str(interest_key)),
         )
         return True
+
+    def record_interest_reply(self, interest_key, reply_text, discourse_relation):
+        """Связывает ответ собеседника с тем исследовательским вопросом, который его вызвал."""
+        if not interest_key or not reply_text or not str(reply_text).strip():
+            return False
+        self.db.execute(
+            """UPDATE curiosity_interests
+               SET user_reply = ?, reply_relation_json = ?, replied_at = ?,
+                   reply_status = 'pending_reflection'
+               WHERE interest_key = ? AND asked_at IS NOT NULL
+                 AND reply_status = 'unanswered'""",
+            (
+                str(reply_text).strip()[:4000],
+                json.dumps(discourse_relation or {}, ensure_ascii=False),
+                time.time(),
+                str(interest_key),
+            ),
+        )
+        row = self.db.fetchone(
+            "SELECT reply_status FROM curiosity_interests WHERE interest_key = ?",
+            (str(interest_key),),
+        )
+        return bool(row and row[0] == "pending_reflection")
 
     def analyse_and_ask(self, user_text: str, response_text: str = ""):
         """Совместимость со старым API; лексический опрос отключён.
