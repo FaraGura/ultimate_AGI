@@ -556,10 +556,6 @@ class Understanding:
         sentences = [s.strip() for s in re.split(r"(?<=[.!?;])\s+", t) if s.strip()]
         sentence_entries = []
         for sentence in sentences:
-            try:
-                sentence_act = classifier.classify(sentence)
-            except Exception:
-                sentence_act = "UNKNOWN"
             suffix = sentence[-1] if sentence[-1:] in ".!?;" else ""
             body = sentence[:-1] if suffix else sentence
             # Запятая после вводного маркера вероятности не начинает новое
@@ -571,12 +567,22 @@ class Understanding:
             )
             body_for_split = body
             if marker_match:
-                # Переносим оператор к началу только внутренней строки разбора.
-                # Это сохраняет его область действия и для «Он, вероятно, ушёл».
-                before = body[:marker_match.start()].strip(" ,—:\t")
-                marker = marker_match.group(0)
-                after = body[marker_match.end():].strip(" ,—:\t")
-                body_for_split = " ".join(part for part in (marker, before, after) if part)
+                # Начальный оператор относится ко всему предложению.
+                # Вставка между двумя запятыми — вводная конструкция.
+                # Маркер после запятой без закрывающей запятой может начинать
+                # новую часть мысли: не переносим его через границу частей.
+                before_raw = body[:marker_match.start()]
+                after_raw = body[marker_match.end():]
+                is_leading = not before_raw.strip()
+                is_parenthetical = (
+                    before_raw.rstrip().endswith(",")
+                    and after_raw.lstrip().startswith(",")
+                )
+                if is_leading or is_parenthetical:
+                    before = before_raw.strip(" ,—:\t")
+                    marker = marker_match.group(0)
+                    after = after_raw.strip(" ,—:\t")
+                    body_for_split = " ".join(part for part in (marker, before, after) if part)
             # Сначала проверяем, распознаёт ли грамматический парсер всё
             # предложение как одну конструкцию с вложенной частью. Если да,
             # не разрезаем её по запятой: иначе условие, цель или причина
@@ -591,7 +597,7 @@ class Understanding:
                         body_for_split,
                     ) if c.strip()
                 ]
-            sentence_entries.append((clauses, suffix, sentence_act))
+            sentence_entries.append((clauses, suffix))
         self._current_turn_act = "UNKNOWN"
         bare = low.rstrip(".!?, ")
         core = self.core
@@ -611,7 +617,7 @@ class Understanding:
         self._turn_neg = set()
 
         parts, consumed = [], set()
-        for sentence_index, (clauses, _suffix, _sentence_act) in enumerate(sentence_entries):
+        for sentence_index, (clauses, _suffix) in enumerate(sentence_entries):
             for clause_index, clause in enumerate(clauses):
                 gesture = self._social(clause)
                 if gesture:
@@ -625,7 +631,7 @@ class Understanding:
         frames = []
         discourse_focus = None
         discourse_cause = None
-        for sentence_index, (clauses, suffix, sentence_act) in enumerate(sentence_entries):
+        for sentence_index, (clauses, suffix) in enumerate(sentence_entries):
             # Запятые могут разделять части одного описания, а не независимые
             # утверждения. Разбираем их последовательно, сохраняя общий фокус.
             remaining = [
@@ -639,6 +645,13 @@ class Understanding:
                 clause_text = clause.strip()
                 if clause_index == len(remaining) - 1 and suffix:
                     clause_text += suffix
+                # Речевой акт определяется для самостоятельной части, а не
+                # наследуется от всего предложения. Иначе «Я купил книгу,
+                # возможно завтра пойду гулять» целиком становилось мнением.
+                try:
+                    frame_act = classifier.classify(clause_text)
+                except Exception:
+                    frame_act = "UNKNOWN"
                 # Сначала восстанавливаем местоимения из текущего контекста.
                 resolved_clause = self.resolve(clause_text, preferred_focus=discourse_focus)
                 # «Поэтому» — дискурсивный маркер вывода, а не часть
@@ -684,7 +697,7 @@ class Understanding:
                 if (parsed_frame.pred or parsed_frame.nominal or parsed_frame.nominal_properties
                         or parsed_frame.adjuncts or parsed_frame.wh
                         or parsed_frame.act in ("question", "command")):
-                    frames.append((parsed_frame, resolved_clause, sentence_act))
+                    frames.append((parsed_frame, resolved_clause, frame_act))
 
         replies, leftovers = [], []
         for fr, ct, frame_act in frames:
