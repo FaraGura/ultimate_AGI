@@ -770,6 +770,18 @@ class Understanding:
             detail = "conditional_statement" if conditional_statement else "nested_negation"
             self.core._note("dialogue", detail=detail)
             return None
+        if f.act == "command" and self.temporal_reasoner is not None:
+            try:
+                reminder = self.temporal_reasoner.schedule_reminder_request(text, f)
+                if reminder:
+                    self.core._note("temporal", detail="reminder_scheduled")
+                    due = reminder.get("due_at", "")
+                    return (
+                        f"Хорошо, напомню: {reminder['description']}. "
+                        f"Время напоминания: {due}."
+                    )
+            except Exception as exc:
+                self.core.logger.error(f"[Время] не удалось создать напоминание: {exc}")
         if f.act in ("question", "command"):
             r = sem.answer(f, text)
             if r is None and f.sub.get("condition") is not None and re.search(r"\b(значит|означает)\b", text.lower()):
