@@ -193,7 +193,7 @@ class Semantics:
             for item in negations:
                 if normalize(item.get("lemma") or "") != target:
                     continue
-                if parent is not None and normalize(item.get("scope_parent") or "") != normalize(parent):
+                if normalize(item.get("scope_parent") or "") != normalize(parent or ""):
                     continue
                 if scopes is not None and item.get("scope") not in scopes:
                     continue
