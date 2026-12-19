@@ -137,20 +137,40 @@ class PendingTeach:
                     if definition:
                         inferred = ("IS_A", definition)
 
-                if inferred and self._matches_concept(concept, concept):
+                parsed_props = [
+                    prop for prop in semantics.props(frame)
+                    if self._matches_concept(prop.s, concept) and prop.rel and prop.o
+                ]
+                saved = []
+                for prop in parsed_props:
+                    relation = ("NOT_" + prop.rel) if prop.neg and not prop.rel.startswith("NOT_") else prop.rel
+                    fact = self.core._learn_fact(
+                        prop.s, relation, prop.o, method="active_learning"
+                    )
+                    if fact:
+                        saved.append(fact)
+
+                if not saved and inferred:
                     relation, definition = inferred
                     fact = self.core._learn_fact(
                         concept, relation, definition, method="active_learning"
                     )
                     if fact:
-                        self._pending_concept = None
-                        self.core._last_statement = dict(fact)
-                        text = self.core._fact_to_text(fact)
-                        return self._continue_or_finish(
-                            user_text,
-                            f"[DUL] Я поняла: {text or f'«{concept}» — это {definition}'}.",
-                            taught={concept}
-                        )
+                        saved.append(fact)
+
+                if saved:
+                    self._pending_concept = None
+                    self.core._last_statement = dict(saved[0])
+                    text = "; ".join(
+                        self.core._fact_to_text(fact) or
+                        f"«{fact['source']}» — {fact['target']}"
+                        for fact in saved
+                    )
+                    return self._continue_or_finish(
+                        user_text,
+                        f"[DUL] Я поняла: {text}.",
+                        taught={concept} | {fact["source"] for fact in saved}
+                    )
         except Exception as e:
             self.core.logger.debug(f"[DUL] Не удалось разобрать контекстное определение: {e}")
 
