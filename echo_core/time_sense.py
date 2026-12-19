@@ -4,7 +4,7 @@ Separates calendar time, process-local monotonic duration, event time and
 recording time. This is infrastructure for temporal reasoning, not a claim
 that Echo subjectively experiences time.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import time
 
 
@@ -90,6 +90,22 @@ class TimeSense:
         self.db.execute(
             "CREATE INDEX IF NOT EXISTS idx_temporal_occurrence_lookup "
             "ON temporal_occurrences(subject, action, occurred_at_utc)"
+        )
+        # Напоминания — отдельные запланированные события, переживающие перезапуск.
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS temporal_reminders (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   description TEXT NOT NULL,
+                   due_at_utc TEXT NOT NULL,
+                   created_at_utc TEXT NOT NULL,
+                   source TEXT NOT NULL DEFAULT 'dialogue',
+                   status TEXT NOT NULL DEFAULT 'pending',
+                   delivered_at_utc TEXT
+               )"""
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_temporal_reminders_due "
+            "ON temporal_reminders(status, due_at_utc)"
         )
         # Additive migration: older point observations remain valid moments.
         for column, declaration in (
@@ -329,6 +345,88 @@ class TimeSense:
                 "occurred_until", "time_precision", "recorded_at", "source",
                 "confidence", "status", "source_text")
         return [dict(zip(keys, row)) for row in rows]
+
+    def schedule_reminder(self, description, delay_seconds=None, remind_at=None,
+                          source="dialogue"):
+        """Планирует долговременное напоминание по задержке или абсолютному времени."""
+        description = str(description or "").strip()
+        if not description:
+            return None
+        if remind_at:
+            due = _parse_utc(remind_at)
+        elif delay_seconds is not None:
+            try:
+                delay = float(delay_seconds)
+            except (TypeError, ValueError):
+                return None
+            if delay <= 0 or delay > 365 * 86400:
+                return None
+            due = _utc_now() + timedelta(seconds=delay)
+        else:
+            return None
+        if due is None:
+            return None
+        created = _utc_now()
+        cursor = self.db.execute(
+            """INSERT INTO temporal_reminders
+               (description, due_at_utc, created_at_utc, source, status)
+               VALUES (?, ?, ?, ?, 'pending')""",
+            (description[:1000], _iso(due), _iso(created), str(source or "unspecified")),
+        )
+        return {
+            "id": int(cursor.lastrowid),
+            "description": description[:1000],
+            "due_at": _iso(due),
+            "status": "pending",
+        }
+
+    def take_due_reminder(self):
+        """Возвращает и отмечает одно наступившее напоминание для выдачи в диалог."""
+        now = _iso(_utc_now())
+        row = self.db.fetchone(
+            """SELECT id, description, due_at_utc
+               FROM temporal_reminders
+               WHERE status = 'pending' AND due_at_utc <= ?
+               ORDER BY due_at_utc ASC, id ASC LIMIT 1""",
+            (now,),
+        )
+        if not row:
+            return None
+        delivered = _iso(_utc_now())
+        cursor = self.db.execute(
+            """UPDATE temporal_reminders
+               SET status = 'delivered', delivered_at_utc = ?
+               WHERE id = ? AND status = 'pending'""",
+            (delivered, int(row[0])),
+        )
+        if cursor.rowcount != 1:
+            return None
+        return {
+            "id": int(row[0]),
+            "description": str(row[1]),
+            "due_at": str(row[2]),
+            "delivered_at": delivered,
+            "status": "delivered",
+        }
+
+    def pending_reminders(self, limit=50):
+        """Возвращает ближайшие ещё не выданные напоминания."""
+        try:
+            limit = max(1, min(500, int(limit)))
+        except (TypeError, ValueError):
+            limit = 50
+        rows = self.db.fetchall(
+            """SELECT id, description, due_at_utc, created_at_utc, source
+               FROM temporal_reminders
+               WHERE status = 'pending'
+               ORDER BY due_at_utc ASC, id ASC LIMIT ?""",
+            (limit,),
+        )
+        return [
+            {"id": row[0], "description": row[1], "due_at": row[2],
+             "created_at": row[3], "source": row[4]}
+            for row in rows
+        ]
 
     def pending_hypotheses(self, limit=50):
         """Return future claims that still need an outcome check.
