@@ -326,9 +326,15 @@ class Mind:
         if sem is None:
             return False
         profile = sem.semantic_profile(frame.pred)
-        known_concepts = set(profile.get("concepts", []))
-        known_concepts.update(profile.get("ancestors", []))
-        if "cognitive_comprehension" not in known_concepts:
+        branches = list(profile.get("classifications", {}).values())
+        if not branches:
+            return False
+        # При нескольких известных значениях не выбираю удобное наугад:
+        # все доступные смысловые ветви должны подтверждать этот класс.
+        common_classes = set(branches[0])
+        for branch in branches[1:]:
+            common_classes.intersection_update(branch)
+        if "cognitive_comprehension" not in common_classes:
             return False
         predicate = normalize(frame.pred)
         return any(
