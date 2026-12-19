@@ -245,6 +245,8 @@ class Mind:
                                 evidence,
                                 user_explanation=text,
                                 awareness=getattr(self.core, "awareness", None),
+                                focus_subject=(focus or {}).get("subject", ""),
+                                focus_relation=(focus or {}).get("relation", ""),
                             )
                             hypothesis_version = shadow.save_sleep_hypothesis_review(
                                 focus_key, hypothesis_review
