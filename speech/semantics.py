@@ -186,13 +186,28 @@ class Semantics:
             for item in (getattr(f, "operators", []) or [])
             if item.get("kind") != "negation"
         ]
+        adjuncts = []
+        for role, prep, anchor, target in (getattr(f, "adjuncts", []) or []):
+            adjuncts.append({
+                "role": role,
+                "preposition": prep,
+                "anchor": self.node(anchor) if anchor is not None and anchor.kind != "wh" else None,
+                "target": self.node(target) if target is not None and target.kind != "wh" else None,
+            })
         return {
             "kind": "proposition",
             "subject": self.node(f.subj) if f.subj is not None and f.subj.kind != "wh" else None,
             "predicate": f.pred or None,
             "predicate_pos": f.pred_pos or None,
+            "object": self.node(f.obj) if f.obj is not None and f.obj.kind != "wh" else None,
+            "experiencer": self.node(f.experiencer) if f.experiencer is not None and f.experiencer.kind != "wh" else None,
             "complement": f.xcomp or None,
             "nominal_complement": f.nominal.lemma if f.nominal is not None else None,
+            "nominal_properties": [
+                {"property": prop, "negated": bool(negated)}
+                for prop, negated in (getattr(f, "nominal_properties", []) or [])
+            ],
+            "adjuncts": adjuncts,
             "mood": getattr(f, "mood", "indicative"),
             "modality": modality,
             "operator_scope": roots,
