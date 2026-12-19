@@ -466,9 +466,34 @@ class Deliberation:
         if attention is not None:
             try:
                 focused = attention.focus(user_text, context=sorted(dialogue_terms))
+                focused_facts = []
+                for fact in (focused.get("facts") or [])[:8]:
+                    if not isinstance(fact, dict):
+                        continue
+                    fact_terms = content_terms(fact)
+                    matched = dialogue_terms & fact_terms
+                    anchors = current_terms & matched
+                    if not anchors and len(matched) < 2:
+                        continue
+                    strength = min(
+                        1.0,
+                        0.55 * len(anchors) + 0.35 * len(matched - anchors),
+                    )
+                    try:
+                        confidence = float(fact.get("confidence", 0.5))
+                    except (TypeError, ValueError):
+                        confidence = 0.5
+                    confidence = max(0.0, min(1.0, confidence))
+                    enriched = dict(fact)
+                    enriched.update({
+                        "matched_terms": sorted(matched)[:8],
+                        "relevance": round(strength * confidence, 3),
+                        "status": "retrieved_evidence",
+                    })
+                    focused_facts.append(enriched)
                 relevant_context["attention"] = {
                     "focus_concepts": list(focused.get("focus_concepts") or [])[:12],
-                    "facts": list(focused.get("facts") or [])[:8],
+                    "facts": focused_facts,
                     "episodes": list(focused.get("episodes") or [])[:3],
                 }
             except Exception:
@@ -646,9 +671,20 @@ class Deliberation:
             )
 
         context_strength = max(
-            [item["relevance"] for key in relevant_context\n             if isinstance(relevant_context[key], list)\n             for item in relevant_context[key] if isinstance(item, dict) and "relevance" in item],
+            [item["relevance"] for key in relevant_context
+             if isinstance(relevant_context[key], list)
+             for item in relevant_context[key] if isinstance(item, dict) and "relevance" in item],
             default=0.0,
         )
+        attention_strength = max(
+            (
+                float(item.get("relevance", 0.0))
+                for item in relevant_context.get("attention", {}).get("facts", [])
+                if isinstance(item, dict)
+            ),
+            default=0.0,
+        )
+        context_strength = max(context_strength, attention_strength)
         context_signal = context_strength >= 0.55
         if context_signal and "continue" in scores:
             # Context is a tie-breaking hint, not a command to pursue an old goal.
@@ -824,7 +860,8 @@ class Deliberation:
                     "target": target,
                     "confidence": round(max(0.0, min(1.0, confidence)), 3),
                     "status": "retrieved_evidence",
-                    "matched_terms": [],
+                    "matched_terms": list(fact.get("matched_terms") or [])[:8],
+                    "relevance": round(max(0.0, min(1.0, float(fact.get("relevance", 0.0)))), 3),
                     "is_conclusion": False,
                 })
         # Прямой вывод по двум основаниям: текущая посылка о категории
