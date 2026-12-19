@@ -212,19 +212,19 @@ class CuriosityEngine:
         """Фиксирует факт вопроса, чтобы не повторять его на каждом ходе."""
         if not interest_key:
             return False
-        self.db.execute(
+        cursor = self.db.execute(
             """UPDATE curiosity_interests
                SET asked_at = ?, ask_count = ask_count + 1
                WHERE interest_key = ? AND status = 'open' AND asked_at IS NULL""",
             (time.time(), str(interest_key)),
         )
-        return True
+        return cursor.rowcount == 1
 
     def record_interest_reply(self, interest_key, reply_text, discourse_relation):
         """Связывает ответ собеседника с тем исследовательским вопросом, который его вызвал."""
         if not interest_key or not reply_text or not str(reply_text).strip():
             return False
-        self.db.execute(
+        cursor = self.db.execute(
             """UPDATE curiosity_interests
                SET user_reply = ?, reply_relation_json = ?, replied_at = ?,
                    reply_status = 'pending_reflection'
@@ -237,11 +237,9 @@ class CuriosityEngine:
                 str(interest_key),
             ),
         )
-        row = self.db.fetchone(
-            "SELECT reply_status FROM curiosity_interests WHERE interest_key = ?",
-            (str(interest_key),),
-        )
-        return bool(row and row[0] == "pending_reflection")
+        # True только если именно этот ответ впервые записан. Иначе старый
+        # pending_reflection не должен выдаваться за новый сохранённый ответ.
+        return cursor.rowcount == 1
 
     def analyse_and_ask(self, user_text: str, response_text: str = ""):
         """Совместимость со старым API; лексический опрос отключён.
