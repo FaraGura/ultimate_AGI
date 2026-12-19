@@ -144,7 +144,7 @@ class EchoCore:
         )
         self.attention = AttentionSystem(self.causal, self.episodic, self.memory)
         self.concept_formation = ConceptFormation(self.causal, self.knowledge_revision)
-        self.goals_v2 = GoalManagerV2(self.causal, self.attention, self.concept_formation)
+        self.goals_v2 = GoalManagerV2(self.causal, self.attention, self.concept_formation, db=self.db)
         self.skill_layer = SkillActivationLayer()
 
         self.system2 = System2(self.db, self.causal, self.embedder)
