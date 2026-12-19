@@ -85,6 +85,7 @@ class SelfModel:
             "intentions": [],
             "relationship_notes": {},
             "self_observations": [],
+            "self_state_history": [],
             "last_reflection_at": None,
         }
 
@@ -223,6 +224,86 @@ class SelfModel:
             except Exception:
                 live["current_person"] = None
         return live
+
+    def record_self_state_observation(self, source: str = "dialogue",
+                                      episode_id: Any = None,
+                                      force_boundary: bool = False) -> bool:
+        """Append a factual snapshot when Echo's operational self-state changes.
+
+        This records continuity and change; it does not convert temporary mood,
+        energy, or cognitive mode into permanent personality traits.
+        """
+        live = self.observe_live_state()
+        state = live.get("state") if isinstance(live, dict) else None
+        if not isinstance(state, dict):
+            return False
+        personality = state.get("personality") or {}
+        cognitive = state.get("cognitive") or {}
+        goals = live.get("active_goals") or []
+        snapshot = {
+            "personality": {
+                key: personality.get(key)
+                for key in ("name", "mood", "energy", "logic", "creativity",
+                            "stability", "curiosity", "valence")
+                if key in personality
+            },
+            "cognitive": {
+                key: cognitive.get(key)
+                for key in ("mode", "autonomy_index", "autonomy_lock")
+                if key in cognitive
+            },
+            "focus_concept": state.get("focus_concept"),
+            "active_goals": [
+                {"goal_id": item.get("goal_id"), "description": item.get("description")}
+                for item in goals if isinstance(item, dict)
+            ],
+        }
+        signature = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
+        now = time.time()
+        with self._lock:
+            history = self._data.setdefault("self_state_history", [])
+            previous = history[-1] if history else None
+            if previous and previous.get("signature") == signature and not force_boundary:
+                return False
+            previous_snapshot = previous.get("snapshot") if previous else None
+            changed = []
+            if isinstance(previous_snapshot, dict):
+                for key in snapshot:
+                    if previous_snapshot.get(key) != snapshot.get(key):
+                        changed.append(key)
+            elapsed = None
+            if previous:
+                try:
+                    elapsed = max(0.0, now - float(previous.get("observed_at", now)))
+                except (TypeError, ValueError):
+                    elapsed = None
+            item = {
+                "observed_at": now,
+                "source": str(source or "unspecified"),
+                "episode_id": episode_id,
+                "snapshot": snapshot,
+                "signature": signature,
+                "changed_dimensions": changed,
+                "elapsed_since_previous_observation": elapsed,
+                "boundary": bool(force_boundary),
+                "status": "observed",
+            }
+            history.append(item)
+            # A compact self-observation points to the full state-history entry.
+            # The history itself is append-only and is never pruned here.
+            if previous and changed:
+                dimensions = ", ".join(changed)
+                self._data.setdefault("self_observations", []).append({
+                    "description": "Наблюдаемое изменение моего состояния: " + dimensions + ".",
+                    "source": "self_state_history",
+                    "confidence": 1.0,
+                    "timestamp": now,
+                    "episode_id": episode_id,
+                    "status": "observation",
+                    "changed_dimensions": changed,
+                })
+            self._persist()
+        return True
 
     def set_identity_note(self, note: str, source: str = "experience",
                          confidence: float = 0.5) -> bool:
