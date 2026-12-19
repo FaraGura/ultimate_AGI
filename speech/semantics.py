@@ -88,24 +88,48 @@ class Semantics:
                 return h[0].upper()
         return None
 
-    def semantic_kind(self, predicate: str) -> Optional[str]:
-        """Resolve a predicate's semantic class through learned memory relations.
+    def semantic_profile(self, predicate: str) -> Dict:
+        """Return memory-grounded semantic identity and its ontology ancestors.
 
-        A verb is not classified by its spelling. Its EXPRESSES/MEANS meaning
-        is resolved first; IS_A ancestry then supplies broader ontology classes.
+        Both the predicate itself and its learned EXPRESSES/MEANS concept can
+        carry IS_A relations. No spelling-based verb classification is used.
         """
+        concepts = []
+        direct = normalize(predicate)
+        if direct:
+            concepts.append(direct)
         meaning = self.expresses(predicate)
-        if not meaning:
-            return None
-        key = normalize(meaning)
-        if key == "cognitive_comprehension":
-            return "COGNITIVE_COMPREHENSION"
+        if meaning:
+            key = normalize(meaning)
+            if key and key not in concepts:
+                concepts.append(key)
+        ancestors = []
+        paths = []
+        seen = set(concepts)
         try:
-            for ancestor, _path in self.u.ancestors(meaning, depth=4):
-                if normalize(ancestor) == "cognitive_comprehension":
-                    return "COGNITIVE_COMPREHENSION"
+            for concept in concepts:
+                for ancestor, path in self.u.ancestors(concept, depth=5):
+                    key = normalize(ancestor)
+                    if key and key not in seen:
+                        seen.add(key)
+                        ancestors.append(key)
+                        paths.append(path)
         except Exception:
-            return None
+            pass
+        return {
+            "predicate": direct,
+            "meaning": meaning,
+            "concepts": concepts,
+            "ancestors": ancestors,
+            "paths": paths,
+        }
+
+    def semantic_kind(self, predicate: str) -> Optional[str]:
+        """Compatibility helper: return the first known ontology class."""
+        profile = self.semantic_profile(predicate)
+        for concept in profile["concepts"] + profile["ancestors"]:
+            if concept == "cognitive_comprehension":
+                return "COGNITIVE_COMPREHENSION"
         return None
 
     def _names(self):
