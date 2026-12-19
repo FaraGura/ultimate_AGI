@@ -405,16 +405,68 @@ class Mind:
                                 curiosity_interest.get("interest_key"), text, relation
                             )
                             if stored_interest_reply:
+                                interest_key = curiosity_interest.get("interest_key")
+                                reflection = None
+                                pending = curiosity_engine.get_interest_for_reflection(interest_key)
+                                if pending:
+                                    evidence = [
+                                        {
+                                            "subject": item.get("source", ""),
+                                            "relation": item.get("relation", ""),
+                                            "object": item.get("target", ""),
+                                            "source_text": item.get("source_text", ""),
+                                            "observation_id": item.get("observation_id"),
+                                        }
+                                        for item in pending.get("evidence", [])
+                                        if isinstance(item, dict)
+                                    ]
+                                    structural = self.discourse.analyze_sleep_answer(
+                                        pending.get("question", ""), pending.get("reply", ""), evidence
+                                    )
+                                    hypothesis_review = self.discourse.compare_sleep_hypotheses(
+                                        evidence,
+                                        user_explanation=pending.get("reply", ""),
+                                        awareness=getattr(self.core, "awareness", None),
+                                        focus_subject=pending.get("anchor", ""),
+                                        focus_relation="",
+                                    )
+                                    reflection = {
+                                        "question": pending.get("question", ""),
+                                        "answer_relation": pending.get("relation", {}),
+                                        "structural_analysis": structural,
+                                        "hypothesis_review": hypothesis_review,
+                                        "source_evidence_preserved": True,
+                                        "answer_is_verified_truth": False,
+                                        "status": "analyzed_pending",
+                                    }
+                                    curiosity_engine.save_interest_reflection(
+                                        interest_key, reflection
+                                    )
                                 self.current.decision["curiosity_interest_reply"] = {
-                                    "interest_key": curiosity_interest.get("interest_key"),
+                                    "interest_key": interest_key,
                                     "relation": dict(relation),
-                                    "status": "pending_reflection",
+                                    "reflection": reflection,
+                                    "status": "analyzed_pending" if reflection else "pending_reflection",
                                 }
-                                self.current.thoughts.append(
-                                    "Собеседник ответил на мой самостоятельный исследовательский вопрос. "
-                                    "Сохранила ответ вместе с вопросом; его содержание ещё предстоит "
-                                    "сопоставить с исходными связями, а не принимать за готовую истину."
-                                )
+                                if reflection:
+                                    models = (
+                                        reflection.get("hypothesis_review", {}).get("generalized_models")
+                                        or []
+                                    )
+                                    self.current.thoughts.append(
+                                        "Сопоставила ответ на собственный вопрос с исходными "
+                                        "связями и построила предварительное сравнение гипотез. "
+                                        f"Структурное соответствие: "
+                                        f"{reflection.get('structural_analysis', {}).get('status')}; "
+                                        f"кандидатов обобщения: {len(models)}. "
+                                        "Ответ не объявлен истиной, исходные наблюдения сохранены."
+                                    )
+                                else:
+                                    self.current.thoughts.append(
+                                        "Собеседник ответил на мой самостоятельный вопрос. "
+                                        "Ответ сохранён для последующего анализа; он не считается "
+                                        "подтверждённым знанием."
+                                    )
                         except Exception as exc:
                             self.core.logger.debug(
                                 f"[Любознательность] ответ на вопрос не сохранён: {exc}"
