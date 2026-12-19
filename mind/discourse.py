@@ -398,32 +398,45 @@ class DiscourseRelation:
                     continue
                 subject_common = common_term(first["subject"], second["subject"])
                 target_common = common_term(first["target"], second["target"])
-                if subject_common is None or target_common is None:
+                if subject_common is None:
+                    continue
+                target_features = self._shared_relation_features(
+                    awareness, first["target"], second["target"]
+                )
+                if target_common is None and not target_features:
                     continue
                 if (subject_common["kind"] == "identical_concept"
+                        and target_common is not None
                         and target_common["kind"] == "identical_concept"):
                     continue
+                target_category = target_common["term"] if target_common else None
+                feature_signature = tuple(
+                    sorted((item["relation"], item["polarity"]) for item in target_features)
+                )
                 model_key = (
                     subject_common["term"].casefold(),
                     first["relation"],
-                    target_common["term"].casefold(),
+                    (target_category or "") .casefold(),
+                    feature_signature,
                 )
                 model = models.setdefault(model_key, {
                     "subject_category": subject_common["term"],
                     "relation": first["relation"],
-                    "target_category": target_common["term"],
+                    "target_category": target_category,
+                    "generalization_basis": (
+                        "shared_ontology_category" if target_common is not None
+                        else "shared_relation_profile"
+                    ),
                     "supporting_observations": [],
                     "source_variants": [],
                     "category_paths": {
                         "subjects": subject_common["paths"],
-                        "targets": target_common["paths"],
+                        "targets": target_common["paths"] if target_common else [],
                     },
                     "shared_subject_features": self._shared_relation_features(
                         awareness, first["subject"], second["subject"]
                     ),
-                    "shared_target_features": self._shared_relation_features(
-                        awareness, first["target"], second["target"]
-                    ),
+                    "shared_target_features": target_features,
                     "context_comparisons": [],
                     "status": "candidate_generalization",
                     "truth_assessed": False,
@@ -467,7 +480,7 @@ class DiscourseRelation:
             key=lambda item: (
                 -item["support_count"],
                 item["subject_category"].casefold(),
-                item["target_category"].casefold(),
+                str(item.get("target_category") or "").casefold(),
             )
         )
         return {
