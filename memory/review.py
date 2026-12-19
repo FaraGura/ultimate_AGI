@@ -59,7 +59,9 @@ class MemoryReview:
             "WHERE method='ai_teacher' AND status='active' ORDER BY created DESC")
 
     def review(self, junk: Optional[int] = None) -> str:
-        junk = self.clean_junk() if junk is None else junk
+        # Просмотр памяти не должен незаметно удалять связи из рабочей БД.
+        # Очистка остаётся отдельной явной операцией через clean_junk().
+        cleanup_count = max(0, int(junk or 0))
         total = (self.db.fetchone("SELECT COUNT(*) FROM learning_journal WHERE status='active'") or [0])[0]
         ai = self._ai_unconfirmed()
         parts = [f"Перебрала память: {total} активных фактов."]
@@ -71,7 +73,10 @@ class MemoryReview:
                                   for s, r, o in negatives[:6])
                 parts.append("Запреты от ИИ-учителя стоит проверить — маленькие модели в них часто ошибаются: "
                              f"{shown}. Если что-то неверно, напиши, как правильно (например: «Птица может ходить»).")
-        parts.append(f"Убрала мусорных связей: {junk}." if junk else "Мусора не нашла.")
+        parts.append(
+            f"Убрала мусорных связей: {cleanup_count}."
+            if cleanup_count else "Автоматическую очистку связей не выполняла."
+        )
         return " ".join(parts)
 
     # ─── 3. Обобщение (индукция) ─────────────────────────────────
