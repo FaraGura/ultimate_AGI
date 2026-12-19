@@ -24,7 +24,6 @@ from echo_core.causal_graph import normalize
 from mind.actions import INTENTS, MECHANISMS, Action, ActionLog, Step
 from mind.consequences import Reliability, decide, percent
 from mind.deliberation import Deliberation
-from mind.lexicon import Lexicon
 from mind.planner import Planner
 from mind.discourse import DiscourseRelation
 
@@ -44,7 +43,6 @@ class Mind:
     def __init__(self, core):
         self.core = core
         self.db = core.db
-        self.lex = Lexicon(core)
         self.log = ActionLog(self.db)
         self.rel = Reliability(self.db)
         self.deliberation = Deliberation(core)
@@ -316,12 +314,28 @@ class Mind:
             self.rel.update(mech, "fast", success)
 
     def _confused(self, frame) -> bool:
-        """Непонимание определяется по отрицанию смыслового сказуемого."""
-        return bool(
-            frame is not None
-            and frame.neg
-            and frame.pred
-            and self.lex.has(frame.pred, "UNDERSTAND")
+        """Непонимание: отрицание предиката, чья семантика известна как понимание.
+
+        Здесь нет словаря глаголов. Предикат должен получить смысловую связь
+        EXPRESSES из памяти, а сама связь — принадлежать классу понимания.
+        Если знания о значении пока нет, реакция остаётся неопределённой.
+        """
+        if frame is None or not frame.pred or not frame.negation_scopes:
+            return False
+        sem = getattr(self.u, "sem", None)
+        if sem is None:
+            return False
+        meaning = sem.semantic_kind(frame.pred)
+        if meaning != "COGNITIVE_COMPREHENSION":
+            return False
+        predicate = normalize(frame.pred)
+        return any(
+            normalize(item.get("lemma") or "") == predicate
+            and item.get("scope") in {
+                "infinitive_or_predicate", "predicate_or_clause"
+            }
+            for item in frame.negation_scopes
+            if isinstance(item, dict)
         )
 
     def _contradiction(self, text: str, last: Action) -> Optional[int]:
