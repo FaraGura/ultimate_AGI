@@ -88,48 +88,71 @@ class Semantics:
                 return h[0].upper()
         return None
 
-    def semantic_profile(self, predicate: str) -> Dict:
-        """Return memory-grounded semantic identity and its ontology ancestors.
+    def expressed_meanings(self, predicate: str) -> List[str]:
+        """Return all meanings currently associated with a predicate.
 
-        Both the predicate itself and its learned EXPRESSES/MEANS concept can
-        carry IS_A relations. No spelling-based verb classification is used.
+        Keeping multiple senses visible prevents the first stored association
+        from silently deciding what a polysemous word means in context.
         """
-        concepts = []
+        meanings = []
+        direct = self.u._out(predicate, "EXPRESSES")
+        for item in direct:
+            value = normalize(item.get("target", ""))
+            if value and value not in meanings:
+                meanings.append(value)
+        for item in self.u._out(predicate, "MEANS"):
+            concept = item.get("target", "")
+            for expressed in self.u._out(concept, "EXPRESSES"):
+                value = normalize(expressed.get("target", ""))
+                if value and value not in meanings:
+                    meanings.append(value)
+        return meanings
+
+    def semantic_profile(self, predicate: str) -> Dict:
+        """Return all memory-grounded senses and their separate ontology paths."""
         direct = normalize(predicate)
-        if direct:
-            concepts.append(direct)
-        meaning = self.expresses(predicate)
-        if meaning:
-            key = normalize(meaning)
-            if key and key not in concepts:
-                concepts.append(key)
+        meanings = self.expressed_meanings(predicate)
+        concepts = ([direct] if direct else []) + [
+            value for value in meanings if value and value != direct
+        ]
+        classifications = {}
         ancestors = []
         paths = []
-        seen = set(concepts)
         try:
             for concept in concepts:
+                branch = []
                 for ancestor, path in self.u.ancestors(concept, depth=5):
                     key = normalize(ancestor)
-                    if key and key not in seen:
-                        seen.add(key)
+                    if key and key not in branch:
+                        branch.append(key)
+                    if key and key not in ancestors:
                         ancestors.append(key)
                         paths.append(path)
+                classifications[concept] = branch
         except Exception:
             pass
         return {
             "predicate": direct,
-            "meaning": meaning,
+            "meaning": meanings[0] if len(meanings) == 1 else None,
+            "meanings": meanings,
             "concepts": concepts,
             "ancestors": ancestors,
+            "classifications": classifications,
+            "ambiguous": len(meanings) > 1,
             "paths": paths,
         }
 
     def semantic_kind(self, predicate: str) -> Optional[str]:
-        """Compatibility helper: return the first known ontology class."""
+        """Compatibility helper: return a class only when all known senses agree."""
         profile = self.semantic_profile(predicate)
-        for concept in profile["concepts"] + profile["ancestors"]:
-            if concept == "cognitive_comprehension":
-                return "COGNITIVE_COMPREHENSION"
+        branches = list(profile["classifications"].values())
+        if not branches:
+            return None
+        common = set(branches[0])
+        for branch in branches[1:]:
+            common.intersection_update(branch)
+        if "cognitive_comprehension" in common:
+            return "COGNITIVE_COMPREHENSION"
         return None
 
     def _names(self):
