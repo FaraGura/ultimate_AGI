@@ -4,8 +4,23 @@ Attention System v1.0 — механизм фокусировки на реле�
 Выбирает из всей памяти только те факты, которые относятся к текущему запросу.
 """
 from typing import Dict, List, Optional, Set
-from collections import defaultdict
+import re
 from utils.utils_logger import get_logger
+
+_MORPH = None
+_FUNCTION_POS = {"PREP", "CONJ", "PRCL", "INTJ"}
+
+
+def _get_morph():
+    """Use grammatical analysis, not a hand-maintained list of stop words."""
+    global _MORPH
+    if _MORPH is None:
+        try:
+            from pymorphy3 import MorphAnalyzer
+            _MORPH = MorphAnalyzer()
+        except Exception:
+            _MORPH = False
+    return _MORPH
 
 
 class AttentionSystem:
@@ -49,24 +64,33 @@ class AttentionSystem:
 
     def _extract_concepts(self, text: str) -> List[str]:
         """
-        Извлекает ключевые концепты из текста запроса.
+        Select content-bearing forms by grammatical role.
+        Unknown forms are retained as candidates instead of discarded by a
+        lexical stop-word table; resolved semantic frame terms may be supplied
+        separately through focus(context=...).
         """
         if not text or not text.strip():
             return []
-
-        words = text.lower().split()
-        stop_words = {
-            "что", "как", "где", "когда", "почему", "зачем", "кто",
-            "это", "для", "если", "потому", "тогда", "меня", "тебя",
-            "хочу", "может", "нужно", "надо", "буду", "есть", "быть",
-            "просто", "ещё", "уже", "очень", "весь", "весьма", "все",
-        }
+        morph = _get_morph()
         concepts = []
-        for w in words:
-            w_clean = w.strip(".,!?():;\"'-")
-            if len(w_clean) > 3 and w_clean not in stop_words:
-                concepts.append(w_clean)
-        return concepts[:5]
+        for surface in re.findall(r"[А-Яа-яЁёA-Za-z0-9-]+", text):
+            candidate = surface.strip("-").lower()
+            if not candidate:
+                continue
+            if morph:
+                try:
+                    parses = morph.parse(candidate)
+                    if parses and parses[0].tag.POS in _FUNCTION_POS:
+                        continue
+                    if parses and parses[0].normal_form:
+                        candidate = parses[0].normal_form
+                except Exception:
+                    pass
+            if candidate not in concepts:
+                concepts.append(candidate)
+            if len(concepts) >= 12:
+                break
+        return concepts
 
     def _collect_relevant_facts(self, concepts: Set[str]) -> List[Dict]:
         """
