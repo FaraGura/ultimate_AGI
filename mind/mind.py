@@ -523,11 +523,18 @@ class Mind:
                         confidence = float(link.get("confidence", 0.0))
                     except (TypeError, ValueError):
                         confidence = 0.0
-                    if overlap and confidence >= 0.55:
-                        candidates.append((len(overlap), confidence, link))
+                    try:
+                        relevance = float(link.get("relevance", 0.0))
+                    except (TypeError, ValueError):
+                        relevance = 0.0
+                    if overlap and confidence >= 0.55 and relevance >= 0.35:
+                        candidates.append((relevance, len(overlap), confidence, link))
                 if candidates:
-                    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-                    selected = candidates[0][2]
+                    candidates.sort(
+                        key=lambda item: (item[0], item[1], item[2]),
+                        reverse=True,
+                    )
+                    selected = candidates[0][3]
                     try:
                         related_text = self.core._fact_to_text({
                             "source": selected["subject"],
