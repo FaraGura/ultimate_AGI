@@ -356,6 +356,14 @@ class Deliberation:
             )
         thoughts.append("Шаг 3. Сопоставляю возможные типы реакции: " +
                         ", ".join(f"{name} ({score:.2f})" for name, score in scores.items()) + ".")
+        attention_state = relevant_context.get("attention") or {}
+        if attention_state.get("focus_concepts"):
+            thoughts.append(
+                "Фокус внимания связан с понятиями: " +
+                ", ".join(attention_state["focus_concepts"][:6]) +
+                f"; найдено опор в памяти: {len(attention_state.get('facts') or [])} фактов " +
+                f"и {len(attention_state.get('episodes') or [])} эпизодов."
+            )
         thoughts.append(f"Шаг 4. Учитываю рабочую историю ({len(history)} реплик), собственное состояние "
                         f"(энергия {energy:.2f}, валентность {valence:.2f}) и не превращаю их в скрытую цель человека.")
         if time_context.get("now"):
@@ -449,8 +457,22 @@ class Deliberation:
             "causal_reflections": [], "followups": [],
             "decision_reflections": [], "position_changes": [],
             "position_history": [], "decision_patterns": [],
-            "memory_safety": {},
+            "memory_safety": {}, "attention": {},
         }
+
+        # Внимание участвует в каждом обычном ходе: использует не только
+        # поверхность фразы, но и понятия, извлечённые из смысловой рамки.
+        attention = getattr(self.core, "attention", None)
+        if attention is not None:
+            try:
+                focused = attention.focus(user_text, context=sorted(dialogue_terms))
+                relevant_context["attention"] = {
+                    "focus_concepts": list(focused.get("focus_concepts") or [])[:12],
+                    "facts": list(focused.get("facts") or [])[:8],
+                    "episodes": list(focused.get("episodes") or [])[:3],
+                }
+            except Exception:
+                relevant_context["attention"] = {"unavailable": True}
 
         def relevance(record, require_subject=False):
             record_terms = content_terms(record)
