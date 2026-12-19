@@ -377,8 +377,19 @@ class Mind:
         # из слов-маркеров. Само по себе это не подтверждает мои факты.
         previous = self.log.last()
         if previous is not None and previous.outcome == "pending" and previous.reply:
+            previous_decision = previous.decision or {}
+            curiosity_interest = previous_decision.get("response_curiosity_interest")
+            if curiosity_interest is None:
+                curiosity_interest = (previous_decision.get("pre_answer") or {}).get(
+                    "response_curiosity_interest"
+                )
+            question_for_match = (
+                curiosity_interest.get("question")
+                if isinstance(curiosity_interest, dict) and curiosity_interest.get("question")
+                else previous.reply
+            )
             try:
-                relation = self.discourse.match(previous.reply, text)
+                relation = self.discourse.match(question_for_match, text)
             except Exception as exc:
                 self.core.logger.debug(f"[Диалог] сопоставление ответа с вопросом: {exc}")
                 relation = None
@@ -386,12 +397,6 @@ class Mind:
                 # Если предыдущий вопрос возник из размышлений во сне,
                 # сохраняю ответ собеседника именно при структурной связи
                 # с этим вопросом. Это материал для анализа, не готовый факт.
-                previous_decision = previous.decision or {}
-                curiosity_interest = previous_decision.get("response_curiosity_interest")
-                if curiosity_interest is None:
-                    curiosity_interest = (previous_decision.get("pre_answer") or {}).get(
-                        "response_curiosity_interest"
-                    )
                 if curiosity_interest and self.current is not None:
                     curiosity_engine = getattr(self.core, "curiosity_engine", None)
                     if curiosity_engine is not None:
