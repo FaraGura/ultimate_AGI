@@ -124,6 +124,20 @@ class ShadowLearning:
                     f"ALTER TABLE shadow_sleep_focus ADD COLUMN {name} {definition}"
                 )
         self.db.execute(
+            """CREATE TABLE IF NOT EXISTS shadow_focus_hypothesis_reviews (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   focus_key TEXT NOT NULL,
+                   version INTEGER NOT NULL,
+                   hypotheses_json TEXT NOT NULL,
+                   created_at REAL NOT NULL,
+                   UNIQUE(focus_key, version)
+               )"""
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_shadow_focus_hypothesis_reviews "
+            "ON shadow_focus_hypothesis_reviews(focus_key, version)"
+        )
+        self.db.execute(
             "CREATE INDEX IF NOT EXISTS idx_shadow_sleep_focus_status "
             "ON shadow_sleep_focus(status, last_seen)"
         )
@@ -845,6 +859,51 @@ class ShadowLearning:
             (question_id, question[:2000], now, str(focus_key or "")),
         )
         return True
+
+    def save_sleep_hypothesis_review(self, focus_key, review):
+        """Сохраняет неизменяемую версию сравнения конкурирующих гипотез."""
+        key = str(focus_key or "")
+        if not key:
+            return None
+        row = self.db.fetchone(
+            "SELECT COALESCE(MAX(version), 0) FROM shadow_focus_hypothesis_reviews "
+            "WHERE focus_key=?",
+            (key,),
+        )
+        version = int(row[0] or 0) + 1 if row else 1
+        self.db.execute(
+            """INSERT INTO shadow_focus_hypothesis_reviews
+               (focus_key, version, hypotheses_json, created_at)
+               VALUES (?, ?, ?, ?)""",
+            (key, version, json.dumps(
+                self._json_safe(review or {}), ensure_ascii=False
+            ), time.time()),
+        )
+        return version
+
+    def recent_sleep_hypothesis_reviews(self, focus_key, limit=10):
+        try:
+            limit = max(1, min(100, int(limit)))
+        except (TypeError, ValueError):
+            limit = 10
+        rows = self.db.fetchall(
+            """SELECT version, hypotheses_json, created_at
+               FROM shadow_focus_hypothesis_reviews
+               WHERE focus_key=? ORDER BY version DESC LIMIT ?""",
+            (str(focus_key or ""), limit),
+        )
+        result = []
+        for version, raw, created_at in reversed(rows):
+            try:
+                review = json.loads(raw or "{}")
+            except (TypeError, ValueError):
+                review = {}
+            result.append({
+                "version": version,
+                "review": review,
+                "created_at": created_at,
+            })
+        return result
 
     def recent_sleep_focus(self, limit=50, status="open"):
         """Возвращает сохранённые вопросы сна вместе с исходными свидетельствами."""
