@@ -164,7 +164,7 @@ class InferenceEngine:
                 "SELECT target_node_id FROM graph_edges "
                 "WHERE source_node_id = ? AND UPPER(relation_type) = 'IS_A' "
                 "AND confidence_score >= 0.5 "
-                "AND (status IS NULL OR status NOT IN ('rejected', 'outdated'))",
+                "AND (status IS NULL OR status NOT IN ('rejected', 'outdated', 'superseded', 'conflicted', 'error'))",
                 (subject,)
             )
             for (class_name,) in rows:
@@ -181,7 +181,7 @@ class InferenceEngine:
                 "WHERE source_node_id = ? AND target_node_id = ? "
                 "AND UPPER(relation_type) = 'IS_A' "
                 "AND confidence_score >= 0.5 "
-                "AND (status IS NULL OR status NOT IN ('rejected', 'outdated')) "
+                "AND (status IS NULL OR status NOT IN ('rejected', 'outdated', 'superseded', 'conflicted', 'error')) "
                 "LIMIT 1",
                 (subject, target_class)
             )
