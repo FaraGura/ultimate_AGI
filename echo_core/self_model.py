@@ -102,8 +102,7 @@ class SelfModel:
                     defaults = self._empty_data()
                     for key, value in defaults.items():
                         data.setdefault(key, value)
-                    # Merge nested policy defaults as well: setdefault alone
-                    # would leave older installations without newly added guards.
+                    # Merge nested policy defaults as well: setdefault alone would leave older installations without newly added guards.
                     stored_policy = data.get("memory_safety")
                     if not isinstance(stored_policy, dict):
                         stored_policy = {}
@@ -158,8 +157,7 @@ class SelfModel:
                 known.add(key)
                 added += 1
             index.sort(key=lambda item: float(item.get("timestamp", 0.0)))
-            # This is a working cache only; older source episodes remain
-            # independently recoverable from the append-only life ledger.
+            # This is a working cache only; older source episodes remain independently recoverable from the append-only life ledger.
             bounded_index = index[-_MAX_OBSERVATIONS:]
             if added or len(bounded_index) != len(index):
                 self._data["autobiographical_index"] = bounded_index
@@ -292,7 +290,6 @@ class SelfModel:
             }
             history.append(item)
             # A compact self-observation points to the full state-history entry.
-            # The history itself is append-only and is never pruned here.
             if previous and changed:
                 dimensions = ", ".join(changed)
                 self._data.setdefault("self_observations", []).append({
@@ -355,8 +352,7 @@ class SelfModel:
                 key = str(episode_id)
                 if any(str(existing.get("episode_id") or "") == key for existing in entries):
                     return True
-            # This is only a bounded working cache. The full episode and its
-            # stable key remain in the append-only life_history ledger.
+            # This is only a bounded working cache.
             entries.append(item)
             self._data["autobiographical_index"] = entries[-_MAX_OBSERVATIONS:]
             self._persist()
@@ -379,8 +375,7 @@ class SelfModel:
                     continue
                 previous = item.get("action_record")
                 if isinstance(previous, dict):
-                    # Повторное сохранение того же завершённого хода не должно
-                    # повторно увеличивать статистику наблюдений.
+                    # Повторное сохранение того же завершённого хода не должно повторно увеличивать статистику наблюдений.
                     item["action_record"] = {**previous, **dict(action_record)}
                     item["action_record_at"] = time.time()
                     self._persist()
@@ -472,8 +467,7 @@ class SelfModel:
                     "recorded_at": now,
                     "memory_action": "new_version_preserved_old",
                 }
-                # This is an append-only life record. Do not truncate it during
-                # sleep, consolidation, or routine memory maintenance.
+                # This is an append-only life record.
                 self._data.setdefault("position_changes", []).append(change)
             positions[key] = position
             self._persist()
@@ -553,8 +547,7 @@ class SelfModel:
                     str(value) for value in (pattern.get("evidence_episode_ids") or [])
                     if value is not None and str(value).strip()
                 ))
-                # Aggregate counts alone are insufficient: require several
-                # independently identifiable episodes as direct provenance.
+                # Aggregate counts alone are insufficient: require several independently identifiable episodes as direct provenance.
                 if delivered < threshold or len(episode_ids) < threshold:
                     continue
 
@@ -594,8 +587,7 @@ class SelfModel:
                 if previous.get("signature") == signature:
                     continue
 
-                # Alternative strategies for the same intent are retained as
-                # evidence of flexibility, not automatically treated as errors.
+                # Alternative strategies for the same intent are retained as evidence of flexibility, not automatically treated as errors.
                 confidence = min(0.65, len(episode_ids) / (len(episode_ids) + 2.0))
                 interpretation = (
                     f"В моём опыте повторяется способ действия: намерение «{intent}», "
@@ -654,8 +646,7 @@ class SelfModel:
         """
         with self._lock:
             questions = self._data.setdefault("self_history_questions", {})
-            # An unanswered question stays pending instead of being repeated
-            # every time the proactive pulse fires.
+            # An unanswered question stays pending instead of being repeated every time the proactive pulse fires.
             for item in questions.values():
                 if item.get("status") == "pending" and item.get("delivered"):
                     return ""
