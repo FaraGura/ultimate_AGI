@@ -1050,6 +1050,47 @@ class Deliberation:
                     continue
                 if confidence < 0.55 or relevance < 0.35:
                     continue
+                same_target = evidence_target == target
+                same_polarity = evidence_polarity == current_polarity
+                # Это не готовые объяснения, а конкурирующие модели ситуации.
+                # Каждая остаётся непроверенной, пока не появится различающее
+                # свидетельство. Тип проверки выводится из структуры расхождения.
+                if same_target and not same_polarity:
+                    hypotheses = [
+                        {
+                            "kind": "scope_dependent_difference",
+                            "status": "unverified",
+                            "required_evidence": "conditions_for_each_observation",
+                        },
+                        {
+                            "kind": "evidence_revision",
+                            "status": "unverified",
+                            "required_evidence": "which_observation_should_be_revised",
+                        },
+                    ]
+                    next_test = "compare_scope"
+                elif not same_target and same_polarity:
+                    hypotheses = [
+                        {
+                            "kind": "coexisting_values",
+                            "status": "unverified",
+                            "required_evidence": "whether_both_values_can_apply",
+                        },
+                        {
+                            "kind": "different_cases_or_conditions",
+                            "status": "unverified",
+                            "required_evidence": "case_or_condition_boundary",
+                        },
+                        {
+                            "kind": "evidence_revision",
+                            "status": "unverified",
+                            "required_evidence": "which_observation_should_be_revised",
+                        },
+                    ]
+                    next_test = "test_joint_compatibility"
+                else:
+                    hypotheses = []
+                    next_test = "no_distinguishing_test"
                 inquiry_candidates.append({
                     "kind": "unresolved_evidence_difference",
                     "subject": subject,
@@ -1058,6 +1099,7 @@ class Deliberation:
                         "target": target,
                         "polarity": current_polarity,
                         "source": "current_user_utterance",
+                        "initial_trust": TRUST["statement"][0],
                     },
                     "remembered": {
                         "target": evidence_target,
@@ -1066,11 +1108,14 @@ class Deliberation:
                         "confidence": round(confidence, 3),
                         "relevance": round(relevance, 3),
                     },
-                    "interpretations": [
-                        "different_conditions",
-                        "different_cases",
-                        "evidence_revision",
-                    ],
+                    "comparison": {
+                        "same_target": same_target,
+                        "same_polarity": same_polarity,
+                        "same_subject": True,
+                        "same_relation": True,
+                    },
+                    "hypotheses": hypotheses,
+                    "next_test": next_test,
                     "status": "unresolved",
                     "truth_assessed": False,
                 })
