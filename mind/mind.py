@@ -257,30 +257,41 @@ class Mind:
                                 f"Структурный результат: {analysis.get('status')}; "
                                 "это проверка связи, а не оценка истинности ответа."
                             )
-                            if analysis.get("status") in {
-                                "insufficient_link", "multiple_contexts"
-                            }:
-                                subject = str((focus or {}).get("subject") or "эту связь")
-                                variants = list(dict.fromkeys(
-                                    str(item.get("object") or "").strip()
-                                    for item in evidence
-                                    if isinstance(item, dict)
-                                    and str(item.get("object") or "").strip()
-                                ))
-                                if analysis.get("status") == "multiple_contexts":
-                                    examples = "; ".join(
-                                        f"«{item}»" for item in variants[:3]
-                                    )
-                                    followup = (
-                                        "В моих исходных наблюдениях остаются разные варианты: "
-                                        f"{examples}. Какое условие, по-твоему, разделяет эти случаи?"
-                                    )
-                                else:
-                                    followup = (
-                                        f"Я пока не могу связать твой ответ с исходными наблюдениями "
-                                        f"о «{subject}». Можешь привести конкретный пример или "
-                                        "объяснить, к какому из этих наблюдений ты относишь ответ?"
-                                    )
+                            status = analysis.get("status")
+                            subject = str((focus or {}).get("subject") or "эту связь")
+                            variants = list(dict.fromkeys(
+                                str(item.get("object") or "").strip()
+                                for item in evidence
+                                if isinstance(item, dict)
+                                and str(item.get("object") or "").strip()
+                            ))
+                            if status == "multiple_contexts":
+                                examples = "; ".join(
+                                    f"«{item}»" for item in variants[:3]
+                                )
+                                followup = (
+                                    "В моих исходных наблюдениях остаются разные варианты: "
+                                    f"{examples}. Какое условие, по-твоему, разделяет эти случаи?"
+                                )
+                            elif status == "insufficient_link":
+                                followup = (
+                                    f"Я пока не могу связать твой ответ с исходными наблюдениями "
+                                    f"о «{subject}». Можешь привести конкретный пример или "
+                                    "объяснить, к какому из этих наблюдений ты относишь ответ?"
+                                )
+                            elif status == "partial_alignment":
+                                concepts = ", ".join(
+                                    str(item) for item in (analysis.get("matched_concepts") or [])[:4]
+                                )
+                                anchor_text = f" «{concepts}»" if concepts else ""
+                                followup = (
+                                    f"Я нашла в ответе смысловые опоры{anchor_text}, которые "
+                                    f"сопоставляются с наблюдениями о «{subject}», но пока не "
+                                    "считаю связь доказанной. Какое условие здесь главное?"
+                                )
+                            else:
+                                followup = ""
+                            if followup:
                                 shadow.set_sleep_focus_followup(focus_key, followup)
                                 self.current.decision["sleep_focus_followup"] = followup
                                 return "[ВОПРОС ЭХО] " + followup
