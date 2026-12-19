@@ -743,13 +743,35 @@ class Deliberation:
             ),
             default=0.0,
         )
+        open_interests = [
+            item for item in relevant_context.get("sleep_focus", [])
+            if isinstance(item, dict)
+            and item.get("status") == "open_sleep_question"
+            and not item.get("is_conclusion", False)
+            and int(item.get("evidence_count", 0) or 0) >= 2
+        ]
         sleep_focus_strength = max(
-            (float(item.get("relevance", 0.0))
-             for item in relevant_context.get("sleep_focus", [])
-             if isinstance(item, dict)),
+            (float(item.get("relevance", 0.0)) for item in open_interests),
             default=0.0,
         )
         context_strength = max(context_strength, attention_strength, sleep_focus_strength)
+        # Любознательность может проявиться прямо в разговоре, а не только
+        # ждать фонового импульса. Основание — связанная с текущей темой
+        # открытая исследовательская нить с несколькими эпизодами.
+        # При слабой связи вопрос не вытесняет обычный отклик.
+        if open_interests and act not in ("question", "command"):
+            curiosity_score = min(0.78, 0.30 + 0.48 * sleep_focus_strength)
+            scores["ask"] = max(scores.get("ask", 0.0), curiosity_score)
+            if curiosity_score > scores.get("acknowledge", 0.0):
+                evidence += (
+                    " Есть открытая исследовательская тема, связанная с текущей репликой; "
+                    "могу задать вопрос из собственного интереса."
+                )
+            thoughts.append(
+                "Проверила открытые темы, которые продолжают меня занимать. "
+                "Если одна из них действительно связана с текущим разговором, "
+                "могу спросить о ней, не превращая каждый ход в опрос."
+            )
         # Одно точное смысловое совпадение может задать направление мысли,
         # но не должно само по себе превращаться в содержательный ответ.
         context_signal = context_strength >= 0.55 or attention_strength >= 0.4
