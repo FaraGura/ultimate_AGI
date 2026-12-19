@@ -661,7 +661,10 @@ class Mind:
                     )
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение нового вывода: {exc}")
-        if not is_generic_ack or u is None:
+        # Стратегия любопытства может породить вопрос и после
+        # содержательного ответа пользователя, а не только вместо пустого
+        # подтверждения. Сам вопрос всё равно должен опираться на память.
+        if (not is_generic_ack and strategy != "ask") or u is None:
             return reply
         try:
             props = u.sem.props(frame)
@@ -702,7 +705,7 @@ class Mind:
             # действительно пересекаются с понятиями текущей реплики. Это
             # предложение проверить связь, а не утверждение, что она объясняет
             # сказанное сейчас.
-            if strategy == "continue":
+            if strategy in ("continue", "ask"):
                 current_terms = set()
                 for item in thought.get("propositions", []):
                     current_terms.update(self._words(item.get("subject", "")))
@@ -824,6 +827,10 @@ class Mind:
                         self.current.decision.update(applied)
                     return f"{statement[:1].upper() + statement[1:]}. {prompt}"
                 return statement[:1].upper() + statement[1:] + "."
+            if strategy == "ask":
+                # Если память не дала содержательной опоры для вопроса,
+                # не задаю пустой вопрос ради выбранной стратегии.
+                return reply
             if strategy == "align":
                 return f"Похоже, я правильно поняла: {statement}."
             if strategy == "acknowledge":
