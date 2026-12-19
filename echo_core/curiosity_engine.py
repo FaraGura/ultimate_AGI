@@ -39,7 +39,9 @@ class CuriosityEngine:
                 user_reply TEXT,
                 reply_relation_json TEXT,
                 replied_at REAL,
-                reply_status TEXT NOT NULL DEFAULT 'unanswered'
+                reply_status TEXT NOT NULL DEFAULT 'unanswered',
+                reflection_json TEXT,
+                reflected_at REAL
             )"""
         )
         # Безопасная миграция уже существующей таблицы.
@@ -51,6 +53,8 @@ class CuriosityEngine:
             ("reply_relation_json", "TEXT"),
             ("replied_at", "REAL"),
             ("reply_status", "TEXT NOT NULL DEFAULT 'unanswered'"),
+            ("reflection_json", "TEXT"),
+            ("reflected_at", "REAL"),
         ):
             if name not in columns:
                 self.db.execute(
@@ -101,6 +105,9 @@ class CuriosityEngine:
                 "relation": identity[1],
                 "target": identity[2],
                 "confidence": max(0.0, min(1.0, confidence)),
+                "observation_id": raw.get("observation_id"),
+                "source_text": str(raw.get("source_text") or ""),
+                "source_kind": str(raw.get("source_kind") or ""),
             })
         if len(facts) < 2:
             return None
@@ -239,6 +246,54 @@ class CuriosityEngine:
         )
         # True только если именно этот ответ впервые записан. Иначе старый
         # pending_reflection не должен выдаваться за новый сохранённый ответ.
+        return cursor.rowcount == 1
+
+    def get_interest_for_reflection(self, interest_key):
+        """Возвращает исходный вопрос, свидетельства и ответ для анализа."""
+        if not interest_key:
+            return None
+        row = self.db.fetchone(
+            """SELECT anchor, bridge_kind, evidence_json, question_text,
+                      user_reply, reply_relation_json, reply_status
+               FROM curiosity_interests WHERE interest_key = ?""",
+            (str(interest_key),),
+        )
+        if not row or row[6] != "pending_reflection":
+            return None
+        try:
+            evidence = json.loads(row[2] or "[]")
+        except (TypeError, ValueError):
+            evidence = []
+        try:
+            relation = json.loads(row[5] or "{}")
+        except (TypeError, ValueError):
+            relation = {}
+        return {
+            "interest_key": str(interest_key),
+            "anchor": row[0],
+            "bridge_kind": row[1],
+            "evidence": evidence if isinstance(evidence, list) else [],
+            "question": row[3],
+            "reply": row[4] or "",
+            "relation": relation if isinstance(relation, dict) else {},
+            "reply_status": row[6],
+        }
+
+    def save_interest_reflection(self, interest_key, reflection):
+        """Сохраняет разбор ответа, не меняя статус знания и не закрывая интерес."""
+        if not interest_key or not isinstance(reflection, dict):
+            return False
+        cursor = self.db.execute(
+            """UPDATE curiosity_interests
+               SET reflection_json = ?, reflected_at = ?,
+                   reply_status = 'analyzed_pending'
+               WHERE interest_key = ? AND reply_status = 'pending_reflection'""",
+            (
+                json.dumps(reflection, ensure_ascii=False),
+                time.time(),
+                str(interest_key),
+            ),
+        )
         return cursor.rowcount == 1
 
     def analyse_and_ask(self, user_text: str, response_text: str = ""):
