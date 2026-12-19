@@ -157,7 +157,7 @@ class SelfModel:
                 known.add(key)
                 added += 1
             index.sort(key=lambda item: float(item.get("timestamp", 0.0)))
-            # This is a working cache only; older source episodes remain independently recoverable from the append-only life ledger.
+            # This is a working cache only; older source episodes remain independently recoverable from the append-only life…
             bounded_index = index[-_MAX_OBSERVATIONS:]
             if added or len(bounded_index) != len(index):
                 self._data["autobiographical_index"] = bounded_index
@@ -587,7 +587,7 @@ class SelfModel:
                 if previous.get("signature") == signature:
                     continue
 
-                # Alternative strategies for the same intent are retained as evidence of flexibility, not automatically treated as errors.
+                # Alternative strategies for the same intent are retained as evidence of flexibility, not automatically treated…
                 confidence = min(0.65, len(episode_ids) / (len(episode_ids) + 2.0))
                 interpretation = (
                     f"В моём опыте повторяется способ действия: намерение «{intent}», "
