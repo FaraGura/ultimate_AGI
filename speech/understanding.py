@@ -743,15 +743,32 @@ class Understanding:
         # «бы» выражает возможное/желаемое, а не свершившееся.
         # Не превращаем «я бы пошёл» или «это могло бы случиться» в факт;
         # реплика остаётся в эпизоде разговора для последующего уточнения.
-        if getattr(f, "mood", "indicative") == "conditional" and f.act not in ("question", "command"):
+        conditional_statement = (
+            getattr(f, "mood", "indicative") == "conditional"
+            and f.act not in ("question", "command")
+        )
+        negation_scopes = getattr(f, "negation_scopes", []) or []
+        nested_negation = (
+            f.act not in ("question", "command")
+            and (
+                len(negation_scopes) > 1
+                or any(item.get("scope_parent_index") is not None for item in negation_scopes)
+            )
+        )
+        if conditional_statement or nested_negation:
             expression = sem.operator_expression(f)
             if mind is not None and mind.current is not None:
                 mind.current.decision["operator_expression"] = expression
+                if conditional_statement:
+                    reason = "Условное высказывание"
+                else:
+                    reason = "Высказывание с вложенным отрицанием"
                 mind.current.thoughts.append(
-                    "Условное высказывание сохранено как структура с областями действия операторов, "
-                    "а не как подтверждённый факт."
+                    f"{reason} сохранено как структура с областями действия операторов, "
+                    "а не сведено к одному флагу отрицания и не записано как подтверждённый факт."
                 )
-            self.core._note("dialogue", detail="conditional_statement")
+            detail = "conditional_statement" if conditional_statement else "nested_negation"
+            self.core._note("dialogue", detail=detail)
             return None
         if f.act in ("question", "command"):
             r = sem.answer(f, text)
