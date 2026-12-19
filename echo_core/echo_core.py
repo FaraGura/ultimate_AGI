@@ -128,7 +128,6 @@ class EchoCore:
         self.knowledge_extractor = KnowledgeExtractor(self.causal, self.db)
         self.knowledge_extractor._bridge_callback = self._bridge_fact_to_belief_graph
         # Теневой контур получает неизменяемые снимки завершённых ходов от Mind.
-        # Вызов только ставит пакет в ограниченную очередь; SQLite и анализ — в worker.
         from .shadow_learning import ShadowLearning
         self.shadow_learning = ShadowLearning(self.db, self.knowledge_extractor, self.logger)
         self.pos_tagger = POSTagger()
@@ -167,11 +166,9 @@ class EchoCore:
 
         self.confirmed_facts = {}
         self._last_statement: Optional[dict] = None
-        # Режим источника обучения привязан к потоку: фоновый учитель LM Studio
-        # не должен менять маршрут обычного чата в другом потоке.
+        # Режим источника обучения привязан к потоку: фоновый учитель LM Studio не должен менять маршрут обычного чата в другом потоке.
         self._teaching_mode_local = threading.local()
         # Все ходы используют общее состояние Mind/Understanding/памяти.
-        # Сериализуем только короткую обработку ответа, не сетевой запрос учителя.
         self._turn_lock = threading.RLock()
         self._teaching_by_ai = False
 
@@ -223,7 +220,6 @@ class EchoCore:
         self.review = MemoryReview(self)
 
         # Понимание: смысл реплики, модель себя и собеседника, чувства, причины.
-        # Подкорка (врождённые факты о чувствах, причинах, жестах) закладывается один раз.
         self._backup_before_migrations()
         self.levels = MemoryLevels(self)          # уровни памяти: эпизоды, навыки, знания…
         self.schemas = CoreSchemas(self)          # ядро: правила мира с переменными
@@ -232,15 +228,12 @@ class EchoCore:
         self.time_sense = TimeSense(self.db)
         # Навыки компьютера хранятся в SQLite и отмечаются на общей временной шкале.
         self.computer = ComputerInteraction(self.db, time_sense=self.time_sense)
-        # Единая модель собственного Я: связывает существующие подсистемы,
-        # не подменяя их память, цели, состояние или карточки людей.
+        # Единая модель собственного Я: связывает существующие подсистемы, не подменяя их память, цели, состояние или карточки людей.
         self.self_model = SelfModel(
             self.db, self.state, self.causal, self.goals_v2, self.episodic, self.persons,
             time_sense=self.time_sense
         )
         # Фиксируем границу запуска в общей временной линии и автобиографии.
-        # Интервал между запусками берётся только из системных UTC-отметок;
-        # он не трактуется как пережитое Эхо время.
         try:
             continuity = dict(getattr(self.time_sense, "startup_continuity", {}) or {})
             resumed_at = continuity.get("resumed_at") or self.time_sense.now().get("utc")
@@ -290,7 +283,6 @@ class EchoCore:
             self.mind = None
             self.logger.error(f"[Разум] не подключён: {e}", exc_info=True)
         # Не очищаем рабочую память автоматически при запуске.
-        # Старые связи можно проверить отдельно; их удаление требует явного решения.
 
         self._closed = False
         import atexit
@@ -706,8 +698,7 @@ class EchoCore:
             pulsed = True
         if not pulsed:
             return ""
-        # Временные обязательства важнее фоновой любознательности:
-        # наступившее напоминание должно попасть в ближайший цикл общения.
+        # Временные обязательства важнее фоновой любознательности: наступившее напоминание должно попасть в ближайший цикл общения.
         if not getattr(self, "_teaching_by_ai", False):
             clock = getattr(self, "time_sense", None)
             if clock is not None:
@@ -717,8 +708,7 @@ class EchoCore:
                         return "[НАПОМИНАНИЕ] " + reminder["description"]
                 except Exception as e:
                     self.logger.error(f"[Время] не удалось выдать напоминание: {e}")
-        # Сначала Эхо может вынести в разговор собственный вопрос
-        # о повторяющемся выборе, найденном при анализе её истории.
+        # Сначала Эхо может вынести в разговор собственный вопрос о повторяющемся выборе, найденном при анализе её истории.
         if not getattr(self, "_teaching_by_ai", False):
             model = getattr(self, "self_model", None)
             if model is not None:
@@ -730,9 +720,7 @@ class EchoCore:
                     self.logger.error(
                         f"[Самомодель] не удалось задать вопрос о собственном опыте: {e}"
                     )
-        # Открытый исследовательский вопрос может стать инициативой Эхо:
-        # формулировка сохраняется, чтобы следующий ответ можно было связать
-        # именно с этим вопросом, даже если он дан после паузы или перезапуска.
+        # Открытый исследовательский вопрос может стать инициативой Эхо: формулировка сохраняется, чтобы следующий ответ можно было связать именно с этим вопросом, даже если он дан после паузы или перезапуска.
         if not getattr(self, "_teaching_by_ai", False):
             shadow = getattr(self, "shadow_learning", None)
             if shadow is not None:
@@ -868,9 +856,7 @@ class EchoCore:
     def recover_dialogue_turns(self):
         """Возвращает незавершённые ходы по порядку, не теряя уже готовые ответы."""
         now = time.time()
-        # Если процесс оборвался во время генерации, повторяем ход. Это
-        # at-least-once восстановление: возможны повторные внутренние записи,
-        # но пользовательская реплика и ответ не исчезают.
+        # Если процесс оборвался во время генерации, повторяем ход.
         self.db.execute(
             "UPDATE dialogue_outbox SET status='queued', updated_at=? "
             "WHERE status='processing'",
@@ -924,9 +910,7 @@ class EchoCore:
                 f"[Диалог] Ошибка хода {turn_id}: {error_text}", exc_info=True
             )
 
-        # Сохранение результата находится ВНЕ try генерации. Ошибка записи
-        # не должна подменять уже сформированный ответ сообщением об ошибке.
-        # При сбое записи ход останется processing и будет повторён при старте.
+        # Сохранение результата находится ВНЕ try генерации.
         save_error = None
         for attempt in range(3):
             try:
@@ -942,9 +926,7 @@ class EchoCore:
                 if attempt < 2:
                     time.sleep(0.15 * (attempt + 1))
         if save_error is not None:
-            # Даже если диск/SQLite временно недоступен, не выбрасываем уже
-            # сформированный ответ: показываем его сейчас. Запись останется
-            # processing и будет повторно обработана при следующем запуске.
+            # Даже если диск/SQLite временно недоступен, не выбрасываем уже сформированный ответ: показываем его сейчас.
             self.logger.error(
                 f"[Диалог] Ответ {turn_id} не удалось закрепить в outbox "
                 f"после 3 попыток: {save_error}",
@@ -970,12 +952,10 @@ class EchoCore:
         if teaching_mode is not None:
             self._teaching_by_ai = teaching_mode
         try:
-            # Общий когнитивный контекст хода защищён блокировкой. Mind передаёт
-            # снимок в неблокирующую очередь; тяжёлый анализ выполняется отдельно.
+            # Общий когнитивный контекст хода защищён блокировкой.
             with self._turn_lock:
                 response = self._generate_response_impl(user_text, turn_id=turn_id)
-            # Снимок уже поставлен в очередь внутри Mind.finish(); здесь не
-            # дублируем реплику и не ждём фонового анализа.
+            # Снимок уже поставлен в очередь внутри Mind.finish(); здесь не дублируем реплику и не ждём фонового анализа.
             return response
         finally:
             self._teaching_by_ai = previous_mode
@@ -986,11 +966,9 @@ class EchoCore:
         """Ход разговора целиком: разум отмечает реакцию на прошлое действие, потом
         понимание и ядро строят ответ, потом разум оценивает последствия, при
         необходимости обдумывает ответ и записывает действие в журнал."""
-        # Стабильный ID на весь входящий ход: если один обработчик вызовется
-        # повторно, событие не будет записано второй раз.
+        # Стабильный ID на весь входящий ход: если один обработчик вызовется повторно, событие не будет записано второй раз.
         self._current_turn_id = str(turn_id or uuid.uuid4().hex)
-        # Снимок нужен, чтобы post() отличал факт текущего хода от
-        # _last_statement, оставшегося после предыдущего вопроса/обучения.
+        # Снимок нужен, чтобы post() отличал факт текущего хода от _last_statement, оставшегося после предыдущего вопроса/обучения.
         self._turn_last_statement_before = self._last_statement
         mind = getattr(self, "mind", None)
         if mind is None or self._teaching_by_ai:
@@ -998,14 +976,12 @@ class EchoCore:
         # Ответ на вопрос Эхо о незнакомом слове должен попасть в PendingTeach.
         if self.dialogue_controller.pending_teach.is_active():
             return self._understand_and_respond(user_text)
-        # Запоминаем кандидата до ранней реакции Mind, чтобы она не скрыла
-        # неизвестную лексику от механизма обучения.
+        # Запоминаем кандидата до ранней реакции Mind, чтобы она не скрыла неизвестную лексику от механизма обучения.
         unknown_word = self._find_unknown_word(user_text)
         try:
             mind.begin(user_text)
             early = mind.perceive(user_text)
-            # Вопросы о собственных действиях Эхо должны попадать в её
-            # рефлексию, а не теряться среди обычных вопросов к базе знаний.
+            # Вопросы о собственных действиях Эхо должны попадать в её рефлексию, а не теряться среди обычных вопросов к базе знаний.
             if early is None:
                 reflection_frame = mind._frame(user_text)
                 early = mind.reflect(reflection_frame, user_text)
@@ -1016,18 +992,15 @@ class EchoCore:
             # Даже ранний ответ Mind не должен терять обнаруженную новую лексику.
             if unknown_word:
                 early = self._append_unknown_word_question(user_text, early, unknown_word)
-            # Mind может ответить до основного речевого конвейера; участники
-            # этой реплики всё равно должны попасть в краткий контекст диалога.
+            # Mind может ответить до основного речевого конвейера; участники этой реплики всё равно должны попасть в краткий контекст диалога.
             try:
                 if self.understanding is not None:
                     self.understanding.observe_dialogue_context(user_text)
             except Exception as e:
                 self.logger.debug(f"[Контекст диалога] ранний ответ Mind: {e}")
-            # Ранний ответ Mind проходит через тот же журнал эпизодов и
-            # автобиографический индекс, что и обычный ответ.
+            # Ранний ответ Mind проходит через тот же журнал эпизодов и автобиографический индекс, что и обычный ответ.
             self._remember_episode(user_text, early, None, "MIND_EARLY")
-            # Ранний ответ Mind тоже завершает ход диалога: синхронизируем
-            # историю и тему Understanding так же, как на обычном пути.
+            # Ранний ответ Mind тоже завершает ход диалога: синхронизируем историю и тему Understanding так же, как на обычном пути.
             response = early
         else:
             response = self._understand_and_respond(
@@ -1039,8 +1012,7 @@ class EchoCore:
             self.logger.error(f"[Разум] finish: {e}", exc_info=True)
             mind.current = None
             final_response = response
-        # История должна содержать именно ту формулировку, которую увидел
-        # собеседник, уже после всех изменений Mind.
+        # История должна содержать именно ту формулировку, которую увидел собеседник, уже после всех изменений Mind.
         self._safe_post(user_text, final_response)
         return final_response
 
@@ -1057,8 +1029,7 @@ class EchoCore:
         u = getattr(self, "understanding", None)
         if self._teaching_by_ai or u is None:
             return self._respond(user_text)
-        # Активное объяснение — отдельный диалоговый контекст. Не даём Understanding
-        # перехватить ответ до того, как его обработает PendingTeach.
+        # Активное объяснение — отдельный диалоговый контекст.
         if self.dialogue_controller.pending_teach.is_active():
             return self._respond(user_text)
         if unknown_word is None:
@@ -1073,14 +1044,12 @@ class EchoCore:
         if reply and not rest:
             if unknown_word:
                 reply = self._append_unknown_word_question(user_text, reply, unknown_word)
-            # Обычный ответ Understanding также должен попасть в автобиографию,
-            # а не только в эпизодическую память.
+            # Обычный ответ Understanding также должен попасть в автобиографию, а не только в эпизодическую память.
             self._remember_episode(user_text, reply, {"importance": 0.6}, "UNDERSTANDING")
             if not defer_post:
                 self._safe_post(text, reply)
             return reply
-        # Не склеиваем необработанные предложения обратно в одну реплику:
-        # иначе речевой акт первого предложения может изменить обработку второго.
+        # Не склеиваем необработанные предложения обратно в одну реплику: иначе речевой акт первого предложения может изменить обработку второго.
         fallback_texts = [
             part.strip() for part in re.split(r"(?<=[.!?;])\s+", rest or text)
             if part.strip()
@@ -1090,10 +1059,7 @@ class EchoCore:
         try:
             for fallback_text in fallback_texts:
                 fallback_response = self._respond(fallback_text)
-                # Mind заранее собрал смысловой кандидат ответа. Даём ему
-                # отдельный шанс выразить этот смысл, если базовый обработчик
-                # ограничился пустым подтверждением. Это не меняет обучение
-                # и не превращает пользовательскую позицию в обязательную истину.
+                # Mind заранее собрал смысловой кандидат ответа.
                 mind = getattr(self, "mind", None)
                 if mind is not None:
                     try:
@@ -1116,8 +1082,7 @@ class EchoCore:
             response = reply + (" " + body if body else "")
         if unknown_word:
             response = self._append_unknown_word_question(user_text, response, unknown_word)
-        # Необработанные Understanding фрагменты тоже завершаются реальным ответом
-        # и должны иметь собственную запись в общей автобиографии.
+        # Необработанные Understanding фрагменты тоже завершаются реальным ответом и должны иметь собственную запись в общей автобиографии.
         self._remember_episode(user_text, response, {"importance": 0.6}, "UNDERSTANDING_FALLBACK")
         if not defer_post:
             self._safe_post(text, response)
@@ -1259,8 +1224,7 @@ class EchoCore:
                             "target": fact["object"],
                             "relation": fact["relation"],
                         }
-                        # Тот же путь, что и обучение от человека (нормальные формы, журнал),
-                        # но с пониженным доверием и пометкой «ai_teacher»
+                        # Тот же путь, что и обучение от человека (нормальные формы, журнал), но с пониженным доверием и пометкой «ai_teacher»
                         self._learn_fact(fact["subject"], fact["relation"], fact["object"],
                                          method="ai_teacher", confidence=AI_TEACH_CONFIDENCE)
             return "ok" if facts else ""
@@ -1268,8 +1232,7 @@ class EchoCore:
         active_goals = self.goals_v2.get_active_goals()
         self.skill_layer.activate({"user_text": user_text, "goals": [g.description for g in active_goals]})
 
-        # Ожидание (например, подтверждение имени) нужно проверить ДО build():
-        # build() сам сбрасывает ожидание, получив «да»/«нет».
+        # Ожидание (например, подтверждение имени) нужно проверить ДО build(): build() сам сбрасывает ожидание, получив «да»/«нет».
         had_expectation = self.dialogue_controller.has_pending_expectation()
 
         episode = self.episode_builder.build(user_text)
@@ -1278,8 +1241,6 @@ class EchoCore:
         self._trace("DUL", f"act={act}, focus={focus}")
 
         # Сначала диалоговый домен (ожидания и активное обучение слову).
-        # Если реплика завершает ожидание/объясняет слово, не записываем её
-        # параллельно как независимое событие личного опыта.
         dialogue_response = self.dialogue_controller.handle_dialogue(
             user_text, episode, act, had_expectation
         )
@@ -1327,10 +1288,7 @@ class EchoCore:
             self._remember_episode(user_text, response, frame, act)
             return response
 
-        # Извлечение знаний допустимо только когда старый фреймовый разбор
-        # действительно выделил структуру сообщения. Короткая фраза сама по
-        # себе не является признаком учебного утверждения: это может быть
-        # реакция, оценка или продолжение разговора.
+        # Извлечение знаний допустимо только когда старый фреймовый разбор действительно выделил структуру сообщения.
         frame_is_empty = not (
             frame and (frame.get("action") or (frame.get("actor") and frame.get("object")))
         )
@@ -1348,8 +1306,7 @@ class EchoCore:
                 parts = []
                 if positives:
                     self._last_statement = dict(positives[0])
-                    # Знание сохраняется в фоне. Не превращаем каждое утверждение
-                    # собеседника в объявление «я запомнила» — это ломает естественный диалог.
+                    # Знание сохраняется в фоне.
                     for f in positives:
                         note = self.awareness.contradiction_note(f)
                         if note:
@@ -1462,8 +1419,7 @@ class EchoCore:
                 and not getattr(self, "_defer_unknown_word_prompt", False)):
             unknown = self._find_unknown_word(user_text)
             if unknown:
-                # Если смысл реплики не удалось восстановить, просим контекст,
-                # но не превращаем обычный разговор в урок с PendingTeach.
+                # Если смысл реплики не удалось восстановить, просим контекст, но не превращаем обычный разговор в урок с PendingTeach.
                 response = (
                     f"[{self.state.cognitive.mode.upper()}] "
                     f"Я пока не уловила, что означает «{unknown}» именно здесь. "
@@ -1503,8 +1459,7 @@ class EchoCore:
         m = self._USER_NAME_SET.match(user_text)
         if m and not user_text.strip().endswith("?"):
             name = m.group(1).strip().capitalize()
-            # Не записываем имя только в legacy-ключ: Persons — единственный
-            # источник истины о текущем собеседнике и его личной памяти.
+            # Не записываем имя только в legacy-ключ: Persons — единственный источник истины о текущем собеседнике и его личной памяти.
             if getattr(self, "persons", None):
                 result = self.persons.introduce(name)
                 if not result.get("new"):
@@ -1553,15 +1508,12 @@ class EchoCore:
             return None
         if not frame or not frame.get("action"):
             return frame
-        # Вопросы и мнения остаются частью эпизода, но не должны
-        # автоматически становиться наблюдениями о мире/личном опыте.
+        # Вопросы и мнения остаются частью эпизода, но не должны автоматически становиться наблюдениями о мире/личном опыте.
         if act in ("QUESTION", "REFLECTION") or user_text.strip().endswith("?"):
             return frame
         actor = (frame.get("actor") or "user").strip()
         target = (frame.get("object") or frame.get("action")).strip()
         # Содержание сообщения не даёт права выдумывать время самого события.
-        # Сохраняем его как сообщённое событие: recorded_at фиксирует момент
-        # рассказа, а occurred_at остаётся неизвестным до отдельного уточнения.
         clock = getattr(self, "time_sense", None)
         if clock is not None:
             try:
@@ -1595,9 +1547,7 @@ class EchoCore:
         episode_id = self.memory.remember_episode(user_text, response, importance=importance)
         # Mind.finish обогатит эту же запись итогом принятого решения.
         self._last_episode_id = episode_id
-        # Каждый завершённый диалоговый ход становится отдельным временным
-        # происшествием. Это связывает хронологию TimeSense с эпизодической
-        # памятью, не смешивая время события со временем последующей записи.
+        # Каждый завершённый диалоговый ход становится отдельным временным происшествием.
         clock = getattr(self, "time_sense", None)
         if clock is not None:
             try:
@@ -1614,7 +1564,6 @@ class EchoCore:
                     source_text=f"episode:{episode_id}",
                 )
                 # Отдельно отмечаем сам факт общения со стороны собеседника.
-                # Это время произнесения реплики, а не время описанного в ней события.
                 clock.record_occurrence(
                     subject="user",
                     action="dialogue_turn",
@@ -1629,8 +1578,6 @@ class EchoCore:
             except Exception as e:
                 self.logger.debug(f"Временная запись диалога не добавлена ({e})")
         # Автобиографический индекс хранит ссылку на эпизод, а не копию диалога.
-        # Это даёт SelfModel непрерывную историю взаимодействий, не превращая
-        # каждую реплику в новую черту личности или подтверждённое убеждение.
         self_model = getattr(self, "self_model", None)
         if self_model is not None:
             try:
@@ -1646,7 +1593,6 @@ class EchoCore:
             except Exception as e:
                 self.logger.debug(f"Автобиографический индекс не обновлён ({e})")
         # Сохраняем сам эпизод независимо от речевого акта.
-        # Но из одного высказанного мнения нельзя выводить закономерность мира.
         if frame and frame.get("action") and act != "REFLECTION":
             try:
                 self._trigger_induction(frame)
@@ -1728,8 +1674,6 @@ class EchoCore:
                     self._learn_fact(source, relation, target, method="confirmed_ai")
 
                 # Максимальное доверие — только после подтверждения Сёмой.
-                # Имя используется как текущий маркер личности; цифровая подпись
-                # будет более надёжным способом проверки на будущих экземплярах.
                 current_name = self.persons.name_of(self.persons.current) if getattr(self, "persons", None) else None
                 is_sema = normalize(current_name or "") in {"сёма", "сема"}
                 if is_sema:
@@ -1803,9 +1747,7 @@ class EchoCore:
         if any(self.causal.is_axiom(form) for form in forms):
             return True
 
-        # Языковое ядро содержит не только символы/действия/состояния,
-        # но и свойства, наречия, логические и служебные элементы. Читаем
-        # именно значения payload, а не внутренние ID узлов вроде "adj_big".
+        # Языковое ядро содержит не только символы/действия/состояния, но и свойства, наречия, логические и служебные элементы.
         kernel = getattr(self, "_language_lexicon_cache", None)
         if kernel is None:
             kernel = set()
@@ -1832,8 +1774,6 @@ class EchoCore:
 
         for form in forms:
             # learning_journal — долговременный журнал фактов и словарных связей.
-            # Старые/импортированные записи могут присутствовать там до появления
-            # соответствующего ребра в одном из графов.
             if self.db.fetchone(
                 "SELECT 1 FROM learning_journal WHERE status = 'active' "
                 "AND (LOWER(subject) = ? OR LOWER(object) = ?) LIMIT 1",
@@ -1850,8 +1790,7 @@ class EchoCore:
                 (form, form),
             ):
                 return True
-        # Изолированный узел graph_nodes не доказывает, что слово изучено:
-        # он мог появиться как техническая/промежуточная запись без значения.
+        # Изолированный узел graph_nodes не доказывает, что слово изучено: он мог появиться как техническая/промежуточная запись без значения.
         return False
 
     def _find_unknown_word(self, user_text: str) -> Optional[str]:
@@ -1937,10 +1876,7 @@ class EchoCore:
                 if self._same_lemma(fact_source, fact_target) or normalize(fact_source) == normalize(fact_target):
                     continue  # «млекопитающее — это млекопитающее»
                 if normalize(fact_source) == normalize(concept) or self._same_lemma(fact_source, concept):
-                    # Фильтр по уверенности: показываем только факты с высоким confidence,
-                    # если они не из external_db (ConceptNet/Wikidata)
-                    # Внешние базы и то, чему научил пользователь, показываем;
-                    # прочее (LLM-учитель, догадки) — только при высокой уверенности.
+                    # Фильтр по уверенности: показываем только факты с высоким confidence, если они не из external_db (ConceptNet/Wikidata) Внешние базы и то, чему научил пользователь, показываем; прочее (LLM-учитель, догадки) — только при высокой уверенности.
                     is_external = "external_db" in str(fact_provenance)
                     is_user = "user_teaching" in str(fact_provenance)
                     is_ai = "local_llm_teacher" in str(fact_provenance)
@@ -1972,8 +1908,7 @@ class EchoCore:
                         add_unique(property_parts, fact_target)
                     # LIKES, HAS, CAUSES, HELPS, MEANS… — не «признаки»; о них отвечает понимание
                 elif normalize(fact_target) == normalize(concept) and fact_relation == "RELATED_TO":
-                    # Обратные ConceptNet-связи часто являются словоформами или близкими
-                    # ассоциациями. Они полезны, но не должны вытеснять прямые факты.
+                    # Обратные ConceptNet-связи часто являются словоформами или близкими ассоциациями.
                     if len(related_parts) < 3 and not self._same_lemma(fact_source, concept):
                         add_unique(related_parts, fact_source)
             parts = []
