@@ -229,18 +229,61 @@ class Mind:
                             relation,
                         )
                         if stored:
+                            focus_key = pending_question["focus_key"]
+                            action_id = pending_question["action_id"]
+                            focus = next(
+                                (item for item in shadow.recent_sleep_focus(
+                                    limit=500, status=None
+                                ) if item.get("focus_key") == focus_key),
+                                None,
+                            )
+                            evidence = (focus or {}).get("evidence") or []
+                            analysis = self.discourse.analyze_sleep_answer(
+                                pending_question["text"], text, evidence
+                            )
+                            shadow.analyze_sleep_focus_reply(
+                                focus_key, action_id, analysis
+                            )
                             self.current.decision = self.current.decision or {}
                             self.current.decision["sleep_focus_user_reply"] = {
-                                "focus_key": pending_question["focus_key"],
+                                "focus_key": focus_key,
                                 "relation": dict(relation),
-                                "status": "pending_reflection",
+                                "analysis": dict(analysis),
+                                "status": "analyzed_pending",
                                 "origin": "proactive_question",
                             }
                             self.current.thoughts.append(
-                                "Собеседник ответил на мой самостоятельно заданный вопрос. "
-                                "Сохранила ответ рядом с открытым исследовательским вопросом; "
-                                "его ещё нужно сопоставить с исходными свидетельствами."
+                                "Сопоставила ответ собеседника с исходными эпизодами. "
+                                f"Структурный результат: {analysis.get('status')}; "
+                                "это проверка связи, а не оценка истинности ответа."
                             )
+                            if analysis.get("status") in {
+                                "insufficient_link", "multiple_contexts"
+                            }:
+                                subject = str((focus or {}).get("subject") or "эту связь")
+                                variants = list(dict.fromkeys(
+                                    str(item.get("object") or "").strip()
+                                    for item in evidence
+                                    if isinstance(item, dict)
+                                    and str(item.get("object") or "").strip()
+                                ))
+                                if analysis.get("status") == "multiple_contexts":
+                                    examples = "; ".join(
+                                        f"«{item}»" for item in variants[:3]
+                                    )
+                                    followup = (
+                                        "В моих исходных наблюдениях остаются разные варианты: "
+                                        f"{examples}. Какое условие, по-твоему, разделяет эти случаи?"
+                                    )
+                                else:
+                                    followup = (
+                                        f"Я пока не могу связать твой ответ с исходными наблюдениями "
+                                        f"о «{subject}». Можешь привести конкретный пример или "
+                                        "объяснить, к какому из этих наблюдений ты относишь ответ?"
+                                    )
+                                shadow.set_sleep_focus_followup(focus_key, followup)
+                                self.current.decision["sleep_focus_followup"] = followup
+                                return "[ВОПРОС ЭХО] " + followup
                             return None
             except Exception as exc:
                 self.core.logger.debug(
