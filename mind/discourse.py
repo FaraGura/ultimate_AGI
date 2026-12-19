@@ -150,7 +150,7 @@ class DiscourseRelation:
         except Exception:
             return []
 
-    def generalize_sleep_evidence(self, evidence, awareness=None) -> Dict:
+    def generalize_sleep_evidence(self, evidence, awareness=None, focus_subject="", focus_relation="") -> Dict:
         """Строит осторожные общие модели из разных эпизодов.
 
         Обобщение разрешено только через уже известные связи IS_A в памяти
@@ -162,8 +162,8 @@ class DiscourseRelation:
         for item in evidence or []:
             if not isinstance(item, dict):
                 continue
-            subject = str(item.get("subject") or "").strip()
-            relation = str(item.get("relation") or "").strip().upper()
+            subject = str(item.get("subject") or focus_subject or "").strip()
+            relation = str(item.get("relation") or focus_relation or "").strip().upper()
             target = str(item.get("object") or "").strip()
             observation_id = item.get("observation_id")
             if not subject or not relation or not target:
@@ -281,7 +281,7 @@ class DiscourseRelation:
             "truth_assessed": False,
         }
 
-    def compare_sleep_hypotheses(self, evidence, user_explanation="", awareness=None) -> Dict:
+    def compare_sleep_hypotheses(self, evidence, user_explanation="", awareness=None, focus_subject="", focus_relation="") -> Dict:
         """Сохраняет конкурирующие варианты и показывает их связь с эпизодами.
 
         Разные значения не объявляются логическим противоречием: они могут
@@ -355,7 +355,10 @@ class DiscourseRelation:
         hypotheses.sort(
             key=lambda item: (-item["support_count"], item["target"].casefold())
         )
-        generalization = self.generalize_sleep_evidence(evidence, awareness=awareness)
+        generalization = self.generalize_sleep_evidence(
+            evidence, awareness=awareness,
+            focus_subject=focus_subject, focus_relation=focus_relation,
+        )
         return {
             "hypotheses": hypotheses,
             "generalized_models": generalization.get("models", []),
