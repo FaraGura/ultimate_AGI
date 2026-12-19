@@ -133,6 +133,74 @@ class Semantics:
         return cw if "чувство" in self.u._out(cw, "IS_A") else None
 
     # ═════════════ Разбор → утверждения ═════════════
+    def operator_expression(self, f: Frame) -> Dict:
+        """Return a dialogue-safe representation of predicate and operator scope.
+
+        This is deliberately separate from confirmed-fact storage: a conditional
+        or multiply-negated sentence must retain its structure without being
+        flattened into the legacy Frame.neg boolean.
+        """
+        negations = [
+            dict(item) for item in (getattr(f, "negation_scopes", []) or [])
+            if isinstance(item, dict)
+        ]
+        nodes = {}
+        for item in negations:
+            target_index = item.get("target_index")
+            if target_index is None:
+                continue
+            nodes[target_index] = {
+                "operator": "NOT",
+                "target": {
+                    "index": target_index,
+                    "surface": item.get("target", ""),
+                    "lemma": item.get("lemma", ""),
+                    "pos": item.get("pos", ""),
+                },
+                "scope": item.get("scope", "predicate_or_clause"),
+                "children": [],
+            }
+
+        roots = []
+        for item in negations:
+            target_index = item.get("target_index")
+            node = nodes.get(target_index)
+            if node is None:
+                continue
+            parent_index = item.get("scope_parent_index")
+            parent = nodes.get(parent_index)
+            if parent is not None and parent is not node:
+                parent["children"].append(node)
+            else:
+                node["governed_by"] = item.get("scope_parent")
+                roots.append(node)
+
+        modality = [
+            {
+                "kind": item.get("kind"),
+                "target": item.get("target") or f.pred,
+                "target_role": item.get("target_role"),
+                "scope": item.get("scope", "predicate"),
+                "token_index": item.get("token_index"),
+            }
+            for item in (getattr(f, "operators", []) or [])
+            if item.get("kind") != "negation"
+        ]
+        return {
+            "kind": "proposition",
+            "subject": self.node(f.subj) if f.subj is not None and f.subj.kind != "wh" else None,
+            "predicate": f.pred or None,
+            "predicate_pos": f.pred_pos or None,
+            "complement": f.xcomp or None,
+            "nominal_complement": f.nominal.lemma if f.nominal is not None else None,
+            "mood": getattr(f, "mood", "indicative"),
+            "modality": modality,
+            "operator_scope": roots,
+            "scope_complete": all(
+                item.get("target_index") in nodes for item in negations
+            ),
+        }
+
     def props(self, f: Frame) -> List[Prop]:
         out: List[Prop] = []
         subj = self.node(f.subj) if f.subj is not None and f.subj.kind != "wh" else None
