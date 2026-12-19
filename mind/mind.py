@@ -387,6 +387,33 @@ class Mind:
                 # сохраняю ответ собеседника именно при структурной связи
                 # с этим вопросом. Это материал для анализа, не готовый факт.
                 previous_decision = previous.decision or {}
+                curiosity_interest = previous_decision.get("response_curiosity_interest")
+                if curiosity_interest is None:
+                    curiosity_interest = (previous_decision.get("pre_answer") or {}).get(
+                        "response_curiosity_interest"
+                    )
+                if curiosity_interest and self.current is not None:
+                    curiosity_engine = getattr(self.core, "curiosity_engine", None)
+                    if curiosity_engine is not None:
+                        try:
+                            stored_interest_reply = curiosity_engine.record_interest_reply(
+                                curiosity_interest.get("interest_key"), text, relation
+                            )
+                            if stored_interest_reply:
+                                self.current.decision["curiosity_interest_reply"] = {
+                                    "interest_key": curiosity_interest.get("interest_key"),
+                                    "relation": dict(relation),
+                                    "status": "pending_reflection",
+                                }
+                                self.current.thoughts.append(
+                                    "Собеседник ответил на мой самостоятельный исследовательский вопрос. "
+                                    "Сохранила ответ вместе с вопросом; его содержание ещё предстоит "
+                                    "сопоставить с исходными связями, а не принимать за готовую истину."
+                                )
+                        except Exception as exc:
+                            self.core.logger.debug(
+                                f"[Любознательность] ответ на вопрос не сохранён: {exc}"
+                            )
                 sleep_focus = previous_decision.get("response_sleep_focus")
                 if sleep_focus is None:
                     sleep_focus = (previous_decision.get("pre_answer") or {}).get(
