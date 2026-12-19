@@ -275,7 +275,13 @@ class Mind:
                                 f"Сформировано вариантов: "
                                 f"{len(hypothesis_review.get('hypotheses') or [])}; "
                                 f"кандидатов обобщённой модели: "
-                                f"{len(hypothesis_review.get('generalized_models') or [])}. "
+                                f"{len(hypothesis_review.get('generalized_models') or [])}; "
+                                f"общих признаковых связей: "
+                                f"{sum(len(item.get('shared_target_features') or []) "
+                                f"for item in hypothesis_review.get('generalized_models') or [])}; "
+                                f"сопоставлений контекста: "
+                                f"{sum(len(item.get('context_comparisons') or []) "
+                                f"for item in hypothesis_review.get('generalized_models') or [])}. "
                                 "Обобщения остаются гипотезами; частота не считается доказательством."
                             )
                             status = analysis.get("status")
