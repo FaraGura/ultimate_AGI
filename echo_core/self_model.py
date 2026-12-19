@@ -86,6 +86,7 @@ class SelfModel:
             "relationship_notes": {},
             "self_observations": [],
             "self_state_history": [],
+            "self_history_reflections": {},
             "last_reflection_at": None,
         }
 
@@ -514,6 +515,134 @@ class SelfModel:
         """Return aggregate evidence about decisions without scanning episodes."""
         with self._lock:
             return json.loads(json.dumps(self._data.get("decision_patterns", {}), ensure_ascii=False))
+
+    def reflect_on_self_history(self, min_repetitions: int = 3) -> list:
+        """Find recurring behavioral tendencies from Echo's recorded decisions.
+
+        A repeated strategy is only a candidate pattern, not a personality
+        diagnosis. Alternatives remain attached as variation/counter-evidence;
+        no live personality weights or response policies are changed.
+        """
+        threshold = max(3, int(min_repetitions))
+        with self._lock:
+            patterns = self._data.get("decision_patterns", {})
+            reflections = self._data.setdefault("self_history_reflections", {})
+            by_intent = {}
+            for key, pattern in patterns.items():
+                intent = str(pattern.get("intent") or "").strip()
+                if not intent or intent.lower() == "unknown":
+                    continue
+                by_intent.setdefault(intent, []).append((key, pattern))
+
+            created = []
+            for key, pattern in patterns.items():
+                intent = str(pattern.get("intent") or "").strip()
+                mechanism = str(pattern.get("mechanism") or "").strip()
+                mode = str(pattern.get("mode") or "").strip()
+                if not intent or not mechanism or not mode:
+                    continue
+                if any(value.lower() == "unknown" for value in (intent, mechanism, mode)):
+                    continue
+
+                try:
+                    delivered = int(pattern.get("delivered", 0))
+                except (TypeError, ValueError):
+                    delivered = 0
+                episode_ids = list(dict.fromkeys(
+                    str(value) for value in (pattern.get("evidence_episode_ids") or [])
+                    if value is not None and str(value).strip()
+                ))
+                # Aggregate counts alone are insufficient: require several
+                # independently identifiable episodes as direct provenance.
+                if delivered < threshold or len(episode_ids) < threshold:
+                    continue
+
+                alternatives = []
+                for other_key, other in by_intent.get(intent, []):
+                    if other_key == key:
+                        continue
+                    other_ids = list(dict.fromkeys(
+                        str(value) for value in (other.get("evidence_episode_ids") or [])
+                        if value is not None and str(value).strip()
+                    ))
+                    if not other_ids:
+                        continue
+                    alternatives.append({
+                        "pattern_key": other_key,
+                        "mechanism": other.get("mechanism", "unknown"),
+                        "mode": other.get("mode", "unknown"),
+                        "delivered": int(other.get("delivered", 0) or 0),
+                        "evidence_episode_ids": other_ids,
+                    })
+
+                first_seen = pattern.get("first_seen_at")
+                last_seen = pattern.get("last_seen_at")
+                signature_payload = {
+                    "delivered": delivered,
+                    "episode_ids": sorted(episode_ids),
+                    "alternatives": [
+                        (item["pattern_key"], item["delivered"],
+                         tuple(sorted(item["evidence_episode_ids"])))
+                        for item in alternatives
+                    ],
+                }
+                signature = json.dumps(
+                    signature_payload, ensure_ascii=False, sort_keys=True
+                )
+                previous = reflections.get(key, {})
+                if previous.get("signature") == signature:
+                    continue
+
+                # Alternative strategies for the same intent are retained as
+                # evidence of flexibility, not automatically treated as errors.
+                confidence = min(0.65, len(episode_ids) / (len(episode_ids) + 2.0))
+                interpretation = (
+                    f"В моём опыте повторяется способ действия: намерение «{intent}», "
+                    f"механизм «{mechanism}», режим «{mode}». "
+                    f"Он отмечен в {len(episode_ids)} разных эпизодах; "
+                    "это предварительная поведенческая тенденция, а не установленная черта."
+                )
+                item = {
+                    "pattern_key": key,
+                    "intent": intent,
+                    "mechanism": mechanism,
+                    "mode": mode,
+                    "interpretation": interpretation,
+                    "delivered": delivered,
+                    "distinct_episode_count": len(episode_ids),
+                    "evidence_episode_ids": episode_ids,
+                    "alternative_evidence": alternatives,
+                    "first_seen_at": first_seen,
+                    "last_seen_at": last_seen,
+                    "confidence": confidence,
+                    "signature": signature,
+                    "status": "candidate",
+                    "candidate_type": "behavioral_tendency",
+                    "truth_assessed": False,
+                    "promoted": False,
+                    "timestamp": time.time(),
+                }
+                reflections[key] = item
+                self._data.setdefault("self_observations", []).append({
+                    "description": interpretation,
+                    "source": "self_history_reflection",
+                    "confidence": confidence,
+                    "timestamp": item["timestamp"],
+                    "evidence_episode_ids": episode_ids,
+                    "alternative_evidence": alternatives,
+                    "pattern_key": key,
+                    "candidate_type": "behavioral_tendency",
+                    "status": "candidate",
+                })
+                created.append(dict(item))
+
+            if created:
+                self._data["self_observations"] = self._data["self_observations"][-_MAX_OBSERVATIONS:]
+                self._data["last_reflection_at"] = max(
+                    item["timestamp"] for item in created
+                )
+                self._persist()
+            return created
 
     def reflect_on_decision_patterns(self, min_assessed: int = 3) -> list:
         """Create evidence-backed sleep reflections from repeated decisions.
