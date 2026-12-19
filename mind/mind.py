@@ -241,21 +241,36 @@ class Mind:
                             analysis = self.discourse.analyze_sleep_answer(
                                 pending_question["text"], text, evidence
                             )
+                            hypothesis_review = self.discourse.compare_sleep_hypotheses(
+                                evidence, user_explanation=text
+                            )
+                            hypothesis_version = shadow.save_sleep_hypothesis_review(
+                                focus_key, hypothesis_review
+                            )
                             shadow.analyze_sleep_focus_reply(
-                                focus_key, action_id, analysis
+                                focus_key, action_id, {
+                                    **analysis,
+                                    "hypothesis_review_version": hypothesis_version,
+                                    "hypothesis_review": hypothesis_review,
+                                }
                             )
                             self.current.decision = self.current.decision or {}
                             self.current.decision["sleep_focus_user_reply"] = {
                                 "focus_key": focus_key,
                                 "relation": dict(relation),
                                 "analysis": dict(analysis),
+                                "hypothesis_review": dict(hypothesis_review),
+                                "hypothesis_review_version": hypothesis_version,
                                 "status": "analyzed_pending",
                                 "origin": "proactive_question",
                             }
                             self.current.thoughts.append(
                                 "Сопоставила ответ собеседника с исходными эпизодами. "
                                 f"Структурный результат: {analysis.get('status')}; "
-                                "это проверка связи, а не оценка истинности ответа."
+                                "это проверка связи, а не оценка истинности ответа. "
+                                f"Сформировано конкурирующих вариантов: "
+                                f"{len(hypothesis_review.get('hypotheses') or [])}; "
+                                "частота эпизодов не считается доказательством."
                             )
                             status = analysis.get("status")
                             subject = str((focus or {}).get("subject") or "эту связь")
