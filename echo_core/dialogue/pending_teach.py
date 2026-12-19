@@ -111,25 +111,63 @@ class PendingTeach:
             # Не теряем контекст обучения: пользователь может дать другое объяснение.
             return f"[DUL] Не получилось сохранить объяснение «{concept}». Попробуй сформулировать иначе."
 
-        # «Это растение» может быть ответом-фрагментом на только что заданный вопрос.
-        # Связываем указательное "это" с ожидаемым понятием через Frame, а не шаблон фразы.
+        # Если говорящий опустил уже известный из вопроса предмет,
+        # восстанавливаем его из контекста и грамматической рамки:
+        # «Ого это удивление» / «Ого является удивлением».
+        # Это структурное разрешение эллипсиса, а не словесный шаблон.
+        try:
+            understanding = self.core.understanding
+            semantics = understanding.sem
+            frame = semantics.parser.parse(user_text)
+            if frame.act == "statement" and frame.copula:
+                subject = semantics.node(frame.subj) if frame.subj is not None else None
+                inferred = None
+                if frame.nominal is not None and subject is None:
+                    nominal = frame.nominal
+                    definition = " ".join((nominal.mods or []) + [nominal.lemma or ""]).strip()
+                    pos = semantics._parse_lemma(nominal.lemma or "")
+                    relation = "HAS_PROPERTY" if pos in ("ADJF", "ADJS", "PRTF", "PRTS") else "IS_A"
+                    if definition:
+                        inferred = (relation, definition)
+                elif (frame.nominal is None and frame.subj is not None
+                      and frame.subj.kind == "thing"
+                      and (frame.demonstratives or re.search(r"[—–]", user_text))):
+                    referent = frame.subj
+                    definition = " ".join((referent.mods or []) + [referent.lemma or ""]).strip()
+                    if definition:
+                        inferred = ("IS_A", definition)
+
+                if inferred and self._matches_concept(concept, concept):
+                    relation, definition = inferred
+                    fact = self.core._learn_fact(
+                        concept, relation, definition, method="active_learning"
+                    )
+                    if fact:
+                        self._pending_concept = None
+                        self.core._last_statement = dict(fact)
+                        text = self.core._fact_to_text(fact)
+                        return self._continue_or_finish(
+                            user_text,
+                            f"[DUL] Я поняла: {text or f'«{concept}» — это {definition}'}.",
+                            taught={concept}
+                        )
+        except Exception as e:
+            self.core.logger.debug(f"[DUL] Не удалось разобрать контекстное определение: {e}")
+
+        # Короткий указательный ответ «Это растение» не содержит названного
+        # предмета. Сохраняем прежний путь для такого отдельного случая.
         try:
             frame = self.core.understanding.sem.parser.parse(user_text)
             if frame.deictic:
-                # В коротком фрагменте «Это растение» парсер может поместить
-                # существительное в subj, а не в nominal.
                 referent = frame.nominal or frame.subj
                 definition = referent.lemma if referent is not None else None
-                if not definition:
-                    return None
-                if self.core._capture_object_teaching(concept, definition):
+                if definition and self.core._capture_object_teaching(concept, definition):
                     self._pending_concept = None
                     return self._continue_or_finish(
                         user_text,
                         f"[DUL] Спасибо, я поняла: «{concept}» — это {definition}.",
                         taught={concept}
                     )
-                return f"[DUL] Не получилось сохранить объяснение «{concept}». Попробуй сформулировать иначе."
         except Exception as e:
             self.core.logger.debug(f"[DUL] Не удалось связать ответ с ожидаемым понятием: {e}")
 
