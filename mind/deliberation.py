@@ -795,6 +795,38 @@ class Deliberation:
                     "status": item.get("status", "candidate"),
                     "relevance": item.get("relevance", 0.0),
                 })
+        # Факты, найденные системой внимания, становятся доступными как
+        # свидетельства для дальнейшего рассуждения. Само совпадение понятий
+        # не делает их истинными и не превращает их в вывод по текущей реплике.
+        attention_context = (relevant_context or {}).get("attention", {})
+        seen_attention = set()
+        if isinstance(attention_context, dict):
+            for fact in attention_context.get("facts", [])[:5]:
+                if not isinstance(fact, dict):
+                    continue
+                source = normalize(fact.get("source", "") or "")
+                relation = str(fact.get("relation", "") or "").strip()
+                target = normalize(fact.get("target", "") or "")
+                if not source or not relation or not target:
+                    continue
+                identity = (source, relation.upper(), target)
+                if identity in seen_attention:
+                    continue
+                seen_attention.add(identity)
+                try:
+                    confidence = float(fact.get("confidence", 0.0))
+                except (TypeError, ValueError):
+                    confidence = 0.0
+                result["memory_links"].append({
+                    "kind": "attention_graph_fact",
+                    "subject": source,
+                    "relation": relation,
+                    "target": target,
+                    "confidence": round(max(0.0, min(1.0, confidence)), 3),
+                    "status": "retrieved_evidence",
+                    "matched_terms": [],
+                    "is_conclusion": False,
+                })
         # Прямой вывод по двум основаниям: текущая посылка о категории
         # плюс уже сохранённое свойство/умение/место этой категории.
         # Кандидат остаётся только в плане ответа: память не изменяется.
