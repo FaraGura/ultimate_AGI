@@ -760,7 +760,7 @@ class Deliberation:
         # открытая исследовательская нить с несколькими эпизодами.
         # При слабой связи вопрос не вытесняет обычный отклик.
         if open_interests and act not in ("question", "command"):
-            curiosity_score = min(0.78, 0.30 + 0.48 * sleep_focus_strength)
+            curiosity_score = min(0.88, 0.48 + 0.42 * sleep_focus_strength)
             scores["ask"] = max(scores.get("ask", 0.0), curiosity_score)
             if curiosity_score > scores.get("acknowledge", 0.0):
                 evidence += (
