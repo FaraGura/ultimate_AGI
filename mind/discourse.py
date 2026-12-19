@@ -150,6 +150,112 @@ class DiscourseRelation:
         except Exception:
             return []
 
+    def _context_profile(self, source_text):
+        """Снимает структуру условий и обстоятельств из исходного эпизода."""
+        source = str(source_text or "").strip()
+        if not source:
+            return {}
+        try:
+            frame = self.parser.parse(source)
+        except Exception:
+            return {}
+        def ref_value(ref):
+            return str(getattr(ref, "lemma", "") or "").strip() if ref is not None else ""
+        conditions = {}
+        for role, nested in (getattr(frame, "sub", {}) or {}).items():
+            if nested is None:
+                continue
+            conditions[str(role)] = {
+                "subject": ref_value(getattr(nested, "subj", None)),
+                "predicate": str(getattr(nested, "pred", "") or ""),
+                "object": ref_value(getattr(nested, "obj", None)),
+                "nominal": ref_value(getattr(nested, "nominal", None)),
+                "negated": bool(getattr(nested, "neg", False)),
+                "mood": str(getattr(nested, "mood", "") or ""),
+            }
+        adjuncts = []
+        for item in getattr(frame, "adjuncts", []) or []:
+            if len(item) < 4:
+                continue
+            role, prep, owner, value = item[:4]
+            adjuncts.append({
+                "role": str(role or ""),
+                "preposition": str(prep or ""),
+                "owner": ref_value(owner),
+                "value": ref_value(value),
+            })
+        return {
+            "predicate": str(getattr(frame, "pred", "") or ""),
+            "subject": ref_value(getattr(frame, "subj", None)),
+            "object": ref_value(getattr(frame, "obj", None)),
+            "conditions": conditions,
+            "adjuncts": adjuncts,
+            "negated": bool(getattr(frame, "neg", False)),
+            "mood": str(getattr(frame, "mood", "") or ""),
+        }
+
+    @staticmethod
+    def _compare_context_profiles(left, right):
+        """Отделяет общую структуру контекста от различающихся условий."""
+        if not left or not right:
+            return {
+                "status": "context_unavailable",
+                "shared_structure": [],
+                "differences": [],
+            }
+        shared = []
+        differences = []
+        if left.get("predicate") and left.get("predicate") == right.get("predicate"):
+            shared.append({"role": "main_predicate", "value": left["predicate"]})
+        for role in sorted(set(left.get("conditions", {})) & set(right.get("conditions", {}))):
+            a = left["conditions"][role]
+            b = right["conditions"][role]
+            equal_fields = [
+                field for field in ("predicate", "negated", "mood")
+                if a.get(field) == b.get(field) and a.get(field) not in ("", None)
+            ]
+            if equal_fields:
+                shared.append({
+                    "role": "embedded_" + role,
+                    "fields": equal_fields,
+                })
+            changed = {
+                field: {"left": a.get(field), "right": b.get(field)}
+                for field in ("subject", "predicate", "object", "nominal", "negated", "mood")
+                if a.get(field) != b.get(field)
+            }
+            if changed:
+                differences.append({"role": role, "values": changed})
+        left_adj = {
+            (item.get("role"), item.get("preposition")): item.get("value")
+            for item in left.get("adjuncts", [])
+        }
+        right_adj = {
+            (item.get("role"), item.get("preposition")): item.get("value")
+            for item in right.get("adjuncts", [])
+        }
+        for key in sorted(set(left_adj) & set(right_adj), key=str):
+            if left_adj[key] == right_adj[key]:
+                shared.append({
+                    "role": "adjunct",
+                    "semantic_role": key[0],
+                    "preposition": key[1],
+                    "value": left_adj[key],
+                })
+            else:
+                differences.append({
+                    "role": "adjunct",
+                    "semantic_role": key[0],
+                    "preposition": key[1],
+                    "values": {"left": left_adj[key], "right": right_adj[key]},
+                })
+        return {
+            "status": "structural_context_comparison",
+            "shared_structure": shared,
+            "differences": differences,
+            "truth_assessed": False,
+        }
+
     @staticmethod
     def _relation_profile(awareness, concept):
         """Извлекает профиль известных исходящих связей без догадок о смысле."""
@@ -246,6 +352,8 @@ class DiscourseRelation:
             records.append({
                 "subject": subject, "relation": relation, "target": target,
                 "observation_id": observation_id,
+                "source_text": str(item.get("source_text") or ""),
+                "context_profile": self._context_profile(item.get("source_text")),
             })
 
         ancestor_cache = {}
@@ -316,10 +424,22 @@ class DiscourseRelation:
                     "shared_target_features": self._shared_relation_features(
                         awareness, first["target"], second["target"]
                     ),
+                    "context_comparisons": [],
                     "status": "candidate_generalization",
                     "truth_assessed": False,
                     "promoted_to_knowledge": False,
                 })
+                context_comparison = self._compare_context_profiles(
+                    first.get("context_profile"), second.get("context_profile")
+                )
+                context_pair = {
+                    "observation_ids": [
+                        first.get("observation_id"), second.get("observation_id")
+                    ],
+                    "comparison": context_comparison,
+                }
+                if context_pair not in model["context_comparisons"]:
+                    model["context_comparisons"].append(context_pair)
                 for record in (first, second):
                     oid = record["observation_id"]
                     if oid is not None and oid not in model["supporting_observations"]:
