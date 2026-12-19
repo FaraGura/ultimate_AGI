@@ -89,8 +89,6 @@ class Mind:
         self._contradicted = False
         self._hedged = False
         # Сначала разрешаю доступные ссылки на участников предыдущих реплик.
-        # Иначе планировщик увидит «он/она/это» как отдельные слова, хотя
-        # основной речевой конвейер уже умеет восстановить их предмет.
         resolved_text = text
         if u is not None:
             try:
@@ -100,7 +98,6 @@ class Mind:
         frame = self._frame(resolved_text)
         self._response_frame = frame
         # До запуска обработчиков выбираю не готовую фразу, а тип реакции.
-        # План получает исходную реплику и Frame с восстановленными ссылками.
         try:
             plan = self.deliberation.prepare_dialogue(text, frame)
             if resolved_text != text:
@@ -115,8 +112,6 @@ class Mind:
                     "alternatives": ["acknowledge", "ask", "continue"],
                     "reasons": ["Планирование не удалось; безопаснее ответить нейтрально."]}
         # Сравниваю новую формулировку с прежними выражениями той же мысли.
-        # Сопоставление строго опирается на извлечённый смысл; структурные
-        # различия фиксируются отдельно и пока не выдаются за оценку качества.
         learner = getattr(self, "expression_learning", None)
         if learner is not None:
             try:
@@ -157,8 +152,7 @@ class Mind:
         try:
             self_model.update_experience_outcome(episode_id, action.outcome)
             if action.outcome in {"confirmed", "corrected"}:
-                # Сохраняю только наблюдаемый факт взаимодействия, а не
-                # приписываю человеку черту характера по одному эпизоду.
+                # Сохраняю только наблюдаемый факт взаимодействия, а не приписываю человеку черту характера по одному эпизоду.
                 persons = getattr(self.core, "persons", None)
                 person_node = getattr(persons, "current", None) if persons is not None else None
                 if person_node:
@@ -174,9 +168,7 @@ class Mind:
                         confidence=0.85,
                     )
                 claims = action.claims or []
-                # Multi-claim feedback does not identify which proposition was
-                # assessed. Never rewrite several memories from one ambiguous
-                # "yes/no" response.
+                # Multi-claim feedback does not identify which proposition was assessed.
                 if len(claims) == 1:
                     claim = claims[0]
                     subject = claim.get("s")
@@ -213,7 +205,6 @@ class Mind:
         frame = self._frame(text)
 
         # Ответ на вопрос о собственном повторяющемся выборе.
-        # Сохраняю его как свидетельство для размышления, не как установленную истину.
         self_model = getattr(self.core, "self_model", None)
         if self_model is not None and self.current is not None:
             try:
@@ -249,9 +240,7 @@ class Mind:
                     f"[Самомодель] ответ на вопрос о собственном опыте не сохранён: {exc}"
                 )
 
-        # Отдельно проверяю ответ на вопрос, который Эхо задала сама
-        # через инициативу. Он может прийти спустя много ходов или после
-        # перезапуска, поэтому не полагаюсь только на последний элемент Mind.log.
+        # Отдельно проверяю ответ на вопрос, который Эхо задала сама через инициативу.
         shadow = getattr(self.core, "shadow_learning", None)
         if shadow is not None and self.current is not None:
             try:
@@ -360,9 +349,7 @@ class Mind:
                             else:
                                 followup = ""
 
-                            # Если из нескольких эпизодов выделилась устойчивая
-                            # структура при разных вариантах, спрашиваю о её роли,
-                            # а не просто сообщаю, что нашла сходство.
+                            # Если из нескольких эпизодов выделилась устойчивая структура при разных вариантах, спрашиваю о её роли, а не просто сообщаю, что нашла сходство.
                             if status in ("multiple_contexts", "partial_alignment"):
                                 structural_pattern = next((
                                     item for item in generalized_models
@@ -409,9 +396,7 @@ class Mind:
                     f"[Диалог] ответ на самостоятельный вопрос сна: {exc}"
                 )
 
-        # Сначала проверяю, является ли содержательная реплика ответом
-        # на мой предыдущий вопрос. Связь выводится из двух Frame, а не
-        # из слов-маркеров. Само по себе это не подтверждает мои факты.
+        # Сначала проверяю, является ли содержательная реплика ответом на мой предыдущий вопрос.
         previous = self.log.last()
         if previous is not None and previous.outcome == "pending" and previous.reply:
             previous_decision = previous.decision or {}
@@ -431,9 +416,7 @@ class Mind:
                 self.core.logger.debug(f"[Диалог] сопоставление ответа с вопросом: {exc}")
                 relation = None
             if relation is not None and relation.get("relation") != "possible_answer":
-                # Если предыдущий вопрос возник из размышлений во сне,
-                # сохраняю ответ собеседника именно при структурной связи
-                # с этим вопросом. Это материал для анализа, не готовый факт.
+                # Если предыдущий вопрос возник из размышлений во сне, сохраняю ответ собеседника именно при структурной связи с этим вопросом.
                 if curiosity_interest and self.current is not None:
                     curiosity_engine = getattr(self.core, "curiosity_engine", None)
                     if curiosity_engine is not None:
@@ -579,10 +562,7 @@ class Mind:
             self._sync_autobiographical_outcome(last)
             return None
 
-        # Оценку прошлого ответа принимаю только при сопоставлении
-        # содержания новой реплики с конкретными утверждениями Эхо.
-        # Одно слово или набор оценочных слов сами по себе не доказывают
-        # ни согласия, ни возражения.
+        # Оценку прошлого ответа принимаю только при сопоставлении содержания новой реплики с конкретными утверждениями Эхо.
         verdict = self._contradiction(text, last)
         if verdict is not None:
             self._contradicted = verdict < 0
@@ -591,8 +571,6 @@ class Mind:
                 self._record_expression_feedback(last, "misunderstood", text)
                 return self._explain_by_steps(last)
             # Отсутствие возражения не является подтверждением.
-            # Собеседник мог сменить тему, сообщить новый факт или просто продолжить разговор.
-            # Не повышаем надёжность механизма и не закрываем оценку как успешную.
             last.outcome = "unresolved"
             self.log.save(last)
             self._sync_autobiographical_outcome(last)
@@ -649,8 +627,7 @@ class Mind:
         branches = list(profile.get("classifications", {}).values())
         if not branches:
             return False
-        # При нескольких известных значениях не выбираю удобное наугад:
-        # все доступные смысловые ветви должны подтверждать этот класс.
+        # При нескольких известных значениях не выбираю удобное наугад: все доступные смысловые ветви должны подтверждать этот класс.
         common_classes = set(branches[0])
         for branch in branches[1:]:
             common_classes.intersection_update(branch)
@@ -724,8 +701,7 @@ class Mind:
         thought = plan.get("response_thought") or {}
         if frame is None or not thought.get("can_compose"):
             return reply
-        # Не подменяю согласие автоматическим подтверждением. Если память
-        # содержит прямое противоречащее знание, Эхо может спокойно возразить.
+        # Не подменяю согласие автоматическим подтверждением.
         disagreements = thought.get("disagreements") or []
         if disagreements:
             item = disagreements[0]
@@ -749,7 +725,6 @@ class Mind:
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение несогласия: {exc}")
         # Новое следствие выражается отдельно от пересказа исходной фразы.
-        # Оно остаётся гипотезой с явными посылками и не записывается в память.
         conclusions = thought.get("derived_conclusions") or []
         if conclusions:
             item = conclusions[0]
@@ -782,9 +757,7 @@ class Mind:
                     )
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение нового вывода: {exc}")
-        # Стратегия любопытства может породить вопрос и после
-        # содержательного ответа пользователя, а не только вместо пустого
-        # подтверждения. Сам вопрос всё равно должен опираться на память.
+        # Стратегия любопытства может породить вопрос и после содержательного ответа пользователя, а не только вместо пустого подтверждения.
         if (not is_generic_ack and strategy != "ask") or u is None:
             return reply
         try:
@@ -811,8 +784,6 @@ class Mind:
                 return reply
             statement = "; ".join(rendered).rstrip(".!? ")
             # Превращаю выбранную стратегию в реальную речевую функцию.
-            # Вопрос для продолжения зависит от отношения в Frame; он не
-            # добавляет новых фактов и не запускает повторное обучение.
             follow_up = {
                 "CAUSES": "Как ты связываешь эту причину с результатом?",
                 "HAS_PROPERTY": "Это свойство проявляется всегда или зависит от условий?",
@@ -822,10 +793,7 @@ class Mind:
                 "LOCATED_IN": "Это обычное место или только конкретная ситуация?",
                 "NEAR": "Насколько близко они находятся друг к другу?",
             }
-            # Использую найденную память только тогда, когда её участники
-            # действительно пересекаются с понятиями текущей реплики. Это
-            # предложение проверить связь, а не утверждение, что она объясняет
-            # сказанное сейчас.
+            # Использую найденную память только тогда, когда её участники действительно пересекаются с понятиями текущей реплики.
             if strategy in ("continue", "ask"):
                 current_terms = set()
                 for item in thought.get("propositions", []):
@@ -965,9 +933,7 @@ class Mind:
             plan.update(applied)
             if self.current is not None:
                 self.current.decision.update(applied)
-            # «continue» теперь означает не пересказ ради пересказа, а
-            # подтверждение уловленного смысла с одним вопросом по его типу.
-            # Для остальных стратегий не навязываю продолжение.
+            # «continue» теперь означает не пересказ ради пересказа, а подтверждение уловленного смысла с одним вопросом по его типу.
             if strategy == "continue":
                 prompt = follow_up.get(relation)
                 if prompt:
@@ -978,8 +944,7 @@ class Mind:
                     return f"{statement[:1].upper() + statement[1:]}. {prompt}"
                 return statement[:1].upper() + statement[1:] + "."
             if strategy == "ask":
-                # Если память не дала содержательной опоры для вопроса,
-                # не задаю пустой вопрос ради выбранной стратегии.
+                # Если память не дала содержательной опоры для вопроса, не задаю пустой вопрос ради выбранной стратегии.
                 return reply
             if strategy == "align":
                 return f"Похоже, я правильно поняла: {statement}."
@@ -1018,8 +983,7 @@ class Mind:
                 trace = getattr(self.core, "reasoning_trace", None)
                 if trace is not None:
                     trace.extend(f"[Раздумье] {t}" for t in a.thoughts)
-            # Ветка фактического ответа тоже может завершиться пустым
-            # подтверждением; даём ей тот же шанс выразить подготовленную мысль.
+            # Ветка фактического ответа тоже может завершиться пустым подтверждением; даём ей тот же шанс выразить подготовленную мысль.
             try:
                 reply = self.shape_learning_reply(
                     self._response_frame or self._frame(text), text, reply
@@ -1027,13 +991,10 @@ class Mind:
             except Exception as e:
                 self.core.logger.debug(f"[Разговор] выражение мысли после вывода: {e}")
         else:
-            # Не оставляем без внутреннего разбора социальные, учебные,
-            # уточняющие и прочие ответы без формализованных фактов.
+            # Не оставляем без внутреннего разбора социальные, учебные, уточняющие и прочие ответы без формализованных фактов.
             t0 = time.time()
             review = self.deliberation.think_dialogue(text, reply, a)
             # После понимания речевого акта проверяю и сам результат ответа.
-            # Общая заглушка «не нашла фактов — расскажи, я запомню» не должна
-            # подменять обычный разговор или оставлять прямой вопрос без реакции.
             try:
                 reply = self.deliberation.repair_unresolved_reply(text, reply, a)
             except Exception as e:
@@ -1047,8 +1008,7 @@ class Mind:
                           "explicit_goal": review["explicit_goal"],
                           "history_size": review["history_size"],
                           "ms": int((time.time() - t0) * 1000)}
-            # После фиксации решения выражаем подготовленную мысль: так
-            # запись ответа не потеряет выбранный речевой акт или возражение.
+            # После фиксации решения выражаем подготовленную мысль: так запись ответа не потеряет выбранный речевой акт или возражение.
             try:
                 reply = self.shape_learning_reply(
                     self._response_frame or self._frame(text), text, reply
@@ -1070,10 +1030,7 @@ class Mind:
             self.log.save(a)
         except Exception as e:
             self.core.logger.error(f"[Разум] журнал: {e}")
-        # Сохраняем обе стороны речевого события отдельно: входную формулировку
-        # и собственный ответ. Перспектива «я/ты» нормализуется по реальному
-        # говорящему; совпадение смысла определяется семантическим разбором,
-        # а не сходством слов. Отсутствие реакции не считается оценкой качества.
+        # Сохраняем обе стороны речевого события отдельно: входную формулировку и собственный ответ.
         learner = getattr(self, "expression_learning", None)
         if learner is not None:
             try:
@@ -1086,9 +1043,7 @@ class Mind:
                     self.log.save(a)
             except Exception as e:
                 self.core.logger.debug(f"[Речь] запись речевого опыта: {e}")
-        # Привязываем уже принятое и доставленное речевое действие к тому же
-        # эпизоду. Полный текст и детали остаются в EpisodicMemory; здесь —
-        # только компактная история решения. Непроверенный результат остаётся pending.
+        # Привязываем уже принятое и доставленное речевое действие к тому же эпизоду.
         self_model = getattr(self.core, "self_model", None)
         episode_id = getattr(self.core, "_last_episode_id", None)
         if self_model is not None and episode_id is not None:
@@ -1100,9 +1055,7 @@ class Mind:
                     value = decision.get(key)
                     if isinstance(value, (str, bool, int, float)):
                         decision_basis[key] = value
-                # Keep the evidence that actually influenced this turn. This
-                # lets later self-reflection compare decisions with their context,
-                # instead of retaining only the selected reaction label.
+                # Keep the evidence that actually influenced this turn.
                 for key in ("dialogue_link", "question_focus", "context_relevance"):
                     value = decision.get(key)
                     if value:
@@ -1141,8 +1094,7 @@ class Mind:
                     self.log.save(a)
             except Exception as e:
                 self.core.logger.debug(f"[Автобиография] решение не привязано к эпизоду: {e}")
-        # Перед очисткой текущего Action передаю в независимый контур
-        # неизменяемый снимок уже завершённого хода. Он не участвует в ответе.
+        # Перед очисткой текущего Action передаю в независимый контур неизменяемый снимок уже завершённого хода.
         shadow = getattr(self.core, "shadow_learning", None)
         if shadow is not None:
             try:
