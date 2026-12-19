@@ -948,15 +948,8 @@ class Mind:
             plan.update(applied)
             if self.current is not None:
                 self.current.decision.update(applied)
-            # «continue» теперь означает не пересказ ради пересказа, а подтверждение уловленного смысла с одним вопросом по…
+            # Без отдельного основания не создаю уточняющий вопрос автоматически.
             if strategy == "continue":
-                prompt = follow_up.get(relation)
-                if prompt:
-                    applied["response_act"] = "grounded_follow_up"
-                    plan.update(applied)
-                    if self.current is not None:
-                        self.current.decision.update(applied)
-                    return f"{statement[:1].upper() + statement[1:]}. {prompt}"
                 return statement[:1].upper() + statement[1:] + "."
             if strategy == "ask":
                 # Если память не дала содержательной опоры для вопроса, не задаю пустой вопрос ради выбранной стратегии.
