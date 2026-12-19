@@ -457,7 +457,7 @@ class Deliberation:
             "causal_reflections": [], "followups": [],
             "decision_reflections": [], "position_changes": [],
             "position_history": [], "decision_patterns": [],
-            "memory_safety": {}, "attention": {},
+            "memory_safety": {}, "attention": {}, "sleep_focus": [],
         }
 
         # Внимание участвует в каждом обычном ходе: использует не только
@@ -500,6 +500,52 @@ class Deliberation:
                 }
             except Exception:
                 relevant_context["attention"] = {"unavailable": True}
+
+        # Вопросы, оставленные предыдущей фазой сна, возвращаются в дневное
+        # внимание только при содержательном совпадении с текущей репликой.
+        shadow = getattr(self.core, "shadow_learning", None)
+        if shadow is not None and dialogue_terms:
+            try:
+                for focus in shadow.recent_sleep_focus(limit=40, status="open"):
+                    if not isinstance(focus, dict) or int(focus.get("evidence_count", 0)) < 2:
+                        continue
+                    evidence = focus.get("evidence") or []
+                    evidence_objects = " ".join(
+                        str(item.get("object") or "")
+                        for item in evidence if isinstance(item, dict)
+                    )
+                    evidence_sources = " ".join(
+                        str(item.get("source_text") or "")
+                        for item in evidence if isinstance(item, dict)
+                    )
+                    focus_terms = content_terms({
+                        "subject": focus.get("subject", ""),
+                        "relation": focus.get("relation", ""),
+                        "target": evidence_objects,
+                        "summary": evidence_sources,
+                    })
+                    matched = dialogue_terms & focus_terms
+                    anchors = current_terms & matched
+                    if not anchors and len(matched) < 2:
+                        continue
+                    strength = min(
+                        1.0,
+                        0.55 * len(anchors) + 0.25 * len(matched - anchors),
+                    )
+                    enriched = dict(focus)
+                    enriched.update({
+                        "matched_terms": sorted(matched)[:8],
+                        "relevance": round(min(1.0, strength), 3),
+                        "status": "open_sleep_question",
+                    })
+                    relevant_context["sleep_focus"].append(enriched)
+                relevant_context["sleep_focus"].sort(
+                    key=lambda item: (item["relevance"], item.get("evidence_count", 0)),
+                    reverse=True,
+                )
+                relevant_context["sleep_focus"] = relevant_context["sleep_focus"][:4]
+            except Exception:
+                relevant_context["sleep_focus"] = []
 
         def relevance(record, require_subject=False):
             record_terms = content_terms(record)
@@ -686,7 +732,13 @@ class Deliberation:
             ),
             default=0.0,
         )
-        context_strength = max(context_strength, attention_strength)
+        sleep_focus_strength = max(
+            (float(item.get("relevance", 0.0))
+             for item in relevant_context.get("sleep_focus", [])
+             if isinstance(item, dict)),
+            default=0.0,
+        )
+        context_strength = max(context_strength, attention_strength, sleep_focus_strength)
         # Одно точное смысловое совпадение может задать направление мысли,
         # но не должно само по себе превращаться в содержательный ответ.
         context_signal = context_strength >= 0.55 or attention_strength >= 0.4
@@ -835,6 +887,31 @@ class Deliberation:
                     "status": item.get("status", "candidate"),
                     "relevance": item.get("relevance", 0.0),
                 })
+        # Вопросы из сна возвращаются как незакрытые исследовательские темы.
+        # Их исходные свидетельства остаются приложенными и не становятся выводом.
+        for focus in (relevant_context or {}).get("sleep_focus", [])[:4]:
+            if not isinstance(focus, dict):
+                continue
+            result["memory_links"].append({
+                "kind": "sleep_focus",
+                "subject": str(focus.get("subject") or ""),
+                "relation": str(focus.get("relation") or ""),
+                "focus_type": str(focus.get("type") or ""),
+                "evidence_count": int(focus.get("evidence_count") or 0),
+                "evidence": [
+                    {
+                        "object": str(item.get("object") or ""),
+                        "source_text": str(item.get("source_text") or "")[:500],
+                        "observation_id": item.get("observation_id"),
+                    }
+                    for item in (focus.get("evidence") or [])[:6]
+                    if isinstance(item, dict)
+                ],
+                "matched_terms": list(focus.get("matched_terms") or [])[:8],
+                "relevance": round(max(0.0, min(1.0, float(focus.get("relevance", 0.0)))), 3),
+                "status": "open_sleep_question",
+                "is_conclusion": False,
+            })
         # Факты, найденные системой внимания, становятся доступными как
         # свидетельства для дальнейшего рассуждения. Само совпадение понятий
         # не делает их истинными и не превращает их в вывод по текущей реплике.
