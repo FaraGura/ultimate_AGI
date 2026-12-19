@@ -243,6 +243,19 @@ class MemoryReview:
 
         if self_model is not None:
             try:
+                behavioral_reflections = self_model.reflect_on_self_history()
+                if behavioral_reflections:
+                    parts.append(
+                        "Сопоставила повторяющиеся способы собственных действий: "
+                        f"сформировано {len(behavioral_reflections)} предварительных кандидатов. "
+                        "Сохранила подтверждающие и альтернативные эпизоды; "
+                        "это ещё не установленные черты личности."
+                    )
+            except Exception as e:
+                self.core.logger.error(f"[Review] анализ собственного поведенческого опыта: {e}")
+
+        if self_model is not None:
+            try:
                 temporal_reflections = self_model.reflect_on_temporal_observations()
                 for item in temporal_reflections:
                     parts.append(
