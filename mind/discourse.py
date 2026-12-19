@@ -387,20 +387,29 @@ class DiscourseRelation:
             invariant = []
             varying = []
             for dimension in sorted(all_keys):
-                values = []
+                values_by_observation = {}
                 for observation_id, dimensions in dimensions_by_episode:
                     value = dimensions.get(dimension)
                     if value is not None:
-                        values.append((observation_id, value))
-                unique = list(dict.fromkeys(value.casefold() for _, value in values))
-                if len(values) < 2:
+                        values_by_observation.setdefault(observation_id, set()).add(str(value))
+                # Признак сравним только тогда, когда он однозначно извлечён
+                # из каждого эпизода. Пропуски и неоднозначные разборы не
+                # превращаются в ложную общую закономерность.
+                if set(values_by_observation) != set(observation_ids):
+                    continue
+                if any(len(values) != 1 for values in values_by_observation.values()):
+                    continue
+                per_episode = [
+                    next(iter(values_by_observation[observation_id]))
+                    for observation_id in observation_ids
+                ]
+                unique = list(dict.fromkeys(value.casefold() for value in per_episode))
+                if len(per_episode) < 2:
                     continue
                 entry = {
                     "dimension": dimension,
-                    "values": list(dict.fromkeys(value for _, value in values)),
-                    "observation_ids": list(dict.fromkeys(
-                        observation_id for observation_id, _ in values
-                    )),
+                    "values": list(dict.fromkeys(per_episode)),
+                    "observation_ids": observation_ids,
                 }
                 if len(unique) == 1:
                     invariant.append(entry)
