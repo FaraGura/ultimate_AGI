@@ -89,6 +89,25 @@ class ShadowLearning:
             "CREATE INDEX IF NOT EXISTS idx_shadow_reflections_task "
             "ON shadow_reflections(task_id, created_at)"
         )
+        # Неразрешённые группы свидетельств, собранные во время сна.
+        # Они сохраняют происхождение и не попадают в подтверждённые знания.
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS shadow_sleep_focus (
+                   focus_key TEXT PRIMARY KEY,
+                   subject TEXT NOT NULL,
+                   relation TEXT NOT NULL,
+                   focus_type TEXT NOT NULL,
+                   evidence_json TEXT NOT NULL,
+                   evidence_count INTEGER NOT NULL DEFAULT 0,
+                   status TEXT NOT NULL DEFAULT 'open',
+                   first_seen REAL NOT NULL,
+                   last_seen REAL NOT NULL
+               )"""
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_shadow_sleep_focus_status "
+            "ON shadow_sleep_focus(status, last_seen)"
+        )
         self._thread = threading.Thread(
             target=self._run, name="EchoShadowThinking", daemon=True
         )
@@ -349,6 +368,153 @@ class ShadowLearning:
             finally:
                 if from_queue:
                     self._queue.task_done()
+
+    def consolidate_sleep_evidence(self, observation_limit=1000, evidence_limit=12):
+        """Собирает повторяющиеся и расходящиеся свидетельства в открытые вопросы.
+
+        Сравнение группирует только одинаковые субъект и отношение. Разные
+        значения не объявляются логическим противоречием: контекст остаётся
+        доступен для последующего разбора. База подтверждённых знаний не меняется.
+        """
+        try:
+            observation_limit = max(20, min(5000, int(observation_limit)))
+        except (TypeError, ValueError):
+            observation_limit = 1000
+        try:
+            evidence_limit = max(2, min(50, int(evidence_limit)))
+        except (TypeError, ValueError):
+            evidence_limit = 12
+
+        rows = self.db.fetchall(
+            """SELECT id, source_text, candidates_json, created_at,
+                      source_kind, source_role, modality, confidence_basis
+               FROM shadow_observations
+               WHERE status='candidate'
+               ORDER BY analyzed_at DESC, id DESC LIMIT ?""",
+            (observation_limit,),
+        )
+        groups = {}
+        for row in rows:
+            observation_id, source_text, raw, created_at, source_kind, source_role, modality, confidence_basis = row
+            try:
+                candidates = json.loads(raw or "[]")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(candidates, list):
+                continue
+            for candidate in candidates:
+                if not isinstance(candidate, dict):
+                    continue
+                subject, relation, obj = self._candidate_key(candidate)
+                if not subject or not relation or not obj:
+                    continue
+                key = (subject, relation)
+                group = groups.setdefault(key, {
+                    "subject": str(candidate.get("subject") or "").strip(),
+                    "relation": str(candidate.get("relation") or "").strip(),
+                    "targets": {},
+                })
+                target = group["targets"].setdefault(obj, [])
+                if any(item["observation_id"] == observation_id for item in target):
+                    continue
+                target.append({
+                    "observation_id": observation_id,
+                    "object": str(candidate.get("object") or "").strip(),
+                    "source_text": str(source_text or "")[:1200],
+                    "created_at": created_at,
+                    "source_kind": source_kind,
+                    "source_role": source_role,
+                    "modality": modality,
+                    "confidence_basis": confidence_basis,
+                    "confidence": candidate.get("confidence"),
+                    "candidate_type": candidate.get("type"),
+                })
+
+        now = time.time()
+        summary = {"groups": 0, "divergent": 0, "repeated": 0, "focuses": []}
+        for (subject_key, relation_key), group in groups.items():
+            targets = group["targets"]
+            observation_ids = {
+                item["observation_id"]
+                for evidence in targets.values()
+                for item in evidence
+            }
+            if len(observation_ids) < 2:
+                continue
+            focus_type = "divergent_evidence" if len(targets) > 1 else "repeated_support"
+            evidence = []
+            for target_evidence in targets.values():
+                evidence.extend(target_evidence)
+            evidence.sort(
+                key=lambda item: (float(item.get("created_at") or 0), item["observation_id"]),
+                reverse=True,
+            )
+            evidence = evidence[:evidence_limit]
+            focus_key = json.dumps(
+                [subject_key, relation_key], ensure_ascii=False, separators=(",", ":")
+            )
+            evidence_json = json.dumps(evidence, ensure_ascii=False)
+            self.db.execute(
+                """INSERT INTO shadow_sleep_focus
+                   (focus_key, subject, relation, focus_type, evidence_json,
+                    evidence_count, status, first_seen, last_seen)
+                   VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)
+                   ON CONFLICT(focus_key) DO UPDATE SET
+                       subject=excluded.subject,
+                       relation=excluded.relation,
+                       focus_type=excluded.focus_type,
+                       evidence_json=excluded.evidence_json,
+                       evidence_count=excluded.evidence_count,
+                       last_seen=excluded.last_seen""",
+                (
+                    focus_key, group["subject"], group["relation"], focus_type,
+                    evidence_json, len(observation_ids), now, now,
+                ),
+            )
+            summary["groups"] += 1
+            summary["divergent" if focus_type == "divergent_evidence" else "repeated"] += 1
+            summary["focuses"].append({
+                "subject": group["subject"],
+                "relation": group["relation"],
+                "type": focus_type,
+                "evidence_count": len(observation_ids),
+                "target_count": len(targets),
+            })
+        return summary
+
+    def recent_sleep_focus(self, limit=50, status="open"):
+        """Возвращает сохранённые вопросы сна вместе с исходными свидетельствами."""
+        try:
+            limit = max(1, min(500, int(limit)))
+        except (TypeError, ValueError):
+            limit = 50
+        if status:
+            rows = self.db.fetchall(
+                """SELECT focus_key, subject, relation, focus_type, evidence_json,
+                          evidence_count, status, first_seen, last_seen
+                   FROM shadow_sleep_focus WHERE status=?
+                   ORDER BY last_seen DESC LIMIT ?""",
+                (str(status), limit),
+            )
+        else:
+            rows = self.db.fetchall(
+                """SELECT focus_key, subject, relation, focus_type, evidence_json,
+                          evidence_count, status, first_seen, last_seen
+                   FROM shadow_sleep_focus ORDER BY last_seen DESC LIMIT ?""",
+                (limit,),
+            )
+        result = []
+        for row in rows:
+            try:
+                evidence = json.loads(row[4] or "[]")
+            except (TypeError, ValueError):
+                evidence = []
+            result.append({
+                "focus_key": row[0], "subject": row[1], "relation": row[2],
+                "type": row[3], "evidence": evidence, "evidence_count": row[5],
+                "status": row[6], "first_seen": row[7], "last_seen": row[8],
+            })
+        return result
 
     def recent_tasks(self, limit=50, status=None):
         try:
