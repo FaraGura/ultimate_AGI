@@ -186,6 +186,8 @@ class Semantics:
             for item in (getattr(f, "operators", []) or [])
             if item.get("kind") != "negation"
         ]
+        matched_negations = set()
+
         def negates(lemma, parent=None, scopes=None):
             if not lemma:
                 return False
@@ -197,6 +199,7 @@ class Semantics:
                     continue
                 if scopes is not None and item.get("scope") not in scopes:
                     continue
+                matched_negations.add(item.get("token_index"))
                 return True
             return False
 
@@ -274,8 +277,9 @@ class Semantics:
             "modality": modality,
             "expression": expression,
             "operator_scope": roots,
-            "scope_complete": all(
-                item.get("target_index") in nodes for item in negations
+            "scope_complete": (
+                len(matched_negations) == len(negations)
+                and all(item.get("token_index") in matched_negations for item in negations)
             ),
         }
 
