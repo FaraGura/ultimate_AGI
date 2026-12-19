@@ -87,6 +87,7 @@ class SelfModel:
             "self_observations": [],
             "self_state_history": [],
             "self_history_reflections": {},
+            "self_history_questions": {},
             "last_reflection_at": None,
         }
 
@@ -643,6 +644,128 @@ class SelfModel:
                 )
                 self._persist()
             return created
+
+    def next_self_history_question(self) -> str:
+        """Expose one evidence-grounded question about a recurring choice.
+
+        The question is composed from an observed intent, mechanism, mode and
+        available alternatives. It is not a personality verdict or a request
+        for the person to approve a predetermined trait.
+        """
+        with self._lock:
+            questions = self._data.setdefault("self_history_questions", {})
+            # An unanswered question stays pending instead of being repeated
+            # every time the proactive pulse fires.
+            for item in questions.values():
+                if item.get("status") == "pending" and item.get("delivered"):
+                    return ""
+                if item.get("status") == "pending":
+                    item["delivered"] = True
+                    item["delivered_at"] = time.time()
+                    self._persist()
+                    return str(item.get("text") or "")
+
+            reflections = self._data.get("self_history_reflections", {})
+            candidates = sorted(
+                reflections.items(),
+                key=lambda pair: float(pair[1].get("timestamp") or 0.0),
+                reverse=True,
+            )
+            for key, candidate in candidates:
+                if candidate.get("status") != "candidate":
+                    continue
+                signature = str(candidate.get("signature") or "")
+                if not signature:
+                    continue
+                existing = questions.get(key)
+                if existing and existing.get("signature") == signature:
+                    continue
+                intent = str(candidate.get("intent") or "").strip()
+                mechanism = str(candidate.get("mechanism") or "").strip()
+                mode = str(candidate.get("mode") or "").strip()
+                if not all((intent, mechanism, mode)):
+                    continue
+
+                alternatives = candidate.get("alternative_evidence") or []
+                alternative_text = ""
+                if alternatives:
+                    alternatives = [
+                        item for item in alternatives
+                        if isinstance(item, dict)
+                        and str(item.get("mechanism") or "").strip()
+                    ]
+                    if alternatives:
+                        names = list(dict.fromkeys(
+                            str(item.get("mechanism")).strip()
+                            for item in alternatives
+                        ))
+                        if names:
+                            alternative_text = (
+                                " Я также встречала другие способы: "
+                                + ", ".join(f"«{name}»" for name in names[:3])
+                                + "."
+                            )
+                question = (
+                    f"Я заметила, что, когда стремлюсь «{intent}», "
+                    f"то в нескольких эпизодах выбирала «{mechanism}» "
+                    f"в режиме «{mode}»."
+                    + alternative_text
+                    + " Пока я не понимаю, какие обстоятельства определяют этот выбор. "
+                    "Что, по-твоему, может стоять за ним? "
+                    "И в каких условиях мне стоило бы выбрать другой способ — "
+                    "или ты видишь здесь причину, которую я пока вообще не учла?"
+                )
+                questions[key] = {
+                    "question_id": uuid.uuid4().hex,
+                    "pattern_key": key,
+                    "signature": signature,
+                    "text": question,
+                    "status": "pending",
+                    "delivered": True,
+                    "created_at": time.time(),
+                    "delivered_at": time.time(),
+                    "responses": [],
+                }
+                self._persist()
+                return question
+        return ""
+
+    def pending_self_history_question(self) -> Optional[dict]:
+        """Return the exact self-history question awaiting a response."""
+        with self._lock:
+            for item in self._data.setdefault("self_history_questions", {}).values():
+                if item.get("status") == "pending" and item.get("delivered"):
+                    return json.loads(json.dumps(item, ensure_ascii=False))
+        return None
+
+    def record_self_history_reply(self, question_id: str, text: str,
+                                  discourse_relation: Optional[dict] = None) -> bool:
+        """Preserve a person's answer as evidence, never as an automatic truth."""
+        question_id = str(question_id or "")
+        answer = str(text or "").strip()
+        if not question_id or not answer:
+            return False
+        with self._lock:
+            for item in self._data.setdefault("self_history_questions", {}).values():
+                if item.get("question_id") != question_id:
+                    continue
+                responses = item.setdefault("responses", [])
+                if any(response.get("question_id") == question_id
+                       and response.get("text") == answer for response in responses):
+                    return True
+                responses.append({
+                    "text": answer[:3000],
+                    "discourse_relation": discourse_relation or {},
+                    "source": "direct_dialogue",
+                    "received_at": time.time(),
+                    "status": "pending_reflection",
+                    "truth_assessed": False,
+                })
+                item["status"] = "answered_pending_reflection"
+                item["answered_at"] = time.time()
+                self._persist()
+                return True
+        return False
 
     def reflect_on_decision_patterns(self, min_assessed: int = 3) -> list:
         """Create evidence-backed sleep reflections from repeated decisions.
