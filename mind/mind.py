@@ -268,20 +268,24 @@ class Mind:
                                 "status": "analyzed_pending",
                                 "origin": "proactive_question",
                             }
+                            generalized_models = hypothesis_review.get("generalized_models") or []
+                            shared_feature_count = sum(
+                                len(item.get("shared_target_features") or [])
+                                for item in generalized_models
+                            )
+                            context_comparison_count = sum(
+                                len(item.get("context_comparisons") or [])
+                                for item in generalized_models
+                            )
                             self.current.thoughts.append(
                                 "Сопоставила ответ собеседника с исходными эпизодами. "
                                 f"Структурный результат: {analysis.get('status')}; "
                                 "это проверка связи, а не оценка истинности ответа. "
                                 f"Сформировано вариантов: "
                                 f"{len(hypothesis_review.get('hypotheses') or [])}; "
-                                f"кандидатов обобщённой модели: "
-                                f"{len(hypothesis_review.get('generalized_models') or [])}; "
-                                f"общих признаковых связей: "
-                                f"{sum(len(item.get('shared_target_features') or []) "
-                                f"for item in hypothesis_review.get('generalized_models') or [])}; "
-                                f"сопоставлений контекста: "
-                                f"{sum(len(item.get('context_comparisons') or []) "
-                                f"for item in hypothesis_review.get('generalized_models') or [])}. "
+                                f"кандидатов обобщённой модели: {len(generalized_models)}; "
+                                f"общих признаковых связей: {shared_feature_count}; "
+                                f"сопоставлений контекста: {context_comparison_count}. "
                                 "Обобщения остаются гипотезами; частота не считается доказательством."
                             )
                             status = analysis.get("status")
