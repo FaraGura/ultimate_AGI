@@ -135,7 +135,153 @@ class DiscourseRelation:
             "truth_assessed": False,
         }
 
-    def compare_sleep_hypotheses(self, evidence, user_explanation="") -> Dict:
+    @staticmethod
+    def _concept_ancestors(awareness, concept):
+        """Возвращает только категории, уже связанные с понятием в памяти."""
+        value = str(concept or "").strip()
+        if not value or awareness is None:
+            return []
+        try:
+            return [
+                (str(parent).casefold(), list(path))
+                for parent, path in awareness.ancestors(value, depth=6)
+                if parent and isinstance(path, (list, tuple))
+            ]
+        except Exception:
+            return []
+
+    def generalize_sleep_evidence(self, evidence, awareness=None) -> Dict:
+        """Строит осторожные общие модели из разных эпизодов.
+
+        Обобщение разрешено только через уже известные связи IS_A в памяти
+        либо при совпадении понятий. Исходные свидетельства не сливаются,
+        частота не трактуется как истинность, модель не становится фактом.
+        """
+        records = []
+        seen = set()
+        for item in evidence or []:
+            if not isinstance(item, dict):
+                continue
+            subject = str(item.get("subject") or "").strip()
+            relation = str(item.get("relation") or "").strip().upper()
+            target = str(item.get("object") or "").strip()
+            observation_id = item.get("observation_id")
+            if not subject or not relation or not target:
+                continue
+            key = (str(observation_id), subject.casefold(), relation, target.casefold())
+            if key in seen:
+                continue
+            seen.add(key)
+            records.append({
+                "subject": subject, "relation": relation, "target": target,
+                "observation_id": observation_id,
+            })
+
+        ancestor_cache = {}
+        def ancestors(concept):
+            key = concept.casefold()
+            if key not in ancestor_cache:
+                ancestor_cache[key] = self._concept_ancestors(awareness, concept)
+            return ancestor_cache[key]
+
+        def common_term(left, right):
+            if left.casefold() == right.casefold():
+                return {
+                    "term": left,
+                    "kind": "identical_concept",
+                    "paths": [[left], [right]],
+                }
+            left_paths = {name: path for name, path in ancestors(left)}
+            right_paths = {name: path for name, path in ancestors(right)}
+            shared = set(left_paths) & set(right_paths)
+            if not shared:
+                return None
+            chosen = min(
+                shared,
+                key=lambda name: (
+                    max(len(left_paths[name]), len(right_paths[name])),
+                    len(left_paths[name]) + len(right_paths[name]),
+                    name,
+                ),
+            )
+            return {
+                "term": chosen,
+                "kind": "known_shared_category",
+                "paths": [left_paths[chosen], right_paths[chosen]],
+            }
+
+        models = {}
+        for index, first in enumerate(records):
+            for second in records[index + 1:]:
+                if first["relation"] != second["relation"]:
+                    continue
+                if first["observation_id"] == second["observation_id"]:
+                    continue
+                subject_common = common_term(first["subject"], second["subject"])
+                target_common = common_term(first["target"], second["target"])
+                if subject_common is None or target_common is None:
+                    continue
+                if (subject_common["kind"] == "identical_concept"
+                        and target_common["kind"] == "identical_concept"):
+                    continue
+                model_key = (
+                    subject_common["term"].casefold(),
+                    first["relation"],
+                    target_common["term"].casefold(),
+                )
+                model = models.setdefault(model_key, {
+                    "subject_category": subject_common["term"],
+                    "relation": first["relation"],
+                    "target_category": target_common["term"],
+                    "supporting_observations": [],
+                    "source_variants": [],
+                    "category_paths": {
+                        "subjects": subject_common["paths"],
+                        "targets": target_common["paths"],
+                    },
+                    "status": "candidate_generalization",
+                    "truth_assessed": False,
+                    "promoted_to_knowledge": False,
+                })
+                for record in (first, second):
+                    oid = record["observation_id"]
+                    if oid is not None and oid not in model["supporting_observations"]:
+                        model["supporting_observations"].append(oid)
+                    variant = {
+                        "subject": record["subject"],
+                        "relation": record["relation"],
+                        "target": record["target"],
+                        "observation_id": oid,
+                    }
+                    if variant not in model["source_variants"]:
+                        model["source_variants"].append(variant)
+
+        result = list(models.values())
+        for model in result:
+            model["support_count"] = len(model["supporting_observations"])
+            model["unmodeled_conditions"] = [
+                "conditions", "scope", "time", "magnitude"
+            ]
+            model["model_note"] = (
+                "Общая категория подтверждается существующими связями памяти; "
+                "условия применимости ещё не установлены."
+            )
+        result.sort(
+            key=lambda item: (
+                -item["support_count"],
+                item["subject_category"].casefold(),
+                item["target_category"].casefold(),
+            )
+        )
+        return {
+            "models": result,
+            "method": "shared_memory_ontology_categories",
+            "source_observations_preserved": True,
+            "conditions_inferred": False,
+            "truth_assessed": False,
+        }
+
+    def compare_sleep_hypotheses(self, evidence, user_explanation="", awareness=None) -> Dict:
         """Сохраняет конкурирующие варианты и показывает их связь с эпизодами.
 
         Разные значения не объявляются логическим противоречием: они могут
@@ -209,8 +355,13 @@ class DiscourseRelation:
         hypotheses.sort(
             key=lambda item: (-item["support_count"], item["target"].casefold())
         )
+        generalization = self.generalize_sleep_evidence(evidence, awareness=awareness)
         return {
             "hypotheses": hypotheses,
+            "generalized_models": generalization.get("models", []),
+            "generalization_method": generalization.get("method"),
+            "source_observations_preserved": True,
+            "conditions_inferred": False,
             "user_explanation": {
                 "text": explanation[:1200],
                 "linked_observations": explanation_links,
