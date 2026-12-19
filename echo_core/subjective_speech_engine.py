@@ -32,17 +32,12 @@ class SubjectiveSpeechEngine:
         if self._is_identity_question(user_text):
             identity_answer = self._compose_identity(mood, mode)
             if identity_answer:
-                if self.curiosity:
-                    question = self.curiosity.analyse_and_ask(user_text)
-                    if question:
-                        identity_answer += " " + question
                 return identity_answer
 
-        if self.curiosity:
-            question = self.curiosity.analyse_and_ask(user_text)
-            if question:
-                return f"В моей матрице нет закристаллизованного закона для этого концепта. {question}"
-        return "В моей матрице нет закристаллизованного закона для этого концепта. Расскажи подробнее — я запомню."
+        return (
+            "Я пока не могу связать эту реплику с достаточно надёжными знаниями. "
+            "Можем сначала уточнить, какую часть вопроса стоит разобрать?"
+        )
 
     def _is_identity_question(self, text: str) -> bool:
         patterns = [
@@ -114,8 +109,4 @@ class SubjectiveSpeechEngine:
             parts.append(f"Из этого следует: {wisdom}.")
         if context and len(context) < 150:
             parts.append(f"(Контекст: {context})")
-        if mood == "curious" and self.curiosity:
-            question = self.curiosity.analyse_and_ask(user_text, "")
-            if question:
-                parts.append(question)
         return " ".join(parts)
