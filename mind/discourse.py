@@ -53,16 +53,33 @@ class DiscourseRelation:
 
         Результат описывает структурные совпадения и пробелы, а не достоверность.
         """
-        answer = self.parser.parse(_strip_tag(answer_text or ""))
-        if answer is None or not self._has_content(answer):
+        answer_parts = [
+            part.strip() for part in re.split(
+                r"(?<=[.!?])\\s+", _strip_tag(answer_text or "")
+            ) if part.strip()
+        ]
+        answer_frames = [
+            self.parser.parse(part) for part in answer_parts
+        ]
+        answer_frames = [
+            frame for frame in answer_frames
+            if frame is not None and self._has_content(frame)
+        ]
+        if not answer_frames:
             return {
                 "status": "insufficient_structure",
                 "matched_observations": [],
                 "matched_concepts": [],
                 "unmatched_evidence": [],
             }
-        answer_anchors = self._anchors(answer)
-        answer_predicate = str(getattr(answer, "pred", "") or "").casefold()
+        answer_anchors = set().union(
+            *(self._anchors(frame) for frame in answer_frames)
+        )
+        answer_predicates = {
+            str(getattr(frame, "pred", "") or "").casefold()
+            for frame in answer_frames
+            if getattr(frame, "pred", "")
+        }
         matched = []
         unmatched = []
         target_groups = {}
@@ -77,10 +94,12 @@ class DiscourseRelation:
             source_anchors = self._anchors(source_frame)
             object_anchors = self._anchors(object_frame)
             overlap = answer_anchors & (source_anchors | object_anchors)
+            source_predicate = (
+                str(getattr(source_frame, "pred", "") or "").casefold()
+                if source_frame is not None else ""
+            )
             predicate_match = bool(
-                answer_predicate
-                and source_frame is not None
-                and answer_predicate == str(getattr(source_frame, "pred", "") or "").casefold()
+                source_predicate and source_predicate in answer_predicates
             )
             if overlap or predicate_match:
                 matched.append({
@@ -111,7 +130,7 @@ class DiscourseRelation:
             "matched_concepts": matched_concepts,
             "unmatched_evidence": [value for value in unmatched if value is not None],
             "target_groups": target_groups,
-            "answer_predicate": answer_predicate,
+            "answer_predicates": sorted(answer_predicates),
             "answer_anchors": sorted(answer_anchors)[:12],
             "truth_assessed": False,
         }
