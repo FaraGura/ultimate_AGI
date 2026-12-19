@@ -186,6 +186,68 @@ class Semantics:
             for item in (getattr(f, "operators", []) or [])
             if item.get("kind") != "negation"
         ]
+        def negates(lemma, parent=None, scopes=None):
+            if not lemma:
+                return False
+            target = normalize(lemma)
+            for item in negations:
+                if normalize(item.get("lemma") or "") != target:
+                    continue
+                if parent is not None and normalize(item.get("scope_parent") or "") != normalize(parent):
+                    continue
+                if scopes is not None and item.get("scope") not in scopes:
+                    continue
+                return True
+            return False
+
+        # Собираем не просто плоский список отрицаний, а цепочку носителей:
+        # матричный предикат -> вложенный инфинитив -> именная часть сказуемого.
+        # Связь каждого оператора проверяется по его синтаксическому родителю.
+        complement = None
+        if f.nominal is not None and f.copula:
+            complement = {
+                "kind": "property_or_class",
+                "value": f.nominal.lemma,
+                "negated": negates(
+                    f.nominal.lemma,
+                    parent=f.xcomp or f.pred,
+                    scopes={"copular_complement", "nominal_modifier"},
+                ),
+            }
+        elif f.nominal is not None:
+            complement = {
+                "kind": "nominal",
+                "value": f.nominal.lemma,
+                "negated": negates(f.nominal.lemma, parent=f.xcomp or f.pred),
+            }
+
+        if f.xcomp:
+            embedded = {
+                "kind": "predicate",
+                "predicate": f.xcomp,
+                "negated": negates(
+                    f.xcomp,
+                    parent=f.pred or None,
+                    scopes={"infinitive_or_predicate", "predicate_or_clause"},
+                ),
+            }
+            if complement is not None:
+                embedded["complement"] = complement
+            complement = embedded
+
+        expression = {
+            "kind": "predicate",
+            "predicate": f.pred or None,
+            "negated": negates(
+                f.pred,
+                scopes={"infinitive_or_predicate", "predicate_or_clause"},
+            ),
+        }
+        if complement is not None:
+            expression["complement"] = complement
+        if getattr(f, "mood", "indicative") == "conditional":
+            expression = {"operator": "CONDITIONAL", "scope": expression}
+
         adjuncts = []
         for role, prep, anchor, target in (getattr(f, "adjuncts", []) or []):
             adjuncts.append({
@@ -210,6 +272,7 @@ class Semantics:
             "adjuncts": adjuncts,
             "mood": getattr(f, "mood", "indicative"),
             "modality": modality,
+            "expression": expression,
             "operator_scope": roots,
             "scope_complete": all(
                 item.get("target_index") in nodes for item in negations
