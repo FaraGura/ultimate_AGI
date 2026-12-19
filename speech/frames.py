@@ -369,17 +369,20 @@ class Parser:
                     # Ближайший предшествующий предикат — непосредственный
                     # носитель вложенного действия: «не быть» внутри «не смогла».
                     parent_target = None
+                    parent_token_index = None
                     for parent_index in range(i - 1, -1, -1):
                         parent_parse = self._best(
                             words[parent_index], context_words=words, index=parent_index
                         )
                         if parent_parse.tag.POS in ("VERB", "INFN"):
                             parent_target = parent_parse.normal_form
+                            parent_token_index = parent_index
                             break
                     entry = {
                         "token_index": i, "target_index": look,
                         "target": words[look], "lemma": next_parse.normal_form if next_parse else words[look],
                         "pos": next_pos, "scope": scope, "scope_parent": parent_target,
+                        "scope_parent_index": parent_token_index,
                     }
                     f.negation_scopes.append(entry)
                     f.operators.append({"kind": "negation", **entry})
