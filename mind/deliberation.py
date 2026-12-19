@@ -1087,7 +1087,7 @@ class Deliberation:
                             0.85, source_confidence, fact_confidence
                         )
                         confidence = round(effective_confidence * 0.9, 3)
-                        result.setdefault("derived_conclusions", []).append({
+                        conclusion = {
                             "subject": subject,
                             "relation": relation,
                             "target": target,
@@ -1112,7 +1112,15 @@ class Deliberation:
                             "confidence": confidence,
                             "status": "candidate",
                             "stored_as_fact": False,
-                        })
+                        }
+                        # Если память уже содержит контрпримеры к унаследованному
+                        # свойству, вывод требует проверки условий, а не переноса
+                        # свойства на новый объект без оговорки.
+                        try:
+                            conclusion["exception_evidence"] = self.exceptions(conclusion)
+                        except Exception:
+                            conclusion["exception_evidence"] = []
+                        result.setdefault("derived_conclusions", []).append(conclusion)
                         if len(result["derived_conclusions"]) >= 2:
                             break
                     if len(result.get("derived_conclusions", [])) >= 2:
