@@ -283,9 +283,8 @@ class EchoCore:
         except Exception as e:
             self.mind = None
             self.logger.error(f"[Разум] не подключён: {e}", exc_info=True)
-        junk = self.review.clean_junk()
-        if junk:
-            self.logger.info(f"[Review] при запуске убрано мусорных связей: {junk}")
+        # Не очищаем рабочую память автоматически при запуске.
+        # Старые связи можно проверить отдельно; их удаление требует явного решения.
 
         self._closed = False
         import atexit
