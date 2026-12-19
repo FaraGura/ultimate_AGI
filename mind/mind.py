@@ -202,6 +202,11 @@ class Mind:
 
     # ─── До ответа: реакция на моё прошлое действие ─────────────
     def perceive(self, text: str) -> Optional[str]:
+        # Если Understanding уже ждёт ответ на собственный вопрос, этот ход
+        # должен пройти через его семантический обработчик до ранних реакций Mind.
+        # Иначе ранний ответ Mind перехватывает реплику и обучение теряет её.
+        if self.u is not None and getattr(self.u, "pending", None):
+            return None
         words = self._words(text)
         frame = self._frame(text)
 
