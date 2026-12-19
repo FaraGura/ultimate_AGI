@@ -104,6 +104,20 @@ class ShadowLearning:
                    last_seen REAL NOT NULL
                )"""
         )
+        focus_columns = {
+            row[1] for row in self.db.fetchall("PRAGMA table_info(shadow_sleep_focus)")
+        }
+        focus_migrations = {
+            "review_count": "INTEGER NOT NULL DEFAULT 0",
+            "last_reviewed": "REAL",
+            "resolution_basis": "TEXT NOT NULL DEFAULT ''",
+            "resolved_at": "REAL",
+        }
+        for name, definition in focus_migrations.items():
+            if name not in focus_columns:
+                self.db.execute(
+                    f"ALTER TABLE shadow_sleep_focus ADD COLUMN {name} {definition}"
+                )
         self.db.execute(
             "CREATE INDEX IF NOT EXISTS idx_shadow_sleep_focus_status "
             "ON shadow_sleep_focus(status, last_seen)"
@@ -465,6 +479,22 @@ class ShadowLearning:
                        focus_type=excluded.focus_type,
                        evidence_json=excluded.evidence_json,
                        evidence_count=excluded.evidence_count,
+                       status=CASE
+                           WHEN shadow_sleep_focus.status='resolved'
+                                AND shadow_sleep_focus.evidence_json<>excluded.evidence_json
+                           THEN 'open'
+                           ELSE shadow_sleep_focus.status
+                       END,
+                       resolution_basis=CASE
+                           WHEN shadow_sleep_focus.evidence_json<>excluded.evidence_json
+                           THEN ''
+                           ELSE shadow_sleep_focus.resolution_basis
+                       END,
+                       resolved_at=CASE
+                           WHEN shadow_sleep_focus.evidence_json<>excluded.evidence_json
+                           THEN NULL
+                           ELSE shadow_sleep_focus.resolved_at
+                       END,
                        last_seen=excluded.last_seen""",
                 (
                     focus_key, group["subject"], group["relation"], focus_type,
@@ -482,6 +512,131 @@ class ShadowLearning:
             })
         return summary
 
+    @staticmethod
+    def _sleep_focus_priority(focus, now=None):
+        """Приоритет открытого вопроса: расхождение, опоры, свежесть и история."""
+        now = time.time() if now is None else float(now)
+        try:
+            count = max(0, int(focus.get("evidence_count", 0)))
+        except (TypeError, ValueError):
+            count = 0
+        try:
+            last_seen = float(focus.get("last_seen") or now)
+        except (TypeError, ValueError):
+            last_seen = now
+        age_days = max(0.0, now - last_seen) / 86400.0
+        freshness = 1.0 / (1.0 + age_days / 7.0)
+        divergence = 0.45 if focus.get("type") == "divergent_evidence" else 0.15
+        support = min(0.30, count * 0.06)
+        try:
+            reviews = max(0, int(focus.get("review_count", 0)))
+        except (TypeError, ValueError):
+            reviews = 0
+        repetition_penalty = min(0.25, reviews * 0.04)
+        return round(max(0.0, min(1.0,
+            0.25 + divergence + support + 0.20 * freshness - repetition_penalty
+        )), 3)
+
+    def prioritized_sleep_focus(self, limit=20, status="open"):
+        """Выбирает наиболее полезные нерешённые вопросы, не закрывая их."""
+        focuses = self.recent_sleep_focus(limit=500, status=status)
+        now = time.time()
+        for focus in focuses:
+            focus["priority"] = self._sleep_focus_priority(focus, now)
+        focuses.sort(
+            key=lambda item: (
+                item.get("priority", 0.0),
+                item.get("last_seen", 0.0),
+                item.get("evidence_count", 0),
+            ),
+            reverse=True,
+        )
+        try:
+            limit = max(1, min(100, int(limit)))
+        except (TypeError, ValueError):
+            limit = 20
+        return focuses[:limit]
+
+    def record_sleep_focus_review(self, focus_key, assessment="needs_more_evidence"):
+        """Фиксирует факт рассмотрения вопроса, но не объявляет его решённым."""
+        allowed = {"investigating", "needs_more_evidence"}
+        if assessment not in allowed:
+            return False
+        now = time.time()
+        self.db.execute(
+            """UPDATE shadow_sleep_focus
+               SET status='open', review_count=review_count+1, last_reviewed=?
+               WHERE focus_key=? AND status<>'resolved'""",
+            (now, str(focus_key)),
+        )
+        return True
+
+    def resolve_sleep_focus(
+        self, focus_key, resolution_basis, supporting_observation_ids,
+        resolved_target=None,
+    ):
+        """Закрывает вопрос только по явному разбору с проверяемыми опорами.
+
+        Само количество повторений не считается доказательством. Для закрытия
+        нужны текстовое основание и минимум два разных исходных эпизода,
+        присутствующих в сохранённой группе свидетельств.
+        """
+        basis = str(resolution_basis or "").strip()
+        if len(basis) < 20:
+            return False
+        if not isinstance(supporting_observation_ids, (list, tuple, set)):
+            return False
+        try:
+            selected = {int(value) for value in supporting_observation_ids}
+        except (TypeError, ValueError):
+            return False
+        if len(selected) < 2:
+            return False
+        row = self.db.fetchone(
+            """SELECT evidence_json, focus_type, status
+               FROM shadow_sleep_focus WHERE focus_key=?""",
+            (str(focus_key),),
+        )
+        if not row or row[2] == "resolved":
+            return False
+        try:
+            evidence = json.loads(row[0] or "[]")
+        except (TypeError, ValueError):
+            return False
+        by_id = {}
+        for item in evidence:
+            if isinstance(item, dict):
+                try:
+                    observation_id = int(item.get("observation_id"))
+                except (TypeError, ValueError):
+                    continue
+                by_id.setdefault(observation_id, []).append(item)
+        if not selected.issubset(set(by_id)):
+            return False
+        if resolved_target is not None:
+            target = str(resolved_target).strip().casefold()
+            if not target:
+                return False
+            supporting = {
+                observation_id for observation_id in selected
+                if any(str(item.get("object") or "").strip().casefold() == target
+                       for item in by_id[observation_id])
+            }
+            if len(supporting) < 2:
+                return False
+        elif row[1] == "divergent_evidence":
+            # Для расхождения нельзя закрыть вопрос, не указав, какая версия
+            # поддержана выбранными эпизодами и почему.
+            return False
+        self.db.execute(
+            """UPDATE shadow_sleep_focus
+               SET status='resolved', resolution_basis=?, resolved_at=?,
+                   last_reviewed=?, review_count=review_count+1
+               WHERE focus_key=? AND status<>'resolved'""",
+            (basis[:2000], time.time(), time.time(), str(focus_key)),
+        )
+        return True
+
     def recent_sleep_focus(self, limit=50, status="open"):
         """Возвращает сохранённые вопросы сна вместе с исходными свидетельствами."""
         try:
@@ -491,7 +646,8 @@ class ShadowLearning:
         if status:
             rows = self.db.fetchall(
                 """SELECT focus_key, subject, relation, focus_type, evidence_json,
-                          evidence_count, status, first_seen, last_seen
+                          evidence_count, status, first_seen, last_seen,
+                          review_count, last_reviewed, resolution_basis, resolved_at
                    FROM shadow_sleep_focus WHERE status=?
                    ORDER BY last_seen DESC LIMIT ?""",
                 (str(status), limit),
@@ -499,7 +655,8 @@ class ShadowLearning:
         else:
             rows = self.db.fetchall(
                 """SELECT focus_key, subject, relation, focus_type, evidence_json,
-                          evidence_count, status, first_seen, last_seen
+                          evidence_count, status, first_seen, last_seen,
+                          review_count, last_reviewed, resolution_basis, resolved_at
                    FROM shadow_sleep_focus ORDER BY last_seen DESC LIMIT ?""",
                 (limit,),
             )
@@ -513,6 +670,8 @@ class ShadowLearning:
                 "focus_key": row[0], "subject": row[1], "relation": row[2],
                 "type": row[3], "evidence": evidence, "evidence_count": row[5],
                 "status": row[6], "first_seen": row[7], "last_seen": row[8],
+                "review_count": row[9], "last_reviewed": row[10],
+                "resolution_basis": row[11], "resolved_at": row[12],
             })
         return result
 
