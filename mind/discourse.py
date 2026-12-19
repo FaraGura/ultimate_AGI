@@ -150,6 +150,77 @@ class DiscourseRelation:
         except Exception:
             return []
 
+    @staticmethod
+    def _relation_profile(awareness, concept):
+        """Извлекает профиль известных исходящих связей без догадок о смысле."""
+        if awareness is None or not concept:
+            return {}
+        try:
+            facts = awareness.facts(concept)
+        except Exception:
+            return {}
+        profile = {}
+        for fact in facts or []:
+            if not isinstance(fact, dict):
+                continue
+            source = str(fact.get("source") or "").strip()
+            relation = str(fact.get("relation") or "").strip().upper()
+            target = str(fact.get("target") or "").strip()
+            if not source or not relation or not target:
+                continue
+            try:
+                same_source = awareness._lemma_key(source) == awareness._lemma_key(concept)
+            except Exception:
+                same_source = source.casefold() == concept.casefold()
+            if not same_source:
+                continue
+            negative = relation.startswith("NOT_")
+            base_relation = relation[4:] if negative else relation
+            if not base_relation:
+                continue
+            profile.setdefault(base_relation, []).append({
+                "value": target,
+                "polarity": "negative" if negative else "positive",
+                "confidence": fact.get("confidence"),
+                "provenance": fact.get("provenance"),
+            })
+        return profile
+
+    @classmethod
+    def _shared_relation_features(cls, awareness, left, right):
+        """Находит общие типы отношений и сохраняет различающиеся значения."""
+        left_profile = cls._relation_profile(awareness, left)
+        right_profile = cls._relation_profile(awareness, right)
+        shared = []
+        for relation in sorted(set(left_profile) & set(right_profile)):
+            left_values = left_profile[relation]
+            right_values = right_profile[relation]
+            for polarity in ("positive", "negative"):
+                left_items = [item for item in left_values if item["polarity"] == polarity]
+                right_items = [item for item in right_values if item["polarity"] == polarity]
+                if not left_items or not right_items:
+                    continue
+                left_targets = list(dict.fromkeys(item["value"] for item in left_items))
+                right_targets = list(dict.fromkeys(item["value"] for item in right_items))
+                shared.append({
+                    "relation": relation,
+                    "polarity": polarity,
+                    "left_values": left_targets,
+                    "right_values": right_targets,
+                    "same_values": sorted(
+                        {value.casefold() for value in left_targets}
+                        & {value.casefold() for value in right_targets}
+                    ),
+                    "value_varies": {
+                        "left": left_targets,
+                        "right": right_targets,
+                    } if {value.casefold() for value in left_targets}
+                         != {value.casefold() for value in right_targets} else None,
+                    "status": "shared_relation_profile",
+                    "truth_assessed": False,
+                })
+        return shared
+
     def generalize_sleep_evidence(self, evidence, awareness=None, focus_subject="", focus_relation="") -> Dict:
         """Строит осторожные общие модели из разных эпизодов.
 
@@ -239,6 +310,12 @@ class DiscourseRelation:
                         "subjects": subject_common["paths"],
                         "targets": target_common["paths"],
                     },
+                    "shared_subject_features": self._shared_relation_features(
+                        awareness, first["subject"], second["subject"]
+                    ),
+                    "shared_target_features": self._shared_relation_features(
+                        awareness, first["target"], second["target"]
+                    ),
                     "status": "candidate_generalization",
                     "truth_assessed": False,
                     "promoted_to_knowledge": False,
