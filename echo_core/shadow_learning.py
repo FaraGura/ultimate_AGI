@@ -636,7 +636,8 @@ class ShadowLearning:
         self.db.execute(
             """UPDATE shadow_sleep_focus
                SET status='resolved', resolution_basis=?, resolved_at=?,
-                   last_reviewed=?, review_count=review_count+1
+                   last_reviewed=?, review_count=review_count+1,
+                   pending_question_id='', pending_question_text=''
                WHERE focus_key=? AND status<>'resolved'""",
             (basis[:2000], time.time(), time.time(), str(focus_key)),
         )
@@ -702,16 +703,15 @@ class ShadowLearning:
                 except Exception:
                     second = f"{subject} — {relation} — {variants[1]}"
                 question = (
-                    "У меня остался вопрос, который я пока не смогла разрешить. "
-                    f"В разных эпизодах у меня получились такие связи: «{first}» "
-                    f"и «{second}». Это действительно разные условия или я неверно "
-                    "связала наблюдения? Если можешь, помоги мне их различить."
+                    "Я пока не могу разрешить одно расхождение. "
+                    f"Как ты различаешь случаи «{first}» и «{second}»? "
+                    "Это разные условия или одно из наблюдений я связала неверно?"
                 )
             else:
                 question = (
                     "Я продолжаю разбираться с одной закономерностью. "
-                    f"В нескольких эпизодах у меня повторялась связь: «{first}». "
-                    "Как ты это понимаешь? Есть ли условие, которое я пока упускаю?"
+                    f"В нескольких эпизодах повторялась связь: «{first}». "
+                    f"Как ты объяснишь эту связь применительно к «{subject}»?"
                 )
             question_id = uuid.uuid4().hex
             self.db.execute(
