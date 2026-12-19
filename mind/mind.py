@@ -499,6 +499,57 @@ class Mind:
                 "LOCATED_IN": "Это обычное место или только конкретная ситуация?",
                 "NEAR": "Насколько близко они находятся друг к другу?",
             }
+            # Использую найденную память только тогда, когда её участники
+            # действительно пересекаются с понятиями текущей реплики. Это
+            # предложение проверить связь, а не утверждение, что она объясняет
+            # сказанное сейчас.
+            if strategy == "continue":
+                current_terms = set()
+                for item in thought.get("propositions", []):
+                    current_terms.update(self._words(item.get("subject", "")))
+                    current_terms.update(self._words(item.get("target", "")))
+                candidates = []
+                for link in thought.get("memory_links", []):
+                    if link.get("kind") != "attention_graph_fact":
+                        continue
+                    if link.get("status") != "retrieved_evidence" or link.get("is_conclusion"):
+                        continue
+                    evidence_terms = (
+                        set(self._words(link.get("subject", "")))
+                        | set(self._words(link.get("target", "")))
+                    )
+                    overlap = current_terms & evidence_terms
+                    try:
+                        confidence = float(link.get("confidence", 0.0))
+                    except (TypeError, ValueError):
+                        confidence = 0.0
+                    if overlap and confidence >= 0.55:
+                        candidates.append((len(overlap), confidence, link))
+                if candidates:
+                    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+                    selected = candidates[0][2]
+                    try:
+                        related_text = self.core._fact_to_text({
+                            "source": selected["subject"],
+                            "relation": selected["relation"],
+                            "target": selected["target"],
+                        }).strip()
+                    except Exception:
+                        related_text = ""
+                    if related_text:
+                        applied = {
+                            "applied_strategy": strategy,
+                            "response_act": "grounded_memory_link_check",
+                            "response_memory_link": selected,
+                        }
+                        plan.update(applied)
+                        if self.current is not None:
+                            self.current.decision.update(applied)
+                        return (
+                            f"{statement[:1].upper() + statement[1:]}. "
+                            f"В памяти есть связанная запись: {related_text}. "
+                            "Она относится к тому же случаю?"
+                        )
             relation = str(getattr((props or [None])[0], "rel", "") or "").upper()
             applied = {
                 "applied_strategy": strategy,
