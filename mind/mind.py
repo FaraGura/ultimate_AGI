@@ -223,6 +223,37 @@ class Mind:
                 self.core.logger.debug(f"[Диалог] сопоставление ответа с вопросом: {exc}")
                 relation = None
             if relation is not None and relation.get("relation") != "possible_answer":
+                # Если предыдущий вопрос возник из размышлений во сне,
+                # сохраняю ответ собеседника именно при структурной связи
+                # с этим вопросом. Это материал для анализа, не готовый факт.
+                sleep_focus = (previous.decision or {}).get("response_sleep_focus")
+                if sleep_focus and self.current is not None:
+                    shadow = getattr(self.core, "shadow_learning", None)
+                    focus_key = sleep_focus.get("focus_key")
+                    if shadow is not None and focus_key:
+                        try:
+                            stored = shadow.record_sleep_focus_reply(
+                                focus_key,
+                                getattr(self.current, "id", None),
+                                text,
+                                relation,
+                            )
+                            if stored:
+                                self.current.decision = self.current.decision or {}
+                                self.current.decision["sleep_focus_user_reply"] = {
+                                    "focus_key": focus_key,
+                                    "relation": dict(relation),
+                                    "status": "pending_reflection",
+                                }
+                                self.current.thoughts.append(
+                                    "Собеседник ответил на мой вопрос, который я вынесла "
+                                    "из размышлений во сне. Сохранила ответ рядом с вопросом; "
+                                    "его ещё нужно сопоставить со свидетельствами."
+                                )
+                        except Exception as exc:
+                            self.core.logger.debug(
+                                f"[Диалог] ответ на вопрос сна не сохранён: {exc}"
+                            )
                 if self.planner.active:
                     planned = self.planner.react(frame, relation)
                     if planned:
