@@ -349,7 +349,7 @@ class Mind:
                             else:
                                 followup = ""
 
-                            # Если из нескольких эпизодов выделилась устойчивая структура при разных вариантах, спрашиваю о её роли, а не просто сообщаю, что нашла сходство.
+                            # Если из нескольких эпизодов выделилась устойчивая структура при разных вариантах, спрашиваю о её роли, а не…
                             if status in ("multiple_contexts", "partial_alignment"):
                                 structural_pattern = next((
                                     item for item in generalized_models
@@ -416,7 +416,7 @@ class Mind:
                 self.core.logger.debug(f"[Диалог] сопоставление ответа с вопросом: {exc}")
                 relation = None
             if relation is not None and relation.get("relation") != "possible_answer":
-                # Если предыдущий вопрос возник из размышлений во сне, сохраняю ответ собеседника именно при структурной связи с этим вопросом.
+                # Если предыдущий вопрос возник из размышлений во сне, сохраняю ответ собеседника именно при структурной связи с…
                 if curiosity_interest and self.current is not None:
                     curiosity_engine = getattr(self.core, "curiosity_engine", None)
                     if curiosity_engine is not None:
@@ -627,7 +627,7 @@ class Mind:
         branches = list(profile.get("classifications", {}).values())
         if not branches:
             return False
-        # При нескольких известных значениях не выбираю удобное наугад: все доступные смысловые ветви должны подтверждать этот класс.
+        # При нескольких известных значениях не выбираю удобное наугад: все доступные смысловые ветви должны подтверждать…
         common_classes = set(branches[0])
         for branch in branches[1:]:
             common_classes.intersection_update(branch)
@@ -757,7 +757,7 @@ class Mind:
                     )
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение нового вывода: {exc}")
-        # Стратегия любопытства может породить вопрос и после содержательного ответа пользователя, а не только вместо пустого подтверждения.
+        # Стратегия любопытства может породить вопрос и после содержательного ответа пользователя, а не только вместо…
         if (not is_generic_ack and strategy != "ask") or u is None:
             return reply
         try:
@@ -933,7 +933,7 @@ class Mind:
             plan.update(applied)
             if self.current is not None:
                 self.current.decision.update(applied)
-            # «continue» теперь означает не пересказ ради пересказа, а подтверждение уловленного смысла с одним вопросом по его типу.
+            # «continue» теперь означает не пересказ ради пересказа, а подтверждение уловленного смысла с одним вопросом по…
             if strategy == "continue":
                 prompt = follow_up.get(relation)
                 if prompt:
@@ -983,7 +983,7 @@ class Mind:
                 trace = getattr(self.core, "reasoning_trace", None)
                 if trace is not None:
                     trace.extend(f"[Раздумье] {t}" for t in a.thoughts)
-            # Ветка фактического ответа тоже может завершиться пустым подтверждением; даём ей тот же шанс выразить подготовленную мысль.
+            # Ветка фактического ответа тоже может завершиться пустым подтверждением; даём ей тот же шанс выразить…
             try:
                 reply = self.shape_learning_reply(
                     self._response_frame or self._frame(text), text, reply
@@ -1008,7 +1008,7 @@ class Mind:
                           "explicit_goal": review["explicit_goal"],
                           "history_size": review["history_size"],
                           "ms": int((time.time() - t0) * 1000)}
-            # После фиксации решения выражаем подготовленную мысль: так запись ответа не потеряет выбранный речевой акт или возражение.
+            # После фиксации решения выражаем подготовленную мысль: так запись ответа не потеряет выбранный речевой акт или…
             try:
                 reply = self.shape_learning_reply(
                     self._response_frame or self._frame(text), text, reply
