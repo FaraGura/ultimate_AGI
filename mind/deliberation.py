@@ -487,7 +487,9 @@ class Deliberation:
                     enriched = dict(fact)
                     enriched.update({
                         "matched_terms": sorted(matched)[:8],
-                        "relevance": round(strength * confidence, 3),
+                        "relevance": round(
+                            strength * (0.5 + 0.5 * confidence), 3
+                        ),
                         "status": "retrieved_evidence",
                     })
                     focused_facts.append(enriched)
@@ -685,7 +687,9 @@ class Deliberation:
             default=0.0,
         )
         context_strength = max(context_strength, attention_strength)
-        context_signal = context_strength >= 0.55
+        # Одно точное смысловое совпадение может задать направление мысли,
+        # но не должно само по себе превращаться в содержательный ответ.
+        context_signal = context_strength >= 0.55 or attention_strength >= 0.4
         if context_signal and "continue" in scores:
             # Context is a tie-breaking hint, not a command to pursue an old goal.
             scores["continue"] += min(0.12, 0.04 + context_strength * 0.06)
