@@ -469,12 +469,24 @@ class DiscourseRelation:
         result = list(models.values())
         for model in result:
             model["support_count"] = len(model["supporting_observations"])
+            shared_context = []
+            differing_context = []
+            for pair in model.get("context_comparisons", []):
+                comparison = pair.get("comparison") or {}
+                for item in comparison.get("shared_structure", []):
+                    if item not in shared_context:
+                        shared_context.append(item)
+                for item in comparison.get("differences", []):
+                    if item not in differing_context:
+                        differing_context.append(item)
+            model["shared_context_structure"] = shared_context
+            model["observed_context_differences"] = differing_context
             model["unmodeled_conditions"] = [
                 "conditions", "scope", "time", "magnitude"
             ]
             model["model_note"] = (
-                "Общая категория подтверждается существующими связями памяти; "
-                "условия применимости ещё не установлены."
+                "Модель опирается на общие категории или отношения, "
+                "а условия применимости требуют отдельной проверки."
             )
         result.sort(
             key=lambda item: (
@@ -485,7 +497,7 @@ class DiscourseRelation:
         )
         return {
             "models": result,
-            "method": "shared_memory_ontology_categories",
+            "method": "memory_ontology_and_relation_profiles",
             "source_observations_preserved": True,
             "conditions_inferred": False,
             "truth_assessed": False,
