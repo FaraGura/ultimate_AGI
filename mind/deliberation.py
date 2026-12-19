@@ -458,6 +458,7 @@ class Deliberation:
             "decision_reflections": [], "position_changes": [],
             "position_history": [], "decision_patterns": [],
             "memory_safety": {}, "attention": {}, "sleep_focus": [],
+            "curiosity": None,
         }
 
         # Внимание участвует в каждом обычном ходе: использует не только
@@ -498,6 +499,13 @@ class Deliberation:
                     "facts": focused_facts,
                     "episodes": list(focused.get("episodes") or [])[:3],
                 }
+                curiosity = getattr(self.core, "curiosity_engine", None)
+                if curiosity is not None:
+                    candidate = curiosity.discover_dialogue_interest(
+                        focused_facts, dialogue_terms
+                    )
+                    if candidate:
+                        relevant_context["curiosity"] = candidate
             except Exception:
                 relevant_context["attention"] = {"unavailable": True}
 
@@ -755,6 +763,15 @@ class Deliberation:
             default=0.0,
         )
         context_strength = max(context_strength, attention_strength, sleep_focus_strength)
+        curiosity_interest = relevant_context.get("curiosity")
+        if (curiosity_interest and act not in ("question", "command")
+                and float(curiosity_interest.get("interest_score", 0.0)) >= 0.62):
+            curiosity_score = min(0.86, 0.58 + 0.30 * float(curiosity_interest["interest_score"]))
+            scores["ask"] = max(scores.get("ask", 0.0), curiosity_score)
+            thoughts.append(
+                "Обнаружила необычное пересечение двух сохранённых отношений. "
+                "Это не готовый вывод: связь достаточно интересна, чтобы проверить её вопросом."
+            )
         # Любознательность может проявиться прямо в разговоре, а не только
         # ждать фонового импульса. Основание — связанная с текущей темой
         # открытая исследовательская нить с несколькими эпизодами.
@@ -865,7 +882,7 @@ class Deliberation:
         if frame is None or u is None:
             result["limitations"].append("semantic_frame_unavailable")
             return result
-        if strategy not in ("continue", "align", "answer", "acknowledge"):
+        if strategy not in ("continue", "align", "answer", "acknowledge", "ask"):
             result["limitations"].append("strategy_does_not_call_for_contentful_continuation")
             return result
         try:
@@ -953,6 +970,19 @@ class Deliberation:
                 "matched_terms": list(focus.get("matched_terms") or [])[:8],
                 "relevance": round(max(0.0, min(1.0, float(focus.get("relevance", 0.0)))), 3),
                 "status": "open_sleep_question",
+                "is_conclusion": False,
+            })
+        curiosity = (relevant_context or {}).get("curiosity")
+        if isinstance(curiosity, dict) and curiosity.get("status") == "open":
+            result["memory_links"].append({
+                "kind": "curiosity_interest",
+                "interest_key": str(curiosity.get("interest_key") or ""),
+                "anchor": str(curiosity.get("anchor") or ""),
+                "bridge_kind": str(curiosity.get("bridge_kind") or ""),
+                "evidence": self._journal_safe(curiosity.get("evidence") or []),
+                "question": str(curiosity.get("question") or ""),
+                "interest_score": float(curiosity.get("interest_score", 0.0)),
+                "status": "open",
                 "is_conclusion": False,
             })
         # Факты, найденные системой внимания, становятся доступными как
