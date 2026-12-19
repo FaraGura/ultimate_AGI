@@ -55,54 +55,53 @@ class HypothesisEngine:
                VALUES (?, ?, ?, ?, ?)""",
             (concept_a, concept_b, relation_type, now, context),
         )
-        self._update_hypothesis(concept_a, relation_type)
+        self._update_hypothesis(concept_a, concept_b, relation_type)
 
-    def _count_observations(self, concept_a: str, relation_type: str) -> int:
+    def _count_observations(self, concept_a: str, concept_b: str,
+                            relation_type: str) -> int:
+        # Считаем только разные контексты одного и того же отношения.
+        # Повтор одной записи или другой объект не усиливают эту гипотезу.
         row = self.db.fetchone(
-            """SELECT COUNT(*) FROM observations
-               WHERE concept_a = ? AND relation_type = ?""",
-            (concept_a, relation_type),
+            """SELECT COUNT(DISTINCT NULLIF(TRIM(context), ''))
+               FROM observations
+               WHERE concept_a = ? AND concept_b = ? AND relation_type = ?""",
+            (concept_a, concept_b, relation_type),
         )
         return row[0] if row else 0
 
-    def _latest_concept_b(self, concept_a: str, relation_type: str) -> str:
-        row = self.db.fetchone(
-            """SELECT concept_b FROM observations
-               WHERE concept_a = ? AND relation_type = ?
-               ORDER BY id DESC LIMIT 1""",
-            (concept_a, relation_type),
-        )
-        return row[0] if row else "unknown"
+    def _update_hypothesis(self, concept_a: str, concept_b: str,
+                           relation_type: str):
+        # Личный эпизод — свидетельство того, что событие произошло,
+        # но сам по себе он не доказывает закономерность или причинный закон.
+        if relation_type == "personal_experience":
+            return
 
-    def _update_hypothesis(self, concept_a: str, relation_type: str):
-        count = self._count_observations(concept_a, relation_type)
+        count = self._count_observations(concept_a, concept_b, relation_type)
         if count < self.HYPOTHESIS_THRESHOLD:
             return
 
-        confidence = min(count / 10.0, 1.0)
-        status = "rule" if count >= self.RULE_THRESHOLD else "pending"
-        if status == "rule":
-            confidence = 1.0
-
-        concept_b = self._latest_concept_b(concept_a, relation_type)
+        confidence = min(0.75, 0.45 + count * 0.03)
+        status = "pending"
         now = datetime.now().timestamp()
 
         existing = self.db.fetchone(
-            """SELECT id, status FROM hypotheses
+            """SELECT id, concept_b, status FROM hypotheses
                WHERE concept_a = ? AND relation_type = ?""",
             (concept_a, relation_type),
         )
 
         if existing:
-            hyp_id, old_status = existing
-            if old_status == "rejected":
+            hyp_id, existing_target, old_status = existing
+            # Таблица старого формата допускает только одну гипотезу на пару
+            # concept_a/relation. Не подменяем её другим объектом.
+            if old_status == "rejected" or existing_target != concept_b:
                 return
             self.db.execute(
                 """UPDATE hypotheses
-                   SET concept_b = ?, confidence = ?, evidence_count = ?,
+                   SET confidence = ?, evidence_count = ?,
                        status = ?, last_updated = ?
                    WHERE id = ?""",
-                (concept_b, confidence, count, status, now, hyp_id),
+                (confidence, count, status, now, hyp_id),
             )
         else:
             self.db.execute(
@@ -116,15 +115,9 @@ class HypothesisEngine:
                 ),
             )
 
-        # Если гипотеза стала правилом — отправляем её в граф убеждений через мост
-        if status == "rule" and self._bridge_callback:
-            self._bridge_callback(
-                concept_a, concept_b, relation_type, confidence,
-                {"engine": "hypothesis_engine", "method": "auto_rule", "evidence_count": count}
-            )
-
-        edge_type = "causal" if status == "rule" else "hypothesis"
-        self.causal_graph.add_edge(concept_a, concept_b, edge_type, confidence)
+        # Пока это только кандидат: автоматическая запись правила запрещена.
+        # Нужна отдельная проверка/подтверждение, а не один счётчик повторений.
+        self.causal_graph.add_edge(concept_a, concept_b, "hypothesis", confidence)
 
     def get_hypotheses(self, status: Optional[str] = None) -> List[Dict]:
         if status:
