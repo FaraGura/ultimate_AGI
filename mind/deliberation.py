@@ -905,6 +905,7 @@ class Deliberation:
                 continue
             result["memory_links"].append({
                 "kind": "sleep_focus",
+                "focus_key": str(focus.get("focus_key") or ""),
                 "subject": str(focus.get("subject") or ""),
                 "relation": str(focus.get("relation") or ""),
                 "focus_type": str(focus.get("type") or ""),
