@@ -1955,24 +1955,55 @@ class EchoCore:
         logic_markers = ["почему", "зачем", "что будет если", "если", "то", "все ли", "каждый ли", "следует ли"]
         if not any(m in user_text.lower() for m in logic_markers):
             return None
+
         content_words = self.pos_tagger.get_content_words(user_text.split())
         if len(content_words) < 2:
             return None
-        facts_1 = self.causal.find_facts_about(content_words[0].strip(".,!?():;\"'-")) or []
-        facts_2 = self.causal.find_facts_about(content_words[1].strip(".,!?():;\"'-")) if len(content_words) > 1 else []
-        all_facts = facts_1 + facts_2
-        if len(all_facts) >= 2:
-            observations = [
-                {"source": f.get("source", ""), "target": f.get("target", ""),
-                 "relation": f.get("relation", "personal_experience"), "confidence": f.get("confidence", 0.5), "id": None}
-                for f in all_facts
-            ]
-            conclusion = self.inference.induce(observations)
-            if conclusion:
-                source = conclusion.get("source", "")
-                target = conclusion.get("target", "")
-                return f"[DUL] Я могу предположить, что {source} связано с {target}."
-        return None
+
+        # Собираем факты по всем содержательным понятиям вопроса, а не только
+        # по первым двум словам. Один и тот же факт может попасть из нескольких
+        # поисков — удаляем дубликаты до передачи в механизм вывода.
+        unique_facts = {}
+        for word in content_words:
+            concept = word.strip(".,!?():;\"'-")
+            if not concept:
+                continue
+            for fact in self.causal.find_facts_about(concept, min_confidence=0.5) or []:
+                source = str(fact.get("source") or "").strip()
+                target = str(fact.get("target") or "").strip()
+                relation = str(fact.get("relation") or "").strip().upper()
+                if not source or not target or not relation:
+                    continue
+                key = (source.casefold(), relation, target.casefold())
+                previous = unique_facts.get(key)
+                if previous is None or float(fact.get("confidence") or 0.0) > float(previous.get("confidence") or 0.0):
+                    unique_facts[key] = fact
+
+        if len(unique_facts) < 2:
+            return None
+
+        observations = [
+            {
+                "source": fact["source"],
+                "target": fact["target"],
+                "relation": fact["relation"],
+                "confidence": fact.get("confidence", 0.0),
+                "id": None,
+            }
+            for fact in unique_facts.values()
+        ]
+        conclusion = self.inference.induce(observations)
+        if not conclusion:
+            return None
+
+        source = conclusion.get("source", "")
+        target = conclusion.get("target", "")
+        relation = conclusion.get("relation", "")
+        return (
+            f"[DUL] По имеющимся наблюдениям я предполагаю, что часть объектов "
+            f"класса «{source}» связана отношением «{relation}» с «{target}». "
+            "Это пока гипотеза, а не установленное правило."
+        )
 
     def _try_concept_formation(self) -> Optional[str]:
         hypotheses = self.concept_formation.analyze()
