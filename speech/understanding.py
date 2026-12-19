@@ -619,7 +619,6 @@ class Understanding:
         frames = []
         discourse_focus = None
         discourse_cause = None
-        self._dialogue_turn += 1
         for sentence_index, (clauses, suffix, sentence_act) in enumerate(sentence_entries):
             # Запятые могут разделять части одного описания, а не независимые
             # утверждения. Разбираем их последовательно, сохраняя общий фокус.
@@ -929,6 +928,38 @@ class Understanding:
     def _answer_pending_inner(self, t: str, p: Dict) -> Optional[str]:
         low = t.lower().strip().rstrip(".!?")
         kind = p["kind"]
+        if kind == "knowledge_gap":
+            # Ответ на собственный исследовательский вопрос: проверяю структуру
+            # реплики относительно понятия, о котором спросила, а не ищу шаблон фразы.
+            anchor = normalize(p.get("concept") or "")
+            frame = self.sem.parser.parse(t)
+            if frame.act != "statement" or getattr(frame, "mood", "indicative") == "conditional":
+                return None
+            props = self.sem.props(frame)
+            learned = []
+            for prop in props:
+                if normalize(prop.s or "") != anchor or not prop.rel:
+                    continue
+                relation = ("NOT_" + prop.rel) if prop.neg and not prop.rel.startswith("NOT_") else prop.rel
+                fact = self._learn(prop.s, relation, prop.o, method="user", text=t)
+                if fact:
+                    learned.append(prop)
+            # Эллиптическое определение: «[понятие] — это [класс]».
+            # Если парсер распознал связку и единственную именную часть, но
+            # не восстановил опущенный предмет, вопрос задаёт этот предмет.
+            if (not learned and anchor and frame.copula and frame.nominal is None
+                    and frame.subj is not None and frame.demonstratives):
+                target = normalize(frame.subj.lemma or "")
+                if target and target != anchor:
+                    fact = self._learn(anchor, "IS_A", target, method="user", text=t)
+                    if fact:
+                        learned.append(Prop(anchor, "IS_A", target))
+            if not learned:
+                return None
+            self.core._last_statement = None
+            self.affect.feel(+0.04, "собеседник помог мне разобраться в открытом вопросе")
+            statements = [self.sem.say(Prop(item.s, item.rel, item.o, neg=item.neg)) for item in learned]
+            return "Поняла из твоего объяснения: " + "; ".join(statements) + "."
         # Ожидание состояния пользователя как раз допускает «я/мне/у меня».
         # Для остальных ожиданий явное новое высказывание прерывает старую ветку.
         if kind not in ("who", "who_name", "user_state"):
@@ -2043,6 +2074,12 @@ class Understanding:
             gap = self.aw.gaps(f"Что ты не знаешь про {concept}?")
             if gap and "не знаю:" in gap:
                 self._initiative_done.add(concept)
+                self.pending = {
+                    "kind": "knowledge_gap",
+                    "concept": normalize(concept),
+                    "question": gap,
+                    "ts": time.time(),
+                }
                 return f"[ПОНИМАНИЕ] Я тут думала про {self._form(concept, 'accs')}. {gap}"
         return None
 
