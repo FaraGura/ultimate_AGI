@@ -322,6 +322,46 @@ class Mind:
                                 )
                             else:
                                 followup = ""
+
+                            # Если из нескольких эпизодов выделилась устойчивая
+                            # структура при разных вариантах, спрашиваю о её роли,
+                            # а не просто сообщаю, что нашла сходство.
+                            if status in ("multiple_contexts", "partial_alignment"):
+                                structural_pattern = next((
+                                    item for item in generalized_models
+                                    if item.get("kind") == "inductive_context_pattern"
+                                    and item.get("invariant_structure")
+                                    and item.get("varying_dimensions")
+                                ), None)
+                                if structural_pattern:
+                                    invariant_values = list(dict.fromkeys(
+                                        str(value)
+                                        for dimension in structural_pattern.get("invariant_structure", [])
+                                        for value in (dimension.get("values") or [])
+                                        if str(value).strip()
+                                    ))
+                                    varying_values = list(dict.fromkeys(
+                                        str(value)
+                                        for dimension in structural_pattern.get("varying_dimensions", [])
+                                        if dimension.get("dimension") == "observed_target"
+                                        for value in (dimension.get("values") or [])
+                                        if str(value).strip()
+                                    ))
+                                    if invariant_values and varying_values:
+                                        shared_text = ", ".join(
+                                            f"«{value}»" for value in invariant_values[:3]
+                                        )
+                                        variant_text = ", ".join(
+                                            f"«{value}»" for value in varying_values[:3]
+                                        )
+                                        followup = (
+                                            "Я заметила повторяющуюся структуру "
+                                            f"({shared_text}), хотя наблюдаемые варианты различаются "
+                                            f"({variant_text}). Пока это только закономерность "
+                                            "в описаниях, а не доказанная причина. "
+                                            "Как ты думаешь, общий признак действительно влияет "
+                                            "на результат или это совпадение?"
+                                        )
                             if followup:
                                 shadow.set_sleep_focus_followup(focus_key, followup)
                                 self.current.decision["sleep_focus_followup"] = followup
