@@ -258,7 +258,7 @@ class DiscourseRelation:
 
     @staticmethod
     def _relation_profile(awareness, concept):
-        """Извлекает профиль известных исходящих связей без догадок о смысле."""
+        """Извлекает входящие и исходящие связи понятия без догадок о смысле."""
         if awareness is None or not concept:
             return {}
         try:
