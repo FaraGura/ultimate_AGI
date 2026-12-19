@@ -381,10 +381,7 @@ class Understanding:
         if not ranked:
             return None, False
         ordered = sorted(ranked.items(), key=lambda pair: pair[1], reverse=True)
-        # Небольшого перевеса роли недостаточно, чтобы считать ссылку однозначной:
-        # например, в «кот увидел пса — он…» оба участника остаются возможными.
-        # Наличие неоднозначных кандидатов важно отличать от полного отсутствия
-        # контекста: во втором случае допустим старый topic fallback, в первом — нет.
+        # Неоднозначные ссылки не подменяем запасным topic-контекстом.
         if len(ordered) > 1 and ordered[0][1] - ordered[1][1] < 1.25:
             return None, True
         return ordered[0][0], True
@@ -808,10 +805,7 @@ class Understanding:
                 and not any(k in f.sub for k in ("condition", "purpose"))
                 and self.temporal_reasoner is not None):
             temporal = self.temporal_reasoner.parse(text)
-            # A timeless/general statement is not automatically a dated event.
-            # Without an explicit temporal anchor, only a current STATE claim
-            # is treated as a report about the moment of speaking. Other
-            # relations require an explicit past/present temporal reference.
+            # Общие утверждения не датируем без явной временной опоры.
             temporal_status = "reported"
             temporal_confidence = 0.85
             if temporal and temporal["direction"] in ("past", "present"):
