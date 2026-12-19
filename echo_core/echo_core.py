@@ -699,7 +699,23 @@ class EchoCore:
         while not self.proactive_queue.empty():
             self.proactive_queue.get_nowait()
             pulsed = True
-        if not pulsed or getattr(self, "understanding", None) is None:
+        if not pulsed:
+            return ""
+        # Открытый исследовательский вопрос может стать инициативой Эхо:
+        # формулировка сохраняется, чтобы следующий ответ можно было связать
+        # именно с этим вопросом, даже если он дан после паузы или перезапуска.
+        if not getattr(self, "_teaching_by_ai", False):
+            shadow = getattr(self, "shadow_learning", None)
+            if shadow is not None:
+                try:
+                    question = shadow.next_user_sleep_question(self)
+                    if question:
+                        return "[ВОПРОС ЭХО] " + question
+                except Exception as e:
+                    self.logger.error(
+                        f"[Размышления сна] не удалось задать вопрос собеседнику: {e}"
+                    )
+        if getattr(self, "understanding", None) is None:
             return ""
         try:
             return self.understanding.initiative() or ""
