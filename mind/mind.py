@@ -758,19 +758,34 @@ class Mind:
                     item["subject"], item["relation"], item["target"], True,
                 )
                 if first and second and conclusion:
+                    exceptions = [
+                        str(value).strip()
+                        for value in item.get("exception_evidence", [])
+                        if str(value).strip()
+                    ]
                     applied = {
                         "applied_strategy": strategy,
-                        "response_act": "grounded_inference_candidate",
+                        "response_act": (
+                            "grounded_inference_with_scope_check"
+                            if exceptions else "grounded_inference_candidate"
+                        ),
                         "derived_conclusion": item,
                     }
                     plan.update(applied)
                     if self.current is not None:
                         self.current.decision.update(applied)
-                    return (
+                    response = (
                         f"Из того, что {first}, и того, что {second}, "
                         f"получается предварительный вывод: {conclusion}. "
-                        "Это пока вывод по двум основаниям, а не отдельный подтверждённый факт."
+                        "Это вывод по основаниям, а не отдельный подтверждённый факт."
                     )
+                    if exceptions:
+                        examples = ", ".join(f"«{value}»" for value in exceptions[:3])
+                        response += (
+                            f" При этом я помню исключения из этой связи: {examples}. "
+                            "Не относится ли нынешний случай к такому исключению?"
+                        )
+                    return response
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение нового вывода: {exc}")
         # Стратегия любопытства может породить вопрос и после содержательного ответа пользователя, а не только вместо…
