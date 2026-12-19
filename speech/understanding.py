@@ -577,14 +577,20 @@ class Understanding:
                 marker = marker_match.group(0)
                 after = body[marker_match.end():].strip(" ,—:\t")
                 body_for_split = " ".join(part for part in (marker, before, after) if part)
-            # Не разрываем причинную конструкцию по запятой:
-            # «насекомые были крупнее, потому что кислорода было больше».
-            clauses = [
-                c.strip() for c in re.split(
-                    r"[,!?;]+(?!\s*(?:потому\s+что|так\s+как|чем)\b)",
-                    body_for_split,
-                ) if c.strip()
-            ]
+            # Сначала проверяем, распознаёт ли грамматический парсер всё
+            # предложение как одну конструкцию с вложенной частью. Если да,
+            # не разрезаем её по запятой: иначе условие, цель или причина
+            # превращаются в независимые утверждения и теряют связь с главным.
+            structured_frame = self.sem.parser.parse(body_for_split)
+            if structured_frame.sub:
+                clauses = [body_for_split]
+            else:
+                clauses = [
+                    c.strip() for c in re.split(
+                        r"[,!?;]+(?!\s*(?:потому\s+что|так\s+как|чем)\b)",
+                        body_for_split,
+                    ) if c.strip()
+                ]
             sentence_entries.append((clauses, suffix, sentence_act))
         self._current_turn_act = "UNKNOWN"
         bare = low.rstrip(".!?, ")
