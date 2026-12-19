@@ -226,7 +226,12 @@ class Mind:
                 # Если предыдущий вопрос возник из размышлений во сне,
                 # сохраняю ответ собеседника именно при структурной связи
                 # с этим вопросом. Это материал для анализа, не готовый факт.
-                sleep_focus = (previous.decision or {}).get("response_sleep_focus")
+                previous_decision = previous.decision or {}
+                sleep_focus = previous_decision.get("response_sleep_focus")
+                if sleep_focus is None:
+                    sleep_focus = (previous_decision.get("pre_answer") or {}).get(
+                        "response_sleep_focus"
+                    )
                 if sleep_focus and self.current is not None:
                     shadow = getattr(self.core, "shadow_learning", None)
                     focus_key = sleep_focus.get("focus_key")
