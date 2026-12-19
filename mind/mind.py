@@ -212,6 +212,41 @@ class Mind:
         words = self._words(text)
         frame = self._frame(text)
 
+        # Отдельно проверяю ответ на вопрос, который Эхо задала сама
+        # через инициативу. Он может прийти спустя много ходов или после
+        # перезапуска, поэтому не полагаюсь только на последний элемент Mind.log.
+        shadow = getattr(self.core, "shadow_learning", None)
+        if shadow is not None and self.current is not None:
+            try:
+                pending_question = shadow.pending_sleep_question()
+                if pending_question and pending_question.get("text"):
+                    relation = self.discourse.match(pending_question["text"], text)
+                    if relation is not None and relation.get("relation") != "possible_answer":
+                        stored = shadow.record_sleep_focus_reply(
+                            pending_question["focus_key"],
+                            pending_question["action_id"],
+                            text,
+                            relation,
+                        )
+                        if stored:
+                            self.current.decision = self.current.decision or {}
+                            self.current.decision["sleep_focus_user_reply"] = {
+                                "focus_key": pending_question["focus_key"],
+                                "relation": dict(relation),
+                                "status": "pending_reflection",
+                                "origin": "proactive_question",
+                            }
+                            self.current.thoughts.append(
+                                "Собеседник ответил на мой самостоятельно заданный вопрос. "
+                                "Сохранила ответ рядом с открытым исследовательским вопросом; "
+                                "его ещё нужно сопоставить с исходными свидетельствами."
+                            )
+                            return None
+            except Exception as exc:
+                self.core.logger.debug(
+                    f"[Диалог] ответ на самостоятельный вопрос сна: {exc}"
+                )
+
         # Сначала проверяю, является ли содержательная реплика ответом
         # на мой предыдущий вопрос. Связь выводится из двух Frame, а не
         # из слов-маркеров. Само по себе это не подтверждает мои факты.
