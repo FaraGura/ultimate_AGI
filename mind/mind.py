@@ -325,8 +325,10 @@ class Mind:
         sem = getattr(self.u, "sem", None)
         if sem is None:
             return False
-        meaning = sem.semantic_kind(frame.pred)
-        if meaning != "COGNITIVE_COMPREHENSION":
+        profile = sem.semantic_profile(frame.pred)
+        known_concepts = set(profile.get("concepts", []))
+        known_concepts.update(profile.get("ancestors", []))
+        if "cognitive_comprehension" not in known_concepts:
             return False
         predicate = normalize(frame.pred)
         return any(
