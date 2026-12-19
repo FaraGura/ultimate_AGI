@@ -717,6 +717,19 @@ class EchoCore:
                         return "[НАПОМИНАНИЕ] " + reminder["description"]
                 except Exception as e:
                     self.logger.error(f"[Время] не удалось выдать напоминание: {e}")
+        # Сначала Эхо может вынести в разговор собственный вопрос
+        # о повторяющемся выборе, найденном при анализе её истории.
+        if not getattr(self, "_teaching_by_ai", False):
+            model = getattr(self, "self_model", None)
+            if model is not None:
+                try:
+                    question = model.next_self_history_question()
+                    if question:
+                        return "[ВОПРОС ЭХО] " + question
+                except Exception as e:
+                    self.logger.error(
+                        f"[Самомодель] не удалось задать вопрос о собственном опыте: {e}"
+                    )
         # Открытый исследовательский вопрос может стать инициативой Эхо:
         # формулировка сохраняется, чтобы следующий ответ можно было связать
         # именно с этим вопросом, даже если он дан после паузы или перезапуска.
