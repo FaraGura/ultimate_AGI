@@ -234,7 +234,10 @@ class Mind:
                         try:
                             stored = shadow.record_sleep_focus_reply(
                                 focus_key,
-                                getattr(self.current, "id", None),
+                                (
+                                    getattr(self.current, "id", None)
+                                    or f"turn:{getattr(self.current, 'ts', time.time())}"
+                                ),
                                 text,
                                 relation,
                             )
