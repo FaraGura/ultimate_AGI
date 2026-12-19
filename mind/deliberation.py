@@ -646,7 +646,7 @@ class Deliberation:
             )
 
         context_strength = max(
-            [item["relevance"] for key in relevant_context for item in relevant_context[key]],
+            [item["relevance"] for key in relevant_context\n             if isinstance(relevant_context[key], list)\n             for item in relevant_context[key] if isinstance(item, dict) and "relevance" in item],
             default=0.0,
         )
         context_signal = context_strength >= 0.55
