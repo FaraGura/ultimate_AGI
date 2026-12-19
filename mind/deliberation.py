@@ -506,7 +506,7 @@ class Deliberation:
         shadow = getattr(self.core, "shadow_learning", None)
         if shadow is not None and dialogue_terms:
             try:
-                for focus in shadow.recent_sleep_focus(limit=40, status="open"):
+                for focus in shadow.prioritized_sleep_focus(limit=40, status="open"):
                     if not isinstance(focus, dict) or int(focus.get("evidence_count", 0)) < 2:
                         continue
                     evidence = focus.get("evidence") or []
@@ -540,10 +540,21 @@ class Deliberation:
                     })
                     relevant_context["sleep_focus"].append(enriched)
                 relevant_context["sleep_focus"].sort(
-                    key=lambda item: (item["relevance"], item.get("evidence_count", 0)),
+                    key=lambda item: (
+                        item["relevance"] * (0.65 + 0.35 * float(item.get("priority", 0.0))),
+                        item.get("priority", 0.0),
+                        item.get("evidence_count", 0),
+                    ),
                     reverse=True,
                 )
                 relevant_context["sleep_focus"] = relevant_context["sleep_focus"][:4]
+                for focus in relevant_context["sleep_focus"]:
+                    try:
+                        shadow.record_sleep_focus_review(
+                            focus.get("focus_key"), "needs_more_evidence"
+                        )
+                    except Exception:
+                        pass
             except Exception:
                 relevant_context["sleep_focus"] = []
 
