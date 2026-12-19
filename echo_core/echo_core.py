@@ -676,7 +676,29 @@ class EchoCore:
             )
         except Exception as e:
             self.logger.error(f"Консолидация событийной памяти во сне: {e}")
+        # Теневой опыт должен проходить консолидацию во время сна:
+        # повторяющиеся и расходящиеся свидетельства становятся открытыми
+        # вопросами для дальнейшего осмысления, но не объявляются истиной.
+        shadow_summary = None
+        shadow = getattr(self, "shadow_learning", None)
+        if shadow is not None:
+            try:
+                shadow_summary = shadow.consolidate_sleep_evidence()
+                self.logger.info(
+                    "[Сон/размышление] групп: %(groups)s, повторных: %(repeated)s, "
+                    "расходящихся: %(divergent)s" % shadow_summary
+                )
+            except Exception as e:
+                self.logger.error(f"Консолидация теневого опыта во сне: {e}")
         report = self.review.sleep()
+        if shadow_summary and shadow_summary.get("groups"):
+            report = (
+                str(report).rstrip()
+                + f" Сопоставила сохранённый опыт: групп {shadow_summary['groups']}, "
+                + f"повторных свидетельств {shadow_summary['repeated']}, "
+                + f"расхождений {shadow_summary['divergent']}. "
+                + "Неразрешённые связи оставила гипотезами."
+            )
         try:
             self.understanding.affect.rest()
         except Exception:
