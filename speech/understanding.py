@@ -776,9 +776,13 @@ class Understanding:
                 if reminder:
                     self.core._note("temporal", detail="reminder_scheduled")
                     due = reminder.get("due_at", "")
+                    try:
+                        due_local = datetime.fromisoformat(due).astimezone().strftime("%d.%m.%Y %H:%M")
+                    except (TypeError, ValueError):
+                        due_local = due
                     return (
                         f"Хорошо, напомню: {reminder['description']}. "
-                        f"Время напоминания: {due}."
+                        f"Время напоминания: {due_local}."
                     )
             except Exception as exc:
                 self.core.logger.error(f"[Время] не удалось создать напоминание: {exc}")
