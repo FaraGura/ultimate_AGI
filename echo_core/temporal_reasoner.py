@@ -88,11 +88,11 @@ class TemporalReasoner:
         command_word = str(getattr(frame, "pred_word", "") or "").strip()
         if command_word:
             remainder = re.sub(
-                r"^\\s*" + re.escape(command_word) + r"\\b",
+                r"^\s*" + re.escape(command_word) + r"\b",
                 "", remainder, count=1, flags=re.IGNORECASE,
             )
-        description = re.sub(r"^[\\s,.:;—-]+|[\\s,.:;!?—-]+$", "", remainder)
-        description = re.sub(r"\\s+", " ", description).strip()
+        description = re.sub(r"^[\s,.:;—-]+|[\s,.:;!?—-]+$", "", remainder)
+        description = re.sub(r"\s+", " ", description).strip()
         if not description:
             return None
         return self.time_sense.schedule_reminder(
