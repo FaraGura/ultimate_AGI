@@ -944,16 +944,32 @@ class Understanding:
                 fact = self._learn(prop.s, relation, prop.o, method="user", text=t)
                 if fact:
                     learned.append(prop)
-            # Эллиптическое определение: «[понятие] — это [класс]».
-            # Если парсер распознал связку и единственную именную часть, но
-            # не восстановил опущенный предмет, вопрос задаёт этот предмет.
-            if (not learned and anchor and frame.copula and frame.nominal is None
-                    and frame.subj is not None and frame.demonstratives):
-                target = normalize(frame.subj.lemma or "")
-                if target and target != anchor:
-                    fact = self._learn(anchor, "IS_A", target, method="user", text=t)
-                    if fact:
-                        learned.append(Prop(anchor, "IS_A", target))
+            # В ответе на открытый вопрос предмет определения может быть опущен:
+            # «Ого является удивлением» — подлежащее не распознано как имя,
+            # но именная часть после связки задаёт класс именно искомого понятия.
+            # Подставляем контекстный предмет только при отсутствии явного
+            # подлежащего; чужое подлежащее не переписываем.
+            if not learned and anchor and frame.copula:
+                explicit_subject = self.sem.node(frame.subj) if frame.subj is not None else None
+                if frame.nominal is not None and explicit_subject is None:
+                    nominal = frame.nominal
+                    target = normalize(" ".join((nominal.mods or []) + [nominal.lemma or ""]))
+                    pos = self.sem._parse_lemma(nominal.lemma or "")
+                    relation = "HAS_PROPERTY" if pos in ("ADJF", "ADJS", "PRTF", "PRTS") else "IS_A"
+                    if target and target != anchor:
+                        fact = self._learn(anchor, relation, target, method="user", text=t)
+                        if fact:
+                            learned.append(Prop(anchor, relation, target))
+                # «Ого — удивление»: парсер может принять единственную именную
+                # часть за подлежащее, поскольку первое слово — междометие.
+                elif (frame.nominal is None and frame.subj is not None
+                      and frame.subj.kind == "thing"
+                      and re.search(r"[—–]", t)):
+                    target = normalize(" ".join((frame.subj.mods or []) + [frame.subj.lemma or ""]))
+                    if target and target != anchor:
+                        fact = self._learn(anchor, "IS_A", target, method="user", text=t)
+                        if fact:
+                            learned.append(Prop(anchor, "IS_A", target))
             if not learned:
                 return None
             self.core._last_statement = None
