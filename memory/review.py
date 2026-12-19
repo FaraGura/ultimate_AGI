@@ -271,6 +271,24 @@ class MemoryReview:
             except Exception as e:
                 self.core.logger.error(f"[Review] планирование проверки гипотез: {e}")
 
+        # Во сне сопоставляем накопленные теневые наблюдения между эпизодами.
+        # Расхождения остаются открытыми вопросами: сон не выбирает победившую
+        # версию и не переносит кандидатов в подтверждённые знания.
+        shadow = getattr(self.core, "shadow_learning", None)
+        if shadow is not None:
+            try:
+                evidence_review = shadow.consolidate_sleep_evidence()
+                if evidence_review.get("groups"):
+                    parts.append(
+                        "Сопоставила межэпизодные свидетельства: "
+                        f"{evidence_review.get('repeated', 0)} повторяющихся групп и "
+                        f"{evidence_review.get('divergent', 0)} групп с расходящимися значениями. "
+                        "Сохранила их как открытые вопросы с исходными эпизодами, "
+                        "не превращая совпадения или расхождения в факты."
+                    )
+            except Exception as e:
+                self.core.logger.error(f"[Review] сопоставление свидетельств во сне: {e}")
+
         question = self.generalize()
-        parts.append(question if question else "Новых закономерностей в знаниях пока не выявила.")
+        parts.append(question if question else "Новых общих правил по памяти пока не выявила.")
         return " ".join(parts)
