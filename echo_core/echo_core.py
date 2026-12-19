@@ -180,7 +180,7 @@ class EchoCore:
         )
 
         self.proactive_queue = Queue()
-        self.proactive_pulse = ProactivePulse(self.proactive_queue, interval_sec=900.0)
+        self.proactive_pulse = ProactivePulse(self.proactive_queue, interval_sec=30.0)
         self.proactive_pulse.start()
 
         self.dynamic_topics = {}
@@ -700,6 +700,17 @@ class EchoCore:
             pulsed = True
         if not pulsed:
             return ""
+        # Временные обязательства важнее фоновой любознательности:
+        # наступившее напоминание должно попасть в ближайший цикл общения.
+        if not getattr(self, "_teaching_by_ai", False):
+            clock = getattr(self, "time_sense", None)
+            if clock is not None:
+                try:
+                    reminder = clock.take_due_reminder()
+                    if reminder:
+                        return "[НАПОМИНАНИЕ] " + reminder["description"]
+                except Exception as e:
+                    self.logger.error(f"[Время] не удалось выдать напоминание: {e}")
         # Открытый исследовательский вопрос может стать инициативой Эхо:
         # формулировка сохраняется, чтобы следующий ответ можно было связать
         # именно с этим вопросом, даже если он дан после паузы или перезапуска.
