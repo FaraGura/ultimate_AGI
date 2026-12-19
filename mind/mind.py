@@ -710,6 +710,57 @@ class Mind:
             }
         if frame is None or not thought.get("can_compose"):
             return reply
+        # Если основания расходятся, формирую вопрос из самой структуры
+        # расхождения. Не выбираю заранее тему/вопрос и не объявляю расхождение
+        # ошибкой: собеседник может указать на разные условия или случаи.
+        inquiries = [
+            item for item in thought.get("inquiry_candidates", [])
+            if isinstance(item, dict)
+            and item.get("status") == "unresolved"
+            and item.get("kind") == "unresolved_evidence_difference"
+        ]
+        if inquiries and strategy in ("continue", "ask", "acknowledge"):
+            inquiry = inquiries[0]
+            current = inquiry.get("current") or {}
+            remembered = inquiry.get("remembered") or {}
+            try:
+                current_text = self.core.awareness._say(
+                    inquiry["subject"], inquiry["relation"],
+                    current["target"], bool(current.get("polarity", True)),
+                )
+                remembered_text = self.core.awareness._say(
+                    inquiry["subject"], inquiry["relation"],
+                    remembered["target"], bool(remembered.get("polarity", True)),
+                )
+            except Exception:
+                current_text = remembered_text = ""
+            if current_text and remembered_text:
+                if inquiry.get("next_test") == "test_joint_compatibility":
+                    question = (
+                        "Могут ли оба утверждения быть верны одновременно, "
+                        "или они относятся к разным случаям?"
+                    )
+                elif inquiry.get("next_test") == "compare_scope":
+                    question = (
+                        "При каких условиях верно каждое из этих утверждений, "
+                        "или одно из прежних сведений нужно пересмотреть?"
+                    )
+                else:
+                    question = "Что именно различает эти два свидетельства?"
+                response = (
+                    "Я сопоставила твою мысль с прежним свидетельством. "
+                    f"Сейчас ты говоришь, что {current_text}; в памяти есть сведения, "
+                    f"что {remembered_text}. {question}"
+                )
+                applied = {
+                    "applied_strategy": strategy,
+                    "response_act": "evidence_difference_question",
+                    "response_inquiry": inquiry,
+                }
+                plan.update(applied)
+                if self.current is not None:
+                    self.current.decision.update(applied)
+                return response
         # Не подменяю согласие автоматическим подтверждением.
         disagreements = [
             item["content"] for item in utterance_plan["units"]
@@ -737,46 +788,6 @@ class Mind:
                     return f"Я не совсем согласна. {qualifier}: {statement}."
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение несогласия: {exc}")
-        # Если основания расходятся, формирую вопрос из самой структуры
-        # расхождения. Не выбираю заранее тему/вопрос и не объявляю расхождение
-        # ошибкой: собеседник может указать на разные условия или случаи.
-        inquiries = [
-            item for item in thought.get("inquiry_candidates", [])
-            if isinstance(item, dict)
-            and item.get("status") == "unresolved"
-            and item.get("kind") == "unresolved_evidence_difference"
-        ]
-        if inquiries and strategy in ("continue", "ask", "acknowledge"):
-            inquiry = inquiries[0]
-            current = inquiry.get("current") or {}
-            remembered = inquiry.get("remembered") or {}
-            try:
-                current_text = self.core.awareness._say(
-                    inquiry["subject"], inquiry["relation"],
-                    current["target"], bool(current.get("polarity", True)),
-                )
-                remembered_text = self.core.awareness._say(
-                    inquiry["subject"], inquiry["relation"],
-                    remembered["target"], bool(remembered.get("polarity", True)),
-                )
-            except Exception:
-                current_text = remembered_text = ""
-            if current_text and remembered_text:
-                response = (
-                    "Я сопоставила твою мысль с прежним свидетельством. "
-                    f"Сейчас ты говоришь, что {current_text}; в памяти есть сведения, "
-                    f"что {remembered_text}. "
-                    "Это разные условия или случаи, либо одно из сведений нужно пересмотреть?"
-                )
-                applied = {
-                    "applied_strategy": strategy,
-                    "response_act": "evidence_difference_question",
-                    "response_inquiry": inquiry,
-                }
-                plan.update(applied)
-                if self.current is not None:
-                    self.current.decision.update(applied)
-                return response
         # Новое следствие выражается отдельно от пересказа исходной фразы.
         conclusions = [
             item["content"] for item in utterance_plan["units"]
