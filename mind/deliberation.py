@@ -1012,6 +1012,75 @@ class Deliberation:
                     "relevance": round(max(0.0, min(1.0, float(fact.get("relevance", 0.0)))), 3),
                     "is_conclusion": False,
                 })
+        # Ищу не тему для разговора, а конкретный пробел в основании:
+        # текущее утверждение расходится с извлечённым свидетельством по тому же
+        # участнику и отношению. Различие может объясняться условиями, поэтому
+        # оно создаёт вопрос для проверки, а не автоматическое опровержение.
+        inquiry_candidates = []
+        for proposition in result["propositions"]:
+            subject = normalize(proposition.get("subject", ""))
+            relation = str(proposition.get("relation", "") or "").upper()
+            target = normalize(proposition.get("target", ""))
+            if not subject or not relation or not target:
+                continue
+            current_polarity = not bool(proposition.get("negated", False))
+            for evidence in result["memory_links"]:
+                if evidence.get("kind") != "attention_graph_fact":
+                    continue
+                if normalize(evidence.get("subject", "")) != subject:
+                    continue
+                evidence_relation = str(evidence.get("relation", "") or "").upper()
+                evidence_polarity = not evidence_relation.startswith("NOT_")
+                base_relation = evidence_relation[4:] if not evidence_polarity else evidence_relation
+                if base_relation != relation:
+                    continue
+                evidence_target = normalize(evidence.get("target", ""))
+                if not evidence_target:
+                    continue
+                differs = (
+                    evidence_target != target
+                    or evidence_polarity != current_polarity
+                )
+                if not differs:
+                    continue
+                try:
+                    confidence = float(evidence.get("confidence", 0.0))
+                    relevance = float(evidence.get("relevance", 0.0))
+                except (TypeError, ValueError):
+                    continue
+                if confidence < 0.55 or relevance < 0.35:
+                    continue
+                inquiry_candidates.append({
+                    "kind": "unresolved_evidence_difference",
+                    "subject": subject,
+                    "relation": relation,
+                    "current": {
+                        "target": target,
+                        "polarity": current_polarity,
+                        "source": "current_user_utterance",
+                    },
+                    "remembered": {
+                        "target": evidence_target,
+                        "polarity": evidence_polarity,
+                        "source": "retrieved_memory",
+                        "confidence": round(confidence, 3),
+                        "relevance": round(relevance, 3),
+                    },
+                    "interpretations": [
+                        "different_conditions",
+                        "different_cases",
+                        "evidence_revision",
+                    ],
+                    "status": "unresolved",
+                    "truth_assessed": False,
+                })
+                if len(inquiry_candidates) >= 2:
+                    break
+            if len(inquiry_candidates) >= 2:
+                break
+        if inquiry_candidates:
+            result["inquiry_candidates"] = inquiry_candidates
+
         # Прямой вывод по двум основаниям: текущая посылка о категории
         # плюс уже сохранённое свойство/умение/место этой категории.
         # Кандидат остаётся только в плане ответа: память не изменяется.
