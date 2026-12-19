@@ -728,11 +728,12 @@ class Mind:
                         if item.get("known_is_inferred")
                         else "У меня есть другое основание"
                     )
-                    self.current.decision.update({
-                        "applied_strategy": strategy,
-                        "response_act": "grounded_disagreement",
-                        "disagreement": item,
-                    })
+                    if self.current is not None:
+                        self.current.decision.update({
+                            "applied_strategy": strategy,
+                            "response_act": "grounded_disagreement",
+                            "disagreement": item,
+                        })
                     return f"Я не совсем согласна. {qualifier}: {statement}."
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение несогласия: {exc}")
@@ -778,9 +779,16 @@ class Mind:
         try:
             props = u.sem.props(frame)
             allowed = {
-                (item["subject"], item["relation"], item["target"])
-                for item in utterance_plan["units"]
-                if item["kind"] == "proposition"
+                (
+                    item["subject"],
+                    item["relation"],
+                    item["target"],
+                    bool(item.get("negated", False)),
+                )
+                for item in (
+                    unit["content"] for unit in utterance_plan["units"]
+                    if unit["kind"] == "proposition"
+                )
             }
             rendered = []
             for prop in props or []:
@@ -788,6 +796,7 @@ class Mind:
                     normalize(getattr(prop, "s", "") or ""),
                     str(getattr(prop, "rel", "") or ""),
                     normalize(getattr(prop, "o", "") or ""),
+                    bool(getattr(prop, "neg", False)),
                 )
                 if key not in allowed:
                     continue
