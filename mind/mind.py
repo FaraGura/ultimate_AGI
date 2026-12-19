@@ -510,7 +510,23 @@ class Mind:
                     current_terms.update(self._words(item.get("target", "")))
                 candidates = []
                 for link in thought.get("memory_links", []):
-                    if link.get("kind") != "attention_graph_fact":
+                    kind = link.get("kind")
+                    if kind == "sleep_focus":
+                        if link.get("status") != "open_sleep_question" or link.get("is_conclusion"):
+                            continue
+                        evidence_terms = set(self._words(link.get("subject", "")))
+                        for evidence in link.get("evidence", []):
+                            if isinstance(evidence, dict):
+                                evidence_terms.update(self._words(evidence.get("object", "")))
+                        overlap = current_terms & evidence_terms
+                        try:
+                            relevance = float(link.get("relevance", 0.0))
+                        except (TypeError, ValueError):
+                            relevance = 0.0
+                        if overlap and relevance >= 0.35:
+                            candidates.append((relevance, len(overlap), 0.0, link))
+                        continue
+                    if kind != "attention_graph_fact":
                         continue
                     if link.get("status") != "retrieved_evidence" or link.get("is_conclusion"):
                         continue
@@ -535,6 +551,36 @@ class Mind:
                         reverse=True,
                     )
                     selected = candidates[0][3]
+                    if selected.get("kind") == "sleep_focus":
+                        evidence = selected.get("evidence") or []
+                        examples = list(dict.fromkeys(
+                            str(item.get("object") or "").strip()
+                            for item in evidence
+                            if isinstance(item, dict) and str(item.get("object") or "").strip()
+                        ))
+                        applied = {
+                            "applied_strategy": strategy,
+                            "response_act": "resume_sleep_focus",
+                            "response_sleep_focus": selected,
+                        }
+                        plan.update(applied)
+                        if self.current is not None:
+                            self.current.decision.update(applied)
+                        if selected.get("focus_type") == "divergent_evidence":
+                            variants = "; ".join(f"«{item}»" for item in examples[:3])
+                            if variants:
+                                return (
+                                    f"{statement[:1].upper() + statement[1:]}. "
+                                    "Я раньше оставила открытый вопрос по этой теме: "
+                                    f"в разных эпизодах встречались варианты {variants}. "
+                                    "Это разные условия или одно из наблюдений требует поправки?"
+                                )
+                        count = int(selected.get("evidence_count") or 0)
+                        return (
+                            f"{statement[:1].upper() + statement[1:]}. "
+                            f"Во время сна я заметила, что эта связь повторялась в {count} эпизодах. "
+                            "Проверим, относится ли она к нынешнему случаю?"
+                        )
                     try:
                         related_text = self.core._fact_to_text({
                             "source": selected["subject"],
