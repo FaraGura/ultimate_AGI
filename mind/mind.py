@@ -126,6 +126,10 @@ class Mind:
             except Exception as e:
                 self.core.logger.debug(f"[Речь] сравнение выражений: {e}")
         self.current.decision = dict(plan)
+        # Неизменяемый снимок сравнения со знаниями до обучения текущей реплике.
+        self.current.decision["turn_response_thought"] = dict(
+            plan.get("response_thought") or {}
+        )
         self.current.thoughts.extend(plan.get("thoughts", []))
         self.response_plan = plan
 
@@ -167,7 +171,16 @@ class Mind:
         # уже после обучения: его свежий judge() увидел бы собственную запись
         # Эхо как согласие и потерял бы настоящее противоречие. Поэтому для
         # этой смысловой части переношу только исходные результаты сравнения.
-        turn_thought = turn_plan.get("response_thought") or {}
+        initial_thought = (
+            self.current.decision.get("turn_response_thought")
+            if self.current is not None and isinstance(self.current.decision, dict)
+            else None
+        )
+        turn_thought = (
+            initial_thought
+            if isinstance(initial_thought, dict)
+            else turn_plan.get("response_thought") or {}
+        )
         clause_thought = plan.get("response_thought") or {}
         if isinstance(turn_thought, dict) and isinstance(clause_thought, dict):
             try:
