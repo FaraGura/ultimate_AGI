@@ -958,7 +958,25 @@ class Mind:
             if self.current is not None else {}
         )
         repaired_opening = bool(pre_answer.get("unresolved_reply_repaired"))
-        if (not is_generic_ack and strategy != "ask" and not repaired_opening) or u is None:
+        # Не оцениваю готовность ответа по отдельным словам вроде «поняла».
+        # Проверяю его смысловую структуру: если ответ уже содержит собственное
+        # утверждение, вопрос или просьбу, речевой слой не должен затирать его
+        # пересказом пользовательской реплики.
+        reply_has_semantic_content = False
+        try:
+            reply_frame = u.sem.parser.parse(strip_tag(reply)) if u is not None else None
+            if reply_frame is not None:
+                reply_has_semantic_content = bool(u.sem.props(reply_frame))
+                reply_has_semantic_content = reply_has_semantic_content or (
+                    getattr(reply_frame, "act", None) in ("question", "command")
+                )
+        except Exception as exc:
+            self.core.logger.debug(f"[Речь] проверка готовой реплики: {exc}")
+        if (
+            (not is_generic_ack and strategy != "ask"
+             and not repaired_opening and reply_has_semantic_content)
+            or u is None
+        ):
             return reply
         try:
             props = u.sem.props(frame)
