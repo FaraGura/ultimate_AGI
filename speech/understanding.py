@@ -140,7 +140,9 @@ class Understanding:
         self.temporal_reasoner = TemporalReasoner(getattr(core, "time_sense", None), self.morph) if getattr(core, "time_sense", None) else None
         self.topic: Optional[str] = None
         self.pending: Optional[Dict] = None
-        self.history: deque = deque(maxlen=6)
+        # Храним несколько обменов, а не только три последних речевых хода:
+        # продолжение темы нередко появляется после уточнения или встречного вопроса Эхо.
+        self.history: deque = deque(maxlen=20)
         # Недавние сущности диалога с грамматической ролью и давностью.
         # Это не долговременные знания: ссылки живут только в текущем разговоре.
         self._referents: deque = deque(maxlen=24)
