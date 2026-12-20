@@ -430,9 +430,9 @@ class EchoCore:
 
     def _learn_negation(self, subj: str, relation: str, target: str, method: str,
                         confidence: float = None) -> dict:
-        """«Кит не рыба»: запоминает запрет и гасит противоположный факт,
-        если он был (как от человека, так и из внешней базы)."""
+        """Сохраняет отрицательное свидетельство, не стирая противоположное."""
         positive = relation[4:]
+        existing = self.causal.get_edges(source=subj, target=target, relation=positive)
         confidence = USER_TEACH_CONFIDENCE if confidence is None else confidence
         self.causal.add_edge(subj, target, relation, confidence=confidence)
         # Не объявляю прежнее положительное знание ошибочным только из-за
@@ -441,9 +441,15 @@ class EchoCore:
         self.awareness.record(subj, relation, target, method, self._current_user_text)
         if getattr(self, "levels", None) is not None:
             self.levels.tag(subj, relation, target, method)
-        fact = {"source": subj, "target": target, "relation": relation, "corrected": bool(existing)}
+        fact = {
+            "source": subj, "target": target, "relation": relation,
+            "conflicts_with_existing": bool(existing),
+        }
         self._last_statement = None
-        self.logger.info(f"[ОБУЧЕНИЕ] {subj} --{relation}--> {target} (исправлено: {bool(existing)})")
+        self.logger.info(
+            f"[ОБУЧЕНИЕ] {subj} --{relation}--> {target} "
+            f"(противоположное свидетельство уже было: {bool(existing)})"
+        )
         return fact
 
     _RELATION_RU = {
