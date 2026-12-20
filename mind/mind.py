@@ -819,8 +819,16 @@ class Mind:
         action = self.current
         source = (source_text or "").strip()
         decision = action.decision if action is not None else None
+        prior_decision = (
+            decision.get("pre_answer", {})
+            if isinstance(decision, dict) else {}
+        )
+        prior_sources = (
+            prior_decision.get("verbalized_sources", [])
+            if isinstance(prior_decision, dict) else []
+        )
         shaped_sources = (
-            decision.setdefault("verbalized_sources", [])
+            decision.setdefault("verbalized_sources", list(prior_sources))
             if isinstance(decision, dict) else []
         )
 
