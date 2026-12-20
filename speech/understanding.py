@@ -816,7 +816,43 @@ class Understanding:
                 )
             detail = "conditional_statement" if conditional_statement else "nested_negation"
             self.core._note("dialogue", detail=detail)
-            return None
+
+            # Эти конструкции нельзя записывать как обычные факты, но это
+            # не повод отдавать всю реплику в общий fallback ядра. Frame уже
+            # содержит распознанное содержание и структуру операторов — отвечаем
+            # на неё прямо, сохраняя исходную формулировку для контекста.
+            subject = self.sem.node(f.subj) if f.subj is not None else None
+            predicate = f.pred or f.xcomp
+            if conditional_statement:
+                if subject and predicate:
+                    focus = f"ты рассматриваешь, как {subject} {predicate} при заданном условии"
+                elif predicate:
+                    focus = f"ты рассматриваешь возможный вариант действия «{predicate}»"
+                else:
+                    focus = "ты описываешь возможную ситуацию, а не уже произошедший факт"
+                return (
+                    f"Я поняла это как условное рассуждение: {focus}. "
+                    "Я не буду записывать его как свершившееся событие. "
+                    "Что именно в этом сценарии ты хочешь обсудить?"
+                )
+
+            scopes = [
+                str(item.get("target") or item.get("lemma") or "").strip()
+                for item in negation_scopes
+            ]
+            scopes = list(dict.fromkeys(value for value in scopes if value))
+            if scopes:
+                focus = ", ".join(scopes[:3])
+                return (
+                    f"Я вижу в этой фразе вложенные отрицания, затрагивающие: {focus}. "
+                    "Не стану сводить их к одному простому отрицанию. "
+                    "Правильно ли я понимаю общий смысл твоей фразы?"
+                )
+            return (
+                "Я заметила в этой фразе сложную структуру отрицания. "
+                "Не буду угадывать её смысл и записывать догадку как факт. "
+                "Как ты понимаешь итог этой конструкции?"
+            )
         if f.act == "command" and self.temporal_reasoner is not None:
             try:
                 reminder = self.temporal_reasoner.schedule_reminder_request(text, f)
