@@ -171,21 +171,48 @@ class MemoryAwareness:
         return any(self._lemma_key(f["target"]) == key for f in self._out(concept, relation))
 
     # ─── Вопрос «да/нет» с выводом по категориям ─────────────────
+    def conflicting_evidence(self, subject: str, relation: str, obj: str) -> Optional[Dict]:
+        """Ищет обе полярности одного утверждения на одном уровне специфичности."""
+        subj = self.core._canonical_concept(subject)
+        target_key = self._lemma_key(obj)
+        chain = [(subj, [subj])] + self.ancestors(subj)
+        for node, path in chain:
+            positive = [
+                fact for fact in self._out(node, relation)
+                if self._lemma_key(fact.get("target", "")) == target_key
+            ]
+            negative = [
+                fact for fact in self._out(node, "NOT_" + relation)
+                if self._lemma_key(fact.get("target", "")) == target_key
+            ]
+            if positive and negative:
+                return {
+                    "node": node,
+                    "path": path,
+                    "positive": positive,
+                    "negative": negative,
+                }
+        return None
+
     def judge(self, subject: str, relation: str, obj: str) -> Tuple[Optional[bool], List[str], bool]:
         """Возвращает (ответ, цепочка, это_вывод). Ближайшее знание побеждает:
-        частный запрет сильнее общего правила."""
+        частное правило сильнее общего; равносильные противоположные сведения дают неопределённость."""
         subj = self.core._canonical_concept(subject)
         chain = [(subj, [subj])] + self.ancestors(subj)
         target = normalize(obj)
         for node, path in chain:
-            if relation == "IS_A" and node != subj and self.core._same_lemma(node, target):
-                return True, path, len(path) > 2
-            if self._has(node, "NOT_" + relation, obj):
+            inherited_positive = (
+                relation == "IS_A" and node != subj
+                and self.core._same_lemma(node, target)
+            )
+            positive = inherited_positive or self._has(node, relation, obj)
+            negative = self._has(node, "NOT_" + relation, obj)
+            if positive and negative:
+                return None, path, node != subj
+            if negative:
                 return False, path, node != subj
-            if relation != "IS_A" and self._has(node, relation, obj):
+            if positive:
                 return True, path, node != subj
-            if relation == "IS_A" and node == subj and self._has(node, "NOT_IS_A", obj):
-                return False, path, False
         return None, [], False
 
     def _parse_yes_no(self, text: str) -> Optional[Tuple[str, str, str]]:
@@ -291,6 +318,19 @@ class MemoryAwareness:
         subj = self.core._canonical_concept(subject)
         obj_n = normalize(self.core._lemmatize_word(obj)) if relation == "IS_A" and " " not in obj.strip() else normalize(obj)
         verdict, path, inferred = self.judge(subj, relation, obj_n)
+        conflict = self.conflicting_evidence(subj, relation, obj_n)
+        if conflict:
+            if hasattr(self.core, "_note"):
+                self.core._note("epistemic_conflict", [{
+                    "s": subj, "rel": relation, "o": obj_n,
+                    "node": conflict["node"], "path": conflict["path"],
+                }])
+            known = self._say(subj, relation, obj_n, True)
+            return (
+                f"В моей памяти есть два несовместимых сведения: «{known}» "
+                "и противоположное утверждение. Пока я не могу выбрать одно. "
+                "Они относятся к одним и тем же условиям?"
+            )
         if verdict is None:
             self.core._note("admit") if hasattr(self.core, "_note") else None
         elif hasattr(self.core, "_note"):
