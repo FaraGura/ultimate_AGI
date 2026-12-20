@@ -1093,6 +1093,7 @@ class Mind:
                         tentative = (
                             dialogue_link.get("kind")
                             == "possible_answer_to_echo_question"
+                            and float(dialogue_link.get("confidence") or 0.0) < 0.6
                         )
                         applied = {
                             "applied_strategy": strategy,
@@ -1114,7 +1115,11 @@ class Mind:
                             # Беру только распознанный смысловой носитель.
                             state_value = str(
                                 getattr(frame, "pred_word", "")
-                                or getattr(frame, "pred", "")
+                                or (
+                                    ""
+                                    if getattr(frame, "copula", False)
+                                    else getattr(frame, "pred", "")
+                                )
                                 or ""
                             ).strip()
                             state_negated = bool(getattr(frame, "neg", False))
