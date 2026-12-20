@@ -887,10 +887,22 @@ class Deliberation:
                     target = normalize(getattr(prop, "o", "") or "")
                     if not subject or not relation or not target:
                         continue
+                    expected = not bool(getattr(prop, "neg", False))
+                    conflict = (
+                        self.aw.conflicting_evidence(subject, relation, target)
+                        if hasattr(self.aw, "conflicting_evidence") else None
+                    )
+                    if conflict:
+                        scores["ask"] = max(scores.get("ask", 0.0), 0.94)
+                        evidence += (
+                            " В памяти найдены противоположные свидетельства "
+                            "об одном и том же утверждении; не выбираю одно "
+                            "по порядку хранения и уточняю условия."
+                        )
+                        break
                     known, _path, _inferred = self.aw.judge(
                         subject, relation, target
                     )
-                    expected = not bool(getattr(prop, "neg", False))
                     if known is not None and bool(known) != expected:
                         scores["disagree"] = max(scores.get("disagree", 0.0), 0.92)
                         evidence += (
@@ -1240,6 +1252,80 @@ class Deliberation:
                 })
                 if len(inquiry_candidates) >= 2:
                     break
+            if len(inquiry_candidates) >= 2:
+                break
+        # Точное противоречие может быть известно MemoryAwareness, но
+        # не попасть в выборку внимания. Добавляю его прямо из памяти:
+        # обе полярности уже сохранены, поэтому это вопрос о согласовании
+        # свидетельств, а не повод объявлять одно из них ложным.
+        for proposition in result["propositions"]:
+            subject = normalize(proposition.get("subject", ""))
+            relation = str(proposition.get("relation", "") or "").upper()
+            target = normalize(proposition.get("target", ""))
+            if not subject or not relation or not target:
+                continue
+            try:
+                conflict = self.aw.conflicting_evidence(subject, relation, target)
+            except Exception:
+                conflict = None
+            if not conflict:
+                continue
+            current_polarity = not bool(proposition.get("negated", False))
+            remembered_facts = (
+                conflict.get("negative", [])
+                if current_polarity else conflict.get("positive", [])
+            )
+            if not remembered_facts:
+                continue
+            already_added = any(
+                item.get("subject") == subject
+                and item.get("relation") == relation
+                and (item.get("current") or {}).get("target") == target
+                and bool((item.get("remembered") or {}).get("polarity")) != current_polarity
+                for item in inquiry_candidates
+            )
+            if already_added:
+                continue
+            remembered = remembered_facts[0]
+            inquiry_candidates.append({
+                "kind": "unresolved_evidence_difference",
+                "subject": subject,
+                "relation": relation,
+                "current": {
+                    "target": target,
+                    "polarity": current_polarity,
+                    "source": "current_user_utterance",
+                    "initial_trust": TRUST["statement"][0],
+                },
+                "remembered": {
+                    "target": normalize(remembered.get("target", target)) or target,
+                    "polarity": not current_polarity,
+                    "source": str(remembered.get("provenance") or "retrieved_memory"),
+                    "confidence": remembered.get("confidence"),
+                    "relevance": 1.0,
+                },
+                "comparison": {
+                    "same_target": True,
+                    "same_polarity": False,
+                    "same_subject": True,
+                    "same_relation": True,
+                },
+                "hypotheses": [
+                    {
+                        "kind": "scope_dependent_difference",
+                        "status": "unverified",
+                        "required_evidence": "conditions_for_each_observation",
+                    },
+                    {
+                        "kind": "evidence_revision",
+                        "status": "unverified",
+                        "required_evidence": "which_observation_should_be_revised",
+                    },
+                ],
+                "next_test": "compare_scope",
+                "status": "unresolved",
+                "truth_assessed": False,
+            })
             if len(inquiry_candidates) >= 2:
                 break
         if inquiry_candidates:
