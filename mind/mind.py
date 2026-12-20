@@ -901,8 +901,14 @@ class Mind:
                     break
             if not rendered:
                 return reply
-            statement = "; ".join(rendered).rstrip(".!? ")
-            # Превращаю выбранную стратегию в реальную речевую функцию.
+            from speech.utterance_plan import realize_dialogue_statement
+            statement = realize_dialogue_statement(
+                rendered,
+                strategy=strategy,
+                dialogue_link=plan.get("dialogue_link") or {},
+            ).rstrip(".!? ")
+            if not statement:
+                return reply
             # Использую найденную память только тогда, когда её участники действительно пересекаются с понятиями текущей реплики.
             if strategy in ("continue", "ask"):
                 current_terms = set()
