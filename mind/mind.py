@@ -157,6 +157,26 @@ class Mind:
             self.core.logger.debug(f"[Разум] план отдельной смысловой части: {exc}")
             return
 
+        # Ранний этап Mind.perceive уже мог связать эту реплику
+        # с открытым вопросом Эхо. Не теряем эту связь при повторном
+        # планировании отдельной смысловой части.
+        incoming = (
+            (self.current.decision or {}).get("incoming_discourse")
+            if self.current is not None else None
+        )
+        if isinstance(incoming, dict):
+            plan["incoming_discourse"] = dict(incoming)
+            relation = incoming.get("relation", "")
+            plan["dialogue_link"] = {
+                "kind": (
+                    "possible_answer_to_echo_question"
+                    if relation == "possible_answer"
+                    else "answer_to_echo_question"
+                ),
+                "confidence": 0.35 if relation == "possible_answer" else 0.88,
+                "evidence": list(incoming.get("shared_concepts") or [])[:8]
+                    or [relation or "структурная связь с предыдущим вопросом"],
+            }
         self.response_plan = plan
         if self.current is not None:
             self.current.decision.setdefault("clause_response_plans", []).append({
@@ -444,6 +464,24 @@ class Mind:
             except Exception as exc:
                 self.core.logger.debug(f"[Диалог] сопоставление ответа с вопросом: {exc}")
                 relation = None
+            if relation is not None and self.current is not None:
+                # Даже слабая структурная связь полезна для ведения разговора.
+                # Возможный ответ остаётся неопределённым и не становится фактом.
+                self.current.decision["incoming_discourse"] = dict(relation)
+                self.response_plan = self.response_plan or {}
+                self.response_plan["incoming_discourse"] = dict(relation)
+                self.response_plan["dialogue_link"] = {
+                    "kind": (
+                        "possible_answer_to_echo_question"
+                        if relation.get("relation") == "possible_answer"
+                        else "answer_to_echo_question"
+                    ),
+                    "confidence": (
+                        0.35 if relation.get("relation") == "possible_answer" else 0.88
+                    ),
+                    "evidence": list(relation.get("shared_concepts") or [])[:8]
+                        or [str(relation.get("relation") or "структурная связь")],
+                }
             if relation is not None and relation.get("relation") != "possible_answer":
                 # Если предыдущий вопрос возник из размышлений во сне, сохраняю ответ собеседника именно при структурной связи с…
                 if curiosity_interest and self.current is not None:
