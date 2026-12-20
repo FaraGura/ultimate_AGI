@@ -61,3 +61,57 @@ def build_utterance_plan(thought: Dict[str, Any], strategy: str = "") -> Dict[st
         "units": units,
         "content_invented": False,
     }
+
+
+
+def realize_dialogue_statement(
+    rendered: List[str],
+    strategy: str = "",
+    dialogue_link: Dict[str, Any] = None,
+) -> str:
+    """Собирает произнесение из уже разобранных смысловых единиц.
+
+    Шаблон задаёт речевую функцию и порядок частей, но не содержание:
+    каждое утверждение должно быть получено семантическим анализатором.
+    """
+    parts = []
+    seen = set()
+    for value in rendered or []:
+        phrase = str(value or "").strip().rstrip(".!?; ")
+        key = phrase.casefold()
+        if phrase and key not in seen:
+            seen.add(key)
+            parts.append(phrase)
+        if len(parts) >= 3:
+            break
+    if not parts:
+        return ""
+
+    link = dialogue_link if isinstance(dialogue_link, dict) else {}
+    if link.get("kind") == "answer_to_echo_question":
+        if len(parts) == 1:
+            return f"Это отвечает на мой предыдущий вопрос: {parts[0]}."
+        return (
+            "Это отвечает на мой предыдущий вопрос. "
+            + " ".join(
+                (f"Ещё ты добавляешь: {part}." if index else f"Ты говоришь: {part}.")
+                for index, part in enumerate(parts)
+            )
+        )
+
+    if len(parts) > 1:
+        return (
+            "В твоей реплике я выделила несколько мыслей: "
+            + " ".join(
+                (f"Кроме того, {part[0].lower() + part[1:] if len(part) > 1 else part}."
+                 if index else f"{part}.")
+                for index, part in enumerate(parts)
+            )
+        )
+
+    statement = parts[0]
+    if strategy == "align":
+        return f"Я поняла твою мысль так: {statement}."
+    if strategy == "acknowledge":
+        return f"Поняла: {statement}."
+    return statement + "."
