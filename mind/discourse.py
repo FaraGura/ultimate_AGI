@@ -851,8 +851,7 @@ class DiscourseRelation:
                     if ref is not None
                 )
                 implicit_state_answer = (
-                    not q_anchors
-                    and question.wh_role in {"manner", "property", "pred"}
+                    question.wh_role in {"manner", "property", "pred"}
                     and bool(getattr(answer, "pred", "") or
                              getattr(answer, "nominal", None) or
                              getattr(answer, "nominal_properties", []))
