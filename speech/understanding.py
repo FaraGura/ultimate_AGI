@@ -418,6 +418,7 @@ class Understanding:
             try:
                 ref = self.sem.parser._ref_for(location)
                 frame.adjuncts.append((role, None, None, ref))
+                frame.discourse_place = ref
                 key, suffix = role, 2
                 while key in frame.adj:
                     key = f"{role}{suffix}"
