@@ -706,6 +706,21 @@ class EchoCore:
                 self_reflection_summary["outcomes"] = len(outcomes or [])
             except Exception as e:
                 self.logger.error(f"[Самомодель] анализ подтверждений и исправлений: {e}")
+        self_reflection_summary = {"behavioral": 0, "outcomes": 0, "temporal": 0, "causal": 0, "followups": 0}
+        self_model = getattr(self, "self_model", None)
+        if self_model is not None:
+            reflection_steps = (
+                ("behavioral", self_model.reflect_on_self_history),
+                ("outcomes", self_model.reflect_on_decision_patterns),
+                ("temporal", self_model.reflect_on_temporal_observations),
+                ("causal", self_model.reflect_on_causal_evidence),
+                ("followups", self_model.collect_sleep_followups),
+            )
+            for label, operation in reflection_steps:
+                try:
+                    self_reflection_summary[label] = len(operation() or [])
+                except Exception as e:
+                    self.logger.error(f"[Самомодель] этап {label} во сне: {e}")
         report = self.review.sleep()
         if shadow_summary and shadow_summary.get("groups"):
             report = (
@@ -719,9 +734,12 @@ class EchoCore:
             report = (
                 str(report).rstrip()
                 + " Осмыслила собственную историю: "
-                + f"новых наблюдений о повторяющихся решениях — {self_reflection_summary['behavioral']}, "
-                + f"о результатах ответов — {self_reflection_summary['outcomes']}. "
-                + "Это предварительные наблюдения, а не новые черты личности или правила поведения."
+                + f"повторяющиеся решения — {self_reflection_summary['behavioral']}, "
+                + f"результаты ответов — {self_reflection_summary['outcomes']}, "
+                + f"временные изменения и конфликты свидетельств — {self_reflection_summary['temporal']}, "
+                + f"сопоставления с известными причинными связями — {self_reflection_summary['causal']}, "
+                + f"отложенные проверки прогнозов — {self_reflection_summary['followups']}. "
+                + "Это предварительные наблюдения, а не новые черты личности или автоматически установленные правила."
             )
         try:
             self.understanding.affect.rest()
