@@ -871,12 +871,34 @@ class Deliberation:
             if question_focus["target"]:
                 thoughts.append(f"Вопрос о признаке относится к «{question_focus['target']}», а не к любому предмету из контекста.")
         strategy = max(scores, key=scores.get)
+        link_kind = str(dialogue_link.get("kind") or "none")
+        response_intent = {
+            "kind": (
+                "answer_echo_question"
+                if link_kind == "answer_to_echo_question"
+                else "tentative_answer_echo_question"
+                if link_kind == "possible_answer_to_echo_question"
+                else "continue_shared_topic"
+                if link_kind == "continues_echo_topic"
+                else "ordinary_response"
+            ),
+            "confidence": float(dialogue_link.get("confidence") or 0.0),
+            "question_text": (
+                previous_echo_text[:500]
+                if link_kind in {
+                    "answer_to_echo_question",
+                    "possible_answer_to_echo_question",
+                } else ""
+            ),
+            "evidence": list(dialogue_link.get("evidence") or [])[:8],
+        }
         # Отдельно собираю содержание возможной мысли. Это не готовая реплика:
         # здесь фиксируются только реально разобранные пропозиции и связи,
         # которые уже подтверждены контекстом/памятью.
         response_thought = self._compose_response_thought(
             frame, strategy, dialogue_link, relevant_context
         )
+        response_thought["response_intent"] = self._journal_safe(response_intent)
         if response_thought.get("propositions"):
             thoughts.append(
                 "Собрала содержание ответа отдельно от его словесной формы: "
@@ -889,6 +911,7 @@ class Deliberation:
                 "candidate_scores": scores, "explicit_goal": act in ("question", "command"),
                 "history_size": len(history), "context_overlap": round(overlap, 3),
                 "dialogue_link": self._journal_safe(dialogue_link),
+                "response_intent": self._journal_safe(response_intent),
                 "question_focus": self._journal_safe(question_focus),
                 "hypothetical": hypothetical,
                 "previous_echo_text": previous_echo_text[:500] if dialogue_link["kind"] != "none" else "",
