@@ -69,10 +69,10 @@ def realize_dialogue_statement(
     strategy: str = "",
     dialogue_link: Dict[str, Any] = None,
 ) -> str:
-    """Собирает произнесение из уже разобранных смысловых единиц.
+    """Собирает фразу из уже разобранных мыслей, не добавляя новых утверждений.
 
-    Шаблон задаёт речевую функцию и порядок частей, но не содержание:
-    каждое утверждение должно быть получено семантическим анализатором.
+    Между независимыми пропозициями используется только нейтральная
+    последовательность; причинные и условные связи должен дать сам разбор.
     """
     parts = []
     seen = set()
@@ -87,19 +87,13 @@ def realize_dialogue_statement(
     if not parts:
         return ""
 
-    link = dialogue_link if isinstance(dialogue_link, dict) else {}
-    if (link.get("kind") == "answer_to_echo_question"
-            and strategy in ("continue", "answer") and len(parts) == 1):
-        return f"Это отвечает на мой предыдущий вопрос: {parts[0]}."
-
     if len(parts) == 1:
         return parts[0] + "."
 
-    return (
-        "В твоей реплике я выделила несколько мыслей: "
-        + " ".join(
-            (f"Кроме того, {part[0].lower() + part[1:] if len(part) > 1 else part}."
-             if index else f"{part}.")
-            for index, part in enumerate(parts)
-        )
+    # Не склеиваю самостоятельные мысли союзом «потому что» или «поэтому»:
+    # таких отношений может не быть в исходном смысле.
+    return " ".join(
+        (f"Ещё {part[0].lower() + part[1:] if len(part) > 1 else part}."
+         if index else f"{part}.")
+        for index, part in enumerate(parts)
     )
