@@ -399,11 +399,8 @@ class EchoCore:
         source_tag = "ai_teacher" if method == "ai_teacher" else "user_teaching"
         if relation.startswith("NOT_"):
             return self._learn_negation(subj, relation, target, method, confidence)
-        # Новое утверждение снимает прежний запрет на то же самое
-        self.db.execute(
-            "DELETE FROM causal_edges WHERE source_concept=? AND target_concept=? AND relation_type=?",
-            (subj, target, "NOT_" + relation))
-        self.awareness.mark(subj, "NOT_" + relation, target, "rejected")
+        # Противоположное свидетельство не удаляется автоматически.
+        # Обе полярности должны оставаться доступными для оценки конфликта.
         payload = {"value": subj, "taught_at": str(time.time())}
         if relation in ("IS_A", "HAS_DEFINITION"):
             payload["definition"] = target
@@ -438,19 +435,9 @@ class EchoCore:
         positive = relation[4:]
         confidence = USER_TEACH_CONFIDENCE if confidence is None else confidence
         self.causal.add_edge(subj, target, relation, confidence=confidence)
-        existing = self.causal.get_edges(source=subj, target=target, relation=positive)
-        if existing:
-            self.knowledge_revision.revise(subj, target, positive, "неверно", self._current_user_text)
-            row = self.db.fetchone(
-                "SELECT confidence FROM causal_edges WHERE source_concept=? AND target_concept=? AND relation_type=?",
-                (subj, target, positive))
-            if row and row[0] > 0.1:
-                self.causal.update_confidence(subj, target, positive, 0.1 - row[0])
-        self.db.execute(
-            "UPDATE graph_edges SET status='rejected' WHERE source_node_id=? AND target_node_id=? AND relation_type=? "
-            "AND (status IS NULL OR status NOT IN ('rejected','outdated'))",
-            (subj, target, positive))
-        self.awareness.mark(subj, positive, target, "rejected")
+        # Не объявляю прежнее положительное знание ошибочным только из-за
+        # нового отрицательного сообщения. Сохраняю оба свидетельства;
+        # их совместимость оценивается при запросе, с учётом области действия.
         self.awareness.record(subj, relation, target, method, self._current_user_text)
         if getattr(self, "levels", None) is not None:
             self.levels.tag(subj, relation, target, method)
