@@ -107,6 +107,8 @@ class Frame:
     deictic: bool = False        # «Это …» в начале: указание на присутствующего
     raw: str = ""
     source_context: str = ""  # исходный контекст для анафорических/причинных продолжений
+    discourse_event: Optional[Dict] = None  # событие, на которое ссылается указательное «так»
+    discourse_place: Optional[Ref] = None  # восстановленное место для «там/сюда/туда»
     words: List[str] = field(default_factory=list)
     morphology: List[Dict] = field(default_factory=list)  # все кандидаты pymorphy3, не только выбранный разбор
 
