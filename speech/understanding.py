@@ -991,7 +991,35 @@ class Understanding:
                 return self._done("Посмотрим, сбудется ли это. Пока это только ожидание, а не произошедшее событие.")
             return self._done("Я распознала указание на будущее, но пока не смогла выделить содержание для проверки.")
 
-        return sem.learn(f, text)
+        learned_reply = sem.learn(f, text)
+        if learned_reply is not None:
+            return learned_reply
+
+        # Отсутствие новой записи в памяти не означает отсутствие смысла.
+        # Если Frame содержит связное утверждение, даём обычный отклик на него,
+        # вместо передачи всей реплики в общий ответ «не поняла».
+        if f.act == "statement":
+            props = sem.props(f)
+            claims = [
+                sem.say(Prop(item.s, item.rel, item.o, neg=item.neg))
+                for item in props
+                if item.s and item.rel and item.o
+            ]
+            if claims:
+                content = "; ".join(claims)
+                return (
+                    f"Я уловила твою мысль: {content}. "
+                    "Продолжай, я учитываю это в разговоре."
+                )
+            subject = sem.node(f.subj) if f.subj is not None else None
+            if subject and (f.pred or f.xcomp):
+                action = f.pred or f.xcomp
+                return (
+                    f"Я поняла, что речь о {subject} и действии «{action}», "
+                    "но пока не восстановила связь между ними. "
+                    "Что именно ты хотел сказать?"
+                )
+        return None
 
     def _done(self, body: str) -> str:
         return "[ПОНИМАНИЕ] " + body.strip()
