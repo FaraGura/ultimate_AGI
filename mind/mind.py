@@ -866,7 +866,7 @@ class Mind:
         generic_ack = strip_tag(reply).strip().casefold().rstrip(".!?… ")
         is_generic_ack = generic_ack in {"поняла", "понятно"}
         u = self.u
-        if strategy not in ("continue", "align", "answer", "acknowledge", "ask"):
+        if strategy not in ("continue", "align", "answer", "acknowledge", "ask", "disagree"):
             # Выбор стратегии не должен стирать уже распознанный смысл.
             # Если прежний путь оставил только пустое подтверждение, выражаю
             # доступные пропозиции напрямую, не добавляя к ним выводов.
