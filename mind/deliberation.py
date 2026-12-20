@@ -198,7 +198,7 @@ class Deliberation:
                 # Ответ Эхо хранится вместе с режимной меткой. Удаляю её до
                 # разбора: иначе Parser может не увидеть вопрос в конце фразы.
                 previous_echo_text = re.sub(
-                    r"^\\s*\\[[^\\]]{1,40}\\]\\s*", "", previous_echo
+                    r"^\s*\[[^\]]{1,40}\]\s*", "", previous_echo
                 ).strip()
                 try:
                     previous_echo_frame = u.sem.parser.parse(previous_echo_text)
