@@ -989,6 +989,19 @@ class Deliberation:
                             "known_is_inferred": bool(inferred),
                             "user_verdict": expected,
                         })
+                    elif known is not None:
+                        # Совпадение тоже является результатом сопоставления:
+                        # сохраняю его отдельно от простого пересказа реплики.
+                        # Источник знания не приравнивается к независимому доказательству.
+                        result.setdefault("agreements", []).append({
+                            "subject": subject,
+                            "relation": relation,
+                            "target": target,
+                            "known_verdict": bool(known),
+                            "known_path": list(path or []),
+                            "known_is_inferred": bool(inferred),
+                            "user_verdict": expected,
+                        })
                 except Exception:
                     # Ошибка проверки не должна блокировать обычный диалог.
                     pass
