@@ -992,7 +992,7 @@ class Mind:
             rendered = []
             list_relations = {
                 "LIKES", "NOT_LIKES", "HAS", "IS_A",
-                "HAS_PROPERTY", "NOT_HAS_PROPERTY", "LOCATED_IN",
+                "HAS_PROPERTY", "NOT_HAS_PROPERTY",
                 "KNOWS", "WANTS", "FEARS",
             }
             for (subject, relation, negated), group in grouped.items():
