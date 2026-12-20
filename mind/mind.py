@@ -171,6 +171,8 @@ class Mind:
                 and turn_link.get("kind") not in (None, "", "none")
                 and clause_link.get("kind") in (None, "", "none")):
             plan["dialogue_link"] = dict(turn_link)
+            if turn_plan.get("response_intent"):
+                plan["response_intent"] = dict(turn_plan["response_intent"])
 
         # Ранний этап Mind.perceive уже мог связать эту реплику
         # с открытым вопросом Эхо. Не теряем эту связь при повторном
