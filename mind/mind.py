@@ -969,20 +969,53 @@ class Mind:
                     if unit["kind"] == "proposition"
                 )
             }
-            rendered = []
+            # Сначала собираю смысловые единицы в группы одной грамматической
+            # связи. Так «кошка пушистая и ласковая» выражается одной фразой,
+            # а не двумя механически склеенными повторами подлежащего.
+            grouped = {}
             for prop in props or []:
-                key = (
-                    normalize(getattr(prop, "s", "") or ""),
-                    str(getattr(prop, "rel", "") or ""),
-                    normalize(getattr(prop, "o", "") or ""),
-                    bool(getattr(prop, "neg", False)),
-                )
+                subject = normalize(getattr(prop, "s", "") or "")
+                relation = str(getattr(prop, "rel", "") or "")
+                target = normalize(getattr(prop, "o", "") or "")
+                negated = bool(getattr(prop, "neg", False))
+                key = (subject, relation, target, negated)
                 if key not in allowed:
                     continue
-                phrase = u.sem.say(prop).strip()
+                group_key = (subject, relation, negated)
+                group = grouped.setdefault(group_key, {
+                    "first": prop, "targets": [], "seen": set()
+                })
+                if target and target not in group["seen"]:
+                    group["seen"].add(target)
+                    group["targets"].append(target)
+
+            rendered = []
+            list_relations = {
+                "LIKES", "NOT_LIKES", "HAS", "IS_A",
+                "HAS_PROPERTY", "NOT_HAS_PROPERTY", "LOCATED_IN",
+                "KNOWS", "WANTS", "FEARS",
+            }
+            for (subject, relation, negated), group in grouped.items():
+                first = group["first"]
+                targets = group["targets"]
+                try:
+                    if len(targets) > 1 and relation in list_relations:
+                        original_extra = dict(getattr(first, "extra", {}) or {})
+                        original_extra["list"] = targets
+                        combined = type(first)(
+                            subject, relation, targets[0], negated,
+                            getattr(first, "time", None),
+                            getattr(first, "word", ""),
+                            original_extra,
+                        )
+                        phrase = u.sem.say(combined).strip()
+                    else:
+                        phrase = u.sem.say(first).strip()
+                except Exception:
+                    phrase = ""
                 if phrase and phrase not in rendered:
                     rendered.append(phrase)
-                if len(rendered) >= 2:
+                if len(rendered) >= 3:
                     break
             if not rendered:
                 return reply
