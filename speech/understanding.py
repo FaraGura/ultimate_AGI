@@ -843,12 +843,24 @@ class Understanding:
         mind = getattr(self.core, "mind", None)
         mark = mind.mark() if mind else 0
         r = self._interpret_inner(f, text)
-        if r is not None and mind and f.act == "statement":
+        if mind and f.act == "statement":
             # План Mind.begin() относится ко всей реплике. Перед выражением
             # ответа синхронизируем его с конкретным Frame, иначе при нескольких
             # частях одна мысль может быть озвучена через содержание другой.
             mind.prepare_clause_response(f, text)
-            r = mind.shape_learning_reply(f, text, r)
+            if r is not None:
+                r = mind.shape_learning_reply(f, text, r)
+            else:
+                # Краткий ответ на собственный вопрос Эхо может не содержать
+                # самостоятельной пропозиции («хорошо», «не очень»). Если связь
+                # с вопросом установлена, всё равно формируем речевую реакцию,
+                # не отправляя такой ответ в общий поиск фактов.
+                link = (mind.response_plan or {}).get("dialogue_link") or {}
+                if link.get("kind") in {
+                    "answer_to_echo_question",
+                    "possible_answer_to_echo_question",
+                }:
+                    r = mind.shape_learning_reply(f, text, "")
         if r is not None and mind and not mind.noted_since(mark):
             mind.note("learning" if f.act == "statement" else "core")
         return r
