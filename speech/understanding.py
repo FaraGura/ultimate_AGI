@@ -750,7 +750,7 @@ class Understanding:
             claims = [
                 self.sem.say(Prop(item.s, item.rel, item.o, neg=item.neg))
                 for item in props
-                if item.s and item.rel and (item.o or item.rel in ("STATE", "EVENT"))
+                if item.s and item.rel and item.o
             ]
             self.core._note(
                 "dialogue",
