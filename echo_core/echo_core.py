@@ -690,6 +690,22 @@ class EchoCore:
                 )
             except Exception as e:
                 self.logger.error(f"Консолидация теневого опыта во сне: {e}")
+        # Самомодель тоже должна осмысливать собственную историю:
+        # повторяющиеся решения и подтверждённые/исправленные ответы дают
+        # разные виды свидетельств, поэтому сохраняю их раздельно.
+        self_reflection_summary = {"behavioral": 0, "outcomes": 0}
+        self_model = getattr(self, "self_model", None)
+        if self_model is not None:
+            try:
+                behavioral = self_model.reflect_on_self_history()
+                self_reflection_summary["behavioral"] = len(behavioral or [])
+            except Exception as e:
+                self.logger.error(f"[Самомодель] анализ повторяющихся решений: {e}")
+            try:
+                outcomes = self_model.reflect_on_decision_patterns()
+                self_reflection_summary["outcomes"] = len(outcomes or [])
+            except Exception as e:
+                self.logger.error(f"[Самомодель] анализ подтверждений и исправлений: {e}")
         report = self.review.sleep()
         if shadow_summary and shadow_summary.get("groups"):
             report = (
@@ -698,6 +714,14 @@ class EchoCore:
                 + f"повторных свидетельств {shadow_summary['repeated']}, "
                 + f"расхождений {shadow_summary['divergent']}. "
                 + "Неразрешённые связи оставила гипотезами."
+            )
+        if any(self_reflection_summary.values()):
+            report = (
+                str(report).rstrip()
+                + " Осмыслила собственную историю: "
+                + f"новых наблюдений о повторяющихся решениях — {self_reflection_summary['behavioral']}, "
+                + f"о результатах ответов — {self_reflection_summary['outcomes']}. "
+                + "Это предварительные наблюдения, а не новые черты личности или правила поведения."
             )
         try:
             self.understanding.affect.rest()
