@@ -88,30 +88,18 @@ def realize_dialogue_statement(
         return ""
 
     link = dialogue_link if isinstance(dialogue_link, dict) else {}
-    if link.get("kind") == "answer_to_echo_question":
-        if len(parts) == 1:
-            return f"Это отвечает на мой предыдущий вопрос: {parts[0]}."
-        return (
-            "Это отвечает на мой предыдущий вопрос. "
-            + " ".join(
-                (f"Ещё ты добавляешь: {part}." if index else f"Ты говоришь: {part}.")
-                for index, part in enumerate(parts)
-            )
-        )
+    if (link.get("kind") == "answer_to_echo_question"
+            and strategy in ("continue", "answer") and len(parts) == 1):
+        return f"Это отвечает на мой предыдущий вопрос: {parts[0]}."
 
-    if len(parts) > 1:
-        return (
-            "В твоей реплике я выделила несколько мыслей: "
-            + " ".join(
-                (f"Кроме того, {part[0].lower() + part[1:] if len(part) > 1 else part}."
-                 if index else f"{part}.")
-                for index, part in enumerate(parts)
-            )
-        )
+    if len(parts) == 1:
+        return parts[0] + "."
 
-    statement = parts[0]
-    if strategy == "align":
-        return f"Я поняла твою мысль так: {statement}."
-    if strategy == "acknowledge":
-        return f"Поняла: {statement}."
-    return statement + "."
+    return (
+        "В твоей реплике я выделила несколько мыслей: "
+        + " ".join(
+            (f"Кроме того, {part[0].lower() + part[1:] if len(part) > 1 else part}."
+             if index else f"{part}.")
+            for index, part in enumerate(parts)
+        )
+    )
