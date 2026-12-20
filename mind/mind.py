@@ -190,7 +190,10 @@ class Mind:
                     if relation == "possible_answer"
                     else "answer_to_echo_question"
                 ),
-                "confidence": 0.35 if relation == "possible_answer" else 0.88,
+                "confidence": float(
+                    incoming.get("confidence")
+                    or (0.35 if relation == "possible_answer" else 0.88)
+                ),
                 "evidence": list(incoming.get("shared_concepts") or [])[:8]
                     or [relation or "структурная связь с предыдущим вопросом"],
                 "answer_polarity": incoming.get("answer_polarity"),
@@ -202,7 +205,10 @@ class Mind:
                     if relation == "possible_answer"
                     else "answer_echo_question"
                 ),
-                "confidence": 0.35 if relation == "possible_answer" else 0.88,
+                "confidence": float(
+                    incoming.get("confidence")
+                    or (0.35 if relation == "possible_answer" else 0.88)
+                ),
                 "question_text": str(plan.get("previous_echo_text") or "")[:500],
                 "evidence": list(incoming.get("shared_concepts") or [])[:8],
             }
@@ -524,8 +530,9 @@ class Mind:
                         if relation.get("relation") == "possible_answer"
                         else "answer_to_echo_question"
                     ),
-                    "confidence": (
-                        0.35 if relation.get("relation") == "possible_answer" else 0.88
+                    "confidence": float(
+                        relation.get("confidence")
+                        or (0.35 if relation.get("relation") == "possible_answer" else 0.88)
                     ),
                     "evidence": list(relation.get("shared_concepts") or [])[:8]
                         or [str(relation.get("relation") or "структурная связь")],
