@@ -953,7 +953,12 @@ class Mind:
                 return response
 
         # Стратегия любопытства может породить вопрос и после содержательного ответа пользователя, а не только вместо…
-        if (not is_generic_ack and strategy != "ask") or u is None:
+        pre_answer = (
+            (self.current.decision or {}).get("pre_answer", {})
+            if self.current is not None else {}
+        )
+        repaired_opening = bool(pre_answer.get("unresolved_reply_repaired"))
+        if (not is_generic_ack and strategy != "ask" and not repaired_opening) or u is None:
             return reply
         try:
             props = u.sem.props(frame)
@@ -1222,7 +1227,10 @@ class Mind:
             review = self.deliberation.think_dialogue(text, reply, a)
             # После понимания речевого акта проверяю и сам результат ответа.
             try:
+                original_reply = reply
                 reply = self.deliberation.repair_unresolved_reply(text, reply, a)
+                if reply != original_reply:
+                    a.decision["unresolved_reply_repaired"] = True
             except Exception as e:
                 self.core.logger.debug(f"[Разговор] проверка ответа: {e}")
             a.thoughts.extend(review["thoughts"])
