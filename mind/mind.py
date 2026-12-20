@@ -144,6 +144,29 @@ class Mind:
     def noted_since(self, mark: int) -> bool:
         return bool(self.current) and len(self.current.steps) > mark
 
+    def prepare_clause_response(self, frame, text: str):
+        """Re-plan the response against the exact clause being interpreted.
+
+        begin() plans for the whole user turn. Understanding may split that turn
+        into several semantic frames, so reusing the turn-level thought for every
+        frame can make the verbalizer answer the wrong proposition.
+        """
+        try:
+            plan = self.deliberation.prepare_dialogue(text, frame)
+        except Exception as exc:
+            self.core.logger.debug(f"[Разум] план отдельной смысловой части: {exc}")
+            return
+
+        self.response_plan = plan
+        if self.current is not None:
+            self.current.decision.setdefault("clause_response_plans", []).append({
+                "text": (text or "")[:500],
+                "strategy": plan.get("strategy", "neutral"),
+                "response_thought": plan.get("response_thought") or {},
+                "dialogue_link": plan.get("dialogue_link") or {},
+            })
+
+
     def _sync_autobiographical_outcome(self, action: Action) -> None:
         """Propagate later feedback to the episode linked when the action was delivered."""
         episode_id = (action.decision or {}).get("autobiographical_episode_id")
