@@ -126,10 +126,6 @@ class Mind:
             except Exception as e:
                 self.core.logger.debug(f"[Речь] сравнение выражений: {e}")
         self.current.decision = dict(plan)
-        # Неизменяемый снимок сравнения со знаниями до обучения текущей реплике.
-        self.current.decision["turn_response_thought"] = dict(
-            plan.get("response_thought") or {}
-        )
         self.current.thoughts.extend(plan.get("thoughts", []))
         self.response_plan = plan
 
@@ -165,58 +161,6 @@ class Mind:
         # смысловой части. Локальный Frame уточняет содержание, но не должен
         # стирать вопрос Эхо, временной контекст или намерение ответа.
         turn_plan = self.response_plan if isinstance(self.response_plan, dict) else {}
-
-        # Сравнение с прежней памятью выполняется в Mind.begin(), до того,
-        # как Understanding сохранит текущую реплику. Повторный план строится
-        # уже после обучения: его свежий judge() увидел бы собственную запись
-        # Эхо как согласие и потерял бы настоящее противоречие. Поэтому для
-        # этой смысловой части переношу только исходные результаты сравнения.
-        initial_thought = (
-            self.current.decision.get("turn_response_thought")
-            if self.current is not None and isinstance(self.current.decision, dict)
-            else None
-        )
-        turn_thought = (
-            initial_thought
-            if isinstance(initial_thought, dict)
-            else turn_plan.get("response_thought") or {}
-        )
-        clause_thought = plan.get("response_thought") or {}
-        if isinstance(turn_thought, dict) and isinstance(clause_thought, dict):
-            try:
-                clause_props = self.u.sem.props(frame) if self.u is not None else []
-                clause_keys = {
-                    (
-                        normalize(getattr(prop, "s", "") or ""),
-                        str(getattr(prop, "rel", "") or ""),
-                        normalize(getattr(prop, "o", "") or ""),
-                        not bool(getattr(prop, "neg", False)),
-                    )
-                    for prop in (clause_props or [])
-                }
-
-                def prior_comparisons(field):
-                    return [
-                        dict(item)
-                        for item in (turn_thought.get(field) or [])
-                        if isinstance(item, dict)
-                        and (
-                            normalize(item.get("subject", "")),
-                            str(item.get("relation", "") or ""),
-                            normalize(item.get("target", "")),
-                            bool(item.get("user_verdict", True)),
-                        ) in clause_keys
-                    ]
-
-                # Пустой исходный результат тоже важен: он означает, что до
-                # обучения старое знание не подтверждало и не опровергало тезис.
-                clause_thought["disagreements"] = prior_comparisons("disagreements")
-                clause_thought["agreements"] = prior_comparisons("agreements")
-                plan["response_thought"] = clause_thought
-            except Exception as exc:
-                self.core.logger.debug(
-                    f"[Разум] перенос исходного сравнения с памятью: {exc}"
-                )
 
         for key in ("previous_echo_text", "response_intent", "time_context",
                     "self_context", "context_relevance"):
