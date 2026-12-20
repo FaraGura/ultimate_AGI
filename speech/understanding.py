@@ -303,20 +303,22 @@ class Understanding:
         if frame is None or _depth > 4:
             return
         roles = (
-            (getattr(frame, "subj", None), 5.0 * salience_scale),
-            (getattr(frame, "nominal", None), 4.5 * salience_scale),
-            (getattr(frame, "obj", None), 4.0 * salience_scale),
-            (getattr(frame, "experiencer", None), 3.5 * salience_scale),
+            (getattr(frame, "subj", None), 5.0 * salience_scale, "subject"),
+            (getattr(frame, "nominal", None), 4.5 * salience_scale, "nominal"),
+            (getattr(frame, "obj", None), 4.0 * salience_scale, "object"),
+            (getattr(frame, "experiencer", None), 3.5 * salience_scale, "experiencer"),
         )
-        refs = [(ref, salience) for ref, salience in roles]
+        refs = list(roles)
         adj = getattr(frame, "adj", None) or {}
         others = getattr(frame, "others", None) or []
         if isinstance(adj, dict):
-            refs.extend((ref, 2.0 * salience_scale) for ref in adj.values())
+            refs.extend((ref, 2.0 * salience_scale, "adjunct") for ref in adj.values())
         if isinstance(others, (list, tuple)):
-            refs.extend((ref, 2.0 * salience_scale) for ref in others)
+            refs.extend((ref, 2.0 * salience_scale, "other") for ref in others)
+        for role, _prep, _anchor, target in (getattr(frame, "adjuncts", []) or []):
+            refs.append((target, 2.5 * salience_scale, role))
 
-        for ref, salience in refs:
+        for ref, salience, role in refs:
             if ref is None or getattr(ref, "kind", None) not in ("thing", "person"):
                 continue
             lemma = normalize(getattr(ref, "lemma", "") or "")
@@ -335,6 +337,7 @@ class Understanding:
                 "lemma": lemma,
                 "gender": gender or getattr(ref, "gender", ""),
                 "number": number,
+                "role": role,
                 "salience": salience,
                 "turn": self._dialogue_turn,
             })
@@ -361,6 +364,27 @@ class Understanding:
                 self._remember_frame_referents(self.sem.parser.parse(sentence))
             except Exception as e:
                 self.core.logger.debug(f"[Контекст диалога] не удалось разобрать участников: {e}")
+
+    def _context_focus(self, role: Optional[str] = None):
+        """Возвращает только достаточно однозначный предмет текущего дискурса."""
+        allowed_roles = None
+        if role == "place":
+            allowed_roles = {"place", "place2", "goal", "near"}
+        ranked = {}
+        for item in self._referents:
+            if allowed_roles is not None and item.get("role") not in allowed_roles:
+                continue
+            age = max(0, self._dialogue_turn - item.get("turn", 0))
+            score = float(item.get("salience", 0.0)) - min(age, 8) * 0.25
+            lemma = item.get("lemma", "")
+            if lemma:
+                ranked[lemma] = max(score, ranked.get(lemma, float("-inf")))
+        if not ranked:
+            return None, False
+        ordered = sorted(ranked.items(), key=lambda pair: pair[1], reverse=True)
+        if len(ordered) > 1 and ordered[0][1] - ordered[1][1] < 1.25:
+            return None, True
+        return ordered[0][0], True
 
     def _context_referent(self, pronoun: str):
         """Выбирает только однозначного совместимого участника по роли и давности."""
@@ -669,6 +693,22 @@ class Understanding:
                 # Парсер получает исходную строку; варианты разбора остаются задачей
                 # морфологии и контекстного анализа, а не словаря замен.
                 parsed_frame = self.sem.parser.parse(parse_input or resolved_clause)
+                # Самостоятельное указательное «это» может отсылать к уже
+                # введённому предмету. Восстанавливаю ссылку лишь при
+                # отсутствии явного подлежащего и при однозначном фокусе.
+                if (parsed_frame.deictic and parsed_frame.subj is None
+                        and parsed_frame.nominal is None
+                        and (parsed_frame.pred or parsed_frame.xcomp
+                             or parsed_frame.wh or parsed_frame.act == "question")):
+                    antecedent, ambiguous = self._context_focus()
+                    if antecedent and not ambiguous:
+                        try:
+                            parsed_frame.subj = self.sem.parser._ref_for(antecedent)
+                            parsed_frame.source_context = antecedent
+                        except Exception as exc:
+                            self.core.logger.debug(
+                                f"[Контекст диалога] не удалось восстановить указательный предмет: {exc}"
+                            )
                 # «Поэтому ...» продолжает причинную мысль предыдущего
                 # предложения. Причина остаётся отдельной рамкой, а новое
                 # следствие разбирается самостоятельно.
