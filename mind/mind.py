@@ -490,6 +490,8 @@ class Mind:
                     ),
                     "evidence": list(relation.get("shared_concepts") or [])[:8]
                         or [str(relation.get("relation") or "структурная связь")],
+                    "answer_polarity": relation.get("answer_polarity"),
+                    "question_negated": bool(relation.get("question_negated", False)),
                 }
             if relation is not None and relation.get("relation") != "possible_answer":
                 # Если предыдущий вопрос возник из размышлений во сне, сохраняю ответ собеседника именно при структурной связи с…
