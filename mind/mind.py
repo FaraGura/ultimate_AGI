@@ -176,6 +176,8 @@ class Mind:
                 "confidence": 0.35 if relation == "possible_answer" else 0.88,
                 "evidence": list(incoming.get("shared_concepts") or [])[:8]
                     or [relation or "структурная связь с предыдущим вопросом"],
+                "answer_polarity": incoming.get("answer_polarity"),
+                "question_negated": bool(incoming.get("question_negated", False)),
             }
         self.response_plan = plan
         if self.current is not None:
@@ -461,6 +463,13 @@ class Mind:
             )
             try:
                 relation = self.discourse.match(question_for_match, text)
+                if relation is None:
+                    from echo_core.echo_core import FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE
+                    bare_reply = text.lower().strip().rstrip(".!?… ")
+                    if bare_reply in FEEDBACK_POSITIVE:
+                        relation = self.discourse.match_polarity(question_for_match, True)
+                    elif bare_reply in FEEDBACK_NEGATIVE:
+                        relation = self.discourse.match_polarity(question_for_match, False)
             except Exception as exc:
                 self.core.logger.debug(f"[Диалог] сопоставление ответа с вопросом: {exc}")
                 relation = None
