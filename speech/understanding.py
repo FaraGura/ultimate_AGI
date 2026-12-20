@@ -726,6 +726,7 @@ class Understanding:
         # Иначе два простых предложения с одинаковым речевым актом склеиваются
         # в один текст, а Parser видит только одну из пропозиций.
         frames = []
+        unframed_clauses = []
         discourse_focus = None
         discourse_cause = None
         for sentence_index, (clauses, suffix) in enumerate(sentence_entries):
@@ -812,8 +813,12 @@ class Understanding:
                         or parsed_frame.adjuncts or parsed_frame.wh
                         or parsed_frame.act in ("question", "command")):
                     frames.append((parsed_frame, resolved_clause, frame_act))
+                else:
+                    # Не распознанная часть не должна исчезать, если соседняя
+                    # часть уже дала ответ. Передаю её в резервный разбор целиком.
+                    unframed_clauses.append(clause_text)
 
-        replies, leftovers = [], []
+        replies, leftovers = [], list(unframed_clauses)
         for fr, ct, frame_act in frames:
             self._current_turn_act = frame_act
             try:
