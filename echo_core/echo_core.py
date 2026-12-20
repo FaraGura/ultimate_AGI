@@ -1476,7 +1476,7 @@ class EchoCore:
                     break
 
             if (dialogue_link.get("kind") == "answer_to_echo_question"
-                    and dialogue_link.get("answer_polarity") and not topics):
+                    and dialogue_link.get("answer_polarity")):
                 polarity = (
                     "утвердительно"
                     if dialogue_link.get("answer_polarity") == "affirmative"
