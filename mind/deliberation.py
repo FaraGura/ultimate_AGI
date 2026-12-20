@@ -195,9 +195,13 @@ class Deliberation:
                 "",
             )
             if previous_echo:
-                previous_echo_text = previous_echo
+                # Ответ Эхо хранится вместе с режимной меткой. Удаляю её до
+                # разбора: иначе Parser может не увидеть вопрос в конце фразы.
+                previous_echo_text = re.sub(
+                    r"^\\s*\\[[^\\]]{1,40}\\]\\s*", "", previous_echo
+                ).strip()
                 try:
-                    previous_echo_frame = u.sem.parser.parse(previous_echo)
+                    previous_echo_frame = u.sem.parser.parse(previous_echo_text)
                 except Exception:
                     previous_echo_frame = None
 
@@ -205,18 +209,25 @@ class Deliberation:
         if previous_echo_frame is not None and frame is not None:
             previous_echo_terms = frame_terms(previous_echo_frame)
             shared_echo_terms = current_terms & previous_echo_terms
-            if previous_echo_frame.act == "question" and (
-                subj == "speaker" or has_personal_state
+            previous_was_question = getattr(previous_echo_frame, "act", None) == "question"
+            current_is_response = act not in ("question", "command")
+            if previous_was_question and current_is_response and (
+                has_personal_state or shared_echo_terms
             ):
+                personal_reply = bool(subj == "speaker" or has_personal_state)
                 dialogue_link = {
                     "kind": "answer_to_echo_question",
-                    "confidence": 0.85,
-                    "evidence": ["предыдущая реплика Эхо — вопрос",
-                                 "текущая рамка описывает состояние/действие собеседника"],
+                    "confidence": 0.88 if personal_reply else 0.72,
+                    "evidence": [
+                        "предыдущая реплика Эхо распознана как вопрос после снятия режимной метки",
+                        "текущая реплика содержит личное состояние или общие смысловые опоры с вопросом",
+                    ],
                 }
                 if "acknowledge" in scores:
                     scores["acknowledge"] += 0.10
-                evidence += " Реплика похожа на ответ на мой предыдущий вопрос; учитываю её как продолжение обмена."
+                if "continue" in scores:
+                    scores["continue"] += 0.06
+                evidence += " Сопоставила текущую реплику с содержанием моего предыдущего вопроса; отвечаю в рамках этого обмена."
             elif shared_echo_terms:
                 strength = min(1.0, len(shared_echo_terms) / max(1, len(current_terms)))
                 dialogue_link = {
