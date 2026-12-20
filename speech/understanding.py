@@ -730,6 +730,10 @@ class Understanding:
         mark = mind.mark() if mind else 0
         r = self._interpret_inner(f, text)
         if r is not None and mind and f.act == "statement":
+            # План Mind.begin() относится ко всей реплике. Перед выражением
+            # ответа синхронизируем его с конкретным Frame, иначе при нескольких
+            # частях одна мысль может быть озвучена через содержание другой.
+            mind.prepare_clause_response(f, text)
             r = mind.shape_learning_reply(f, text, r)
         if r is not None and mind and not mind.noted_since(mark):
             mind.note("learning" if f.act == "statement" else "core")
