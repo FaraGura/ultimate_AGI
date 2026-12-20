@@ -830,13 +830,50 @@ class DiscourseRelation:
                     "shared_concepts": shared,
                 }
 
-        # У вопросов без выраженного предметного якоря (например,
-        # о состоянии или способе действия) остаётся только факт
-        # содержательного ответа; уверенность намеренно невысока.
+        # Вопрос, адресованный собеседнику, может получить краткий ответ
+        # о его состоянии без повторения предметных слов вопроса:
+        # «Как ты себя чувствуешь?» — «Хорошо».
+        question_targets_user = any(
+            getattr(ref, "kind", None) == "speaker"
+            for ref in (
+                getattr(question, "subj", None),
+                getattr(question, "experiencer", None),
+            )
+            if ref is not None
+        )
+        if question_targets_user:
+            for answer, shared in matches:
+                answer_subject = getattr(answer, "subj", None)
+                answer_experiencer = getattr(answer, "experiencer", None)
+                personal_answer = any(
+                    getattr(ref, "kind", None) in ("speaker", "self")
+                    for ref in (answer_subject, answer_experiencer)
+                    if ref is not None
+                )
+                implicit_state_answer = (
+                    not q_anchors
+                    and question.wh_role in {"manner", "property", "pred"}
+                    and bool(getattr(answer, "pred", "") or
+                             getattr(answer, "nominal", None) or
+                             getattr(answer, "nominal_properties", []))
+                )
+                if personal_answer or implicit_state_answer:
+                    return {
+                        "relation": "possible_answer",
+                        "expected_role": question.wh_role,
+                        "shared_concepts": shared,
+                        "answer_kind": "personal_state",
+                        "confidence": 0.4,
+                    }
+
+        # Для вопросов без предметного якоря допустима только слабая связь:
+        # наличие содержательного ответа ещё не доказывает, что он относится
+        # именно к этому вопросу.
         if not q_anchors and question.wh_role in {"manner", "time", "cause", "purpose"}:
             return {
                 "relation": "possible_answer",
                 "expected_role": question.wh_role,
                 "shared_concepts": [],
+                "confidence": 0.3,
             }
         return None
