@@ -1456,9 +1456,46 @@ class EchoCore:
                 response = f"[{self.state.cognitive.mode.upper()}] {recalled}"
                 self._remember_episode(user_text, response, frame, act)
                 return response
-            self._note("admit")
-            response = "Не совсем поняла, что именно ты хочешь обсудить. Расскажешь немного подробнее?"
-            response = f"[{self.state.cognitive.mode.upper()}] {response}"
+            # Отсутствие найденного факта или неполный Frame не означают,
+            # что разговор нужно завершать отказом от понимания. Берём предмет
+            # реплики из морфологически выделенных смысловых слов и учитываем,
+            # отвечает ли человек на мой предыдущий вопрос.
+            mind = getattr(self, "mind", None)
+            plan = getattr(mind, "response_plan", {}) or {}
+            dialogue_link = plan.get("dialogue_link") or {}
+            try:
+                content_words = self.pos_tagger.get_content_words(user_text.split())
+            except Exception:
+                content_words = []
+            topics = []
+            for word in content_words or []:
+                lemma = self._lemmatize_word(str(word).strip(".,!?():;\\"'-"))
+                if lemma and lemma not in topics:
+                    topics.append(lemma)
+                if len(topics) >= 3:
+                    break
+
+            if dialogue_link.get("kind") == "answer_to_echo_question":
+                response_body = (
+                    "Похоже, ты отвечаешь на мой предыдущий вопрос. "
+                    + (f"Я выделила в твоём ответе: {', '.join(topics)}. " if topics else "")
+                    + "Хочу продолжить именно эту мысль. "
+                    "Расскажи, что считаешь здесь самым важным."
+                )
+            elif topics:
+                response_body = (
+                    f"Ты затронул тему: {', '.join(topics)}. "
+                    "Я пока не нашла в памяти готового ответа, но это не мешает нам её обсудить. "
+                    "С чего ты предлагаешь начать?"
+                )
+            else:
+                response_body = (
+                    "Я остаюсь в разговоре. Не хочу приписывать твоим словам смысл, "
+                    "которого пока не восстановила. Продолжай мысль — я буду опираться "
+                    "на то, что уже удалось понять."
+                )
+            self._note("dialogue", detail="open_conversation_fallback")
+            response = f"[{self.state.cognitive.mode.upper()}] {response_body}"
             self._remember_episode(user_text, response, frame, act)
             return response
 
