@@ -745,6 +745,35 @@ class DiscourseRelation:
             "truth_assessed": False,
         }
 
+    def match_polarity(self, previous_echo_reply: str, affirmative: bool) -> Optional[Dict]:
+        """Связывает короткое «да/нет» только с вопросом на истинность.
+
+        Полярность ответа фиксируется отдельно от истинности утверждения:
+        особенно важно не терять отрицание внутри самого вопроса.
+        """
+        if not previous_echo_reply:
+            return None
+        previous_text = _strip_tag(previous_echo_reply)
+        question_parts = [
+            part.strip() for part in re.split(r"(?<=[.!?])\\s+", previous_text)
+            if part.strip().endswith("?")
+        ]
+        if not question_parts:
+            return None
+        question = self.parser.parse(question_parts[-1])
+        if getattr(question, "act", None) != "question" or getattr(question, "wh_role", None) != "truth":
+            return None
+        subject = getattr(question, "subj", None)
+        return {
+            "relation": "answers_truth_question",
+            "question_predicate": str(getattr(question, "pred", "") or ""),
+            "question_subject": str(getattr(subject, "lemma", "") or ""),
+            "question_negated": bool(getattr(question, "neg", False)),
+            "answer_polarity": "affirmative" if affirmative else "negative",
+            "shared_concepts": [],
+            "truth_assessed": False,
+        }
+
     def match(self, previous_echo_reply: str, user_reply: str) -> Optional[Dict]:
         """Возвращает структурную связь; не выводит согласие из короткой частицы."""
         if not previous_echo_reply or not user_reply:
