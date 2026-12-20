@@ -963,6 +963,7 @@ class Mind:
         # утверждение, вопрос или просьбу, речевой слой не должен затирать его
         # пересказом пользовательской реплики.
         reply_has_semantic_content = False
+        reply_semantics_checked = False
         try:
             reply_frame = u.sem.parser.parse(strip_tag(reply)) if u is not None else None
             if reply_frame is not None:
@@ -970,11 +971,13 @@ class Mind:
                 reply_has_semantic_content = reply_has_semantic_content or (
                     getattr(reply_frame, "act", None) in ("question", "command")
                 )
+                reply_semantics_checked = True
         except Exception as exc:
             self.core.logger.debug(f"[Речь] проверка готовой реплики: {exc}")
         if (
             (not is_generic_ack and strategy != "ask"
-             and not repaired_opening and reply_has_semantic_content)
+             and not repaired_opening
+             and (reply_has_semantic_content or not reply_semantics_checked))
             or u is None
         ):
             return reply
