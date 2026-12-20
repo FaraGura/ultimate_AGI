@@ -157,6 +157,21 @@ class Mind:
             self.core.logger.debug(f"[Разум] план отдельной смысловой части: {exc}")
             return
 
+        # Сохраняю контекст всего хода при перепланировании отдельной
+        # смысловой части. Локальный Frame уточняет содержание, но не должен
+        # стирать вопрос Эхо, временной контекст или намерение ответа.
+        turn_plan = self.response_plan if isinstance(self.response_plan, dict) else {}
+        for key in ("previous_echo_text", "response_intent", "time_context",
+                    "self_context", "context_relevance"):
+            if turn_plan.get(key) and not plan.get(key):
+                plan[key] = turn_plan[key]
+        turn_link = turn_plan.get("dialogue_link") or {}
+        clause_link = plan.get("dialogue_link") or {}
+        if (isinstance(turn_link, dict)
+                and turn_link.get("kind") not in (None, "", "none")
+                and clause_link.get("kind") in (None, "", "none")):
+            plan["dialogue_link"] = dict(turn_link)
+
         # Ранний этап Mind.perceive уже мог связать эту реплику
         # с открытым вопросом Эхо. Не теряем эту связь при повторном
         # планировании отдельной смысловой части.
@@ -789,7 +804,11 @@ class Mind:
             return reply
         u = self.u
         thought = plan.get("response_thought") or {}
-        utterance_plan = build_utterance_plan(thought, strategy)
+        utterance_plan = build_utterance_plan(
+            thought, strategy,
+            dialogue_link=plan.get("dialogue_link") or {},
+            response_intent=plan.get("response_intent") or thought.get("response_intent") or {},
+        )
         plan["utterance_plan"] = utterance_plan
         if self.current is not None:
             self.current.decision["utterance_plan"] = {
@@ -974,8 +993,13 @@ class Mind:
                 reply_semantics_checked = True
         except Exception as exc:
             self.core.logger.debug(f"[Речь] проверка готовой реплики: {exc}")
+        dialogue_link = plan.get("dialogue_link") or {}
+        linked_answer = dialogue_link.get("kind") in {
+            "answer_to_echo_question", "possible_answer_to_echo_question"
+        }
         if (
-            (not is_generic_ack and strategy != "ask"
+            (not linked_answer
+             and not is_generic_ack and strategy != "ask"
              and not repaired_opening
              and (reply_has_semantic_content or not reply_semantics_checked))
             or u is None
@@ -1053,6 +1077,35 @@ class Mind:
             ).rstrip(".!? ")
             if not statement:
                 return reply
+
+            # Ответ на собственный вопрос Эхо — отдельный речевой акт.
+            # Сначала принимаю именно полученный ответ; слабую связь обозначаю
+            # как предположение и даю возможность поправить меня.
+            response_intent = utterance_plan.get("response_intent") or {}
+            if response_intent.get("kind") == "answer_echo_question":
+                applied = {
+                    "applied_strategy": strategy,
+                    "response_act": "acknowledge_answer_to_own_question",
+                    "response_intent": response_intent,
+                }
+                plan.update(applied)
+                if self.current is not None:
+                    self.current.decision.update(applied)
+                return f"Поняла: {statement[:1].lower() + statement[1:]}."
+            if response_intent.get("kind") == "tentative_answer_echo_question":
+                applied = {
+                    "applied_strategy": strategy,
+                    "response_act": "tentatively_acknowledge_answer",
+                    "response_intent": response_intent,
+                }
+                plan.update(applied)
+                if self.current is not None:
+                    self.current.decision.update(applied)
+                return (
+                    f"Похоже, ты отвечаешь на мой вопрос: "
+                    f"{statement[:1].lower() + statement[1:]}. Я правильно поняла?"
+                )
+
             # Использую найденную память только тогда, когда её участники действительно пересекаются с понятиями текущей реплики.
             if strategy in ("continue", "ask"):
                 current_terms = set()
