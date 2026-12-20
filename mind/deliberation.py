@@ -211,10 +211,19 @@ class Deliberation:
             shared_echo_terms = current_terms & previous_echo_terms
             previous_was_question = getattr(previous_echo_frame, "act", None) == "question"
             current_is_response = act not in ("question", "command")
+            question_participants = (
+                getattr(previous_echo_frame, "subj", None),
+                getattr(previous_echo_frame, "experiencer", None),
+            )
+            question_targets_user = any(
+                getattr(ref, "kind", None) == "speaker"
+                for ref in question_participants if ref is not None
+            )
+            personal_answer = has_personal_state and question_targets_user
             if previous_was_question and current_is_response and (
-                has_personal_state or shared_echo_terms
+                personal_answer or shared_echo_terms
             ):
-                personal_reply = bool(subj == "speaker" or has_personal_state)
+                personal_reply = bool(personal_answer or subj == "speaker")
                 dialogue_link = {
                     "kind": "answer_to_echo_question",
                     "confidence": 0.88 if personal_reply else 0.72,
