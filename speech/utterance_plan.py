@@ -26,6 +26,7 @@ def build_utterance_plan(
 
     for kind, field in (
         ("disagreement", "disagreements"),
+        ("agreement", "agreements"),
         ("inference", "derived_conclusions"),
     ):
         for item in _records(source.get(field)):
