@@ -40,12 +40,18 @@ class DiscourseRelation:
 
     @staticmethod
     def _has_content(frame) -> bool:
+        # Короткий ответ может быть выражен не подлежащим/дополнением,
+        # а состоянием переживающего лица или обстоятельственной частью.
+        # Не отбрасываем такие Frame до сопоставления с вопросом.
         return bool(
             getattr(frame, "pred", "")
+            or getattr(frame, "xcomp", "")
             or getattr(frame, "nominal", None)
             or getattr(frame, "nominal_properties", [])
             or getattr(frame, "subj", None)
             or getattr(frame, "obj", None)
+            or getattr(frame, "experiencer", None)
+            or getattr(frame, "adjuncts", [])
         )
 
     def analyze_sleep_answer(self, question_text: str, answer_text: str, evidence) -> Dict:
