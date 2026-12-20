@@ -719,6 +719,54 @@ class SelfModel:
                 }
                 self._persist()
                 return question
+        # Отдельно спрашиваю о качестве собственных решений. Эти данные
+        # происходят только из явных подтверждений и исправлений собеседника.
+        outcome_candidates = sorted(
+            self._data.get("sleep_reflections", {}).items(),
+            key=lambda pair: float(pair[1].get("timestamp") or 0.0),
+            reverse=True,
+        )
+        for key, candidate in outcome_candidates:
+            if candidate.get("status") != "candidate":
+                continue
+            signature = str(candidate.get("signature") or "")
+            if not signature:
+                continue
+            question_key = "outcome::" + str(key)
+            existing = questions.get(question_key)
+            if existing and existing.get("signature") == signature:
+                continue
+            intent = str(candidate.get("intent") or "").strip()
+            mechanism = str(candidate.get("mechanism") or "").strip()
+            mode = str(candidate.get("mode") or "").strip()
+            if not all((intent, mechanism, mode)):
+                continue
+            confirmed = int(candidate.get("confirmed", 0) or 0)
+            corrected = int(candidate.get("corrected", 0) or 0)
+            question = (
+                f"Я сопоставила результаты решений, когда стремилась «{intent}», "
+                f"использовала «{mechanism}» в режиме «{mode}»: "
+                f"в {confirmed} случаях ответ был подтверждён, "
+                f"в {corrected} — исправлен. "
+                "Одних чисел недостаточно, чтобы понять причину. "
+                "Какие различия между этими ситуациями мне стоило бы исследовать? "
+                "Возможно, я упускаю важное условие."
+            )
+            questions[question_key] = {
+                "question_id": uuid.uuid4().hex,
+                "pattern_key": question_key,
+                "source_pattern_key": key,
+                "signature": signature,
+                "text": question,
+                "status": "pending",
+                "delivered": True,
+                "created_at": time.time(),
+                "delivered_at": time.time(),
+                "responses": [],
+                "origin": "decision_outcome_reflection",
+            }
+            self._persist()
+            return question
         return ""
 
     def pending_self_history_question(self) -> Optional[dict]:
