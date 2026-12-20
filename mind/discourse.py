@@ -841,28 +841,46 @@ class DiscourseRelation:
             )
             if ref is not None
         )
-        if question_targets_user:
+        if question_targets_user and question.wh_role in {"manner", "property", "pred"}:
             for answer, shared in matches:
                 answer_subject = getattr(answer, "subj", None)
                 answer_experiencer = getattr(answer, "experiencer", None)
-                personal_answer = any(
-                    getattr(ref, "kind", None) in ("speaker", "self")
-                    for ref in (answer_subject, answer_experiencer)
-                    if ref is not None
+                personal_kinds = {"speaker", "self"}
+                subject_kind = getattr(answer_subject, "kind", None)
+                experiencer_kind = getattr(answer_experiencer, "kind", None)
+
+                # Явный другой предмет в роли подлежащего нельзя превращать
+                # в ответ о состоянии собеседника: «Как ты?» — «Кит дышит».
+                has_other_subject = (
+                    answer_subject is not None
+                    and subject_kind not in personal_kinds
                 )
+                if has_other_subject:
+                    continue
+
+                personal_answer = (
+                    subject_kind in personal_kinds
+                    or experiencer_kind in personal_kinds
+                )
+                has_state_content = bool(
+                    getattr(answer, "pred", "")
+                    or getattr(answer, "nominal", None)
+                    or getattr(answer, "nominal_properties", [])
+                )
+                # Эллиптический ответ («хорошо», «не очень») допустим,
+                # если в нём нет явно названного другого участника.
                 implicit_state_answer = (
-                    question.wh_role in {"manner", "property", "pred"}
-                    and bool(getattr(answer, "pred", "") or
-                             getattr(answer, "nominal", None) or
-                             getattr(answer, "nominal_properties", []))
+                    answer_subject is None
+                    and answer_experiencer is None
+                    and has_state_content
                 )
-                if personal_answer or implicit_state_answer:
+                if (personal_answer or implicit_state_answer) and has_state_content:
                     return {
                         "relation": "possible_answer",
                         "expected_role": question.wh_role,
                         "shared_concepts": shared,
                         "answer_kind": "personal_state",
-                        "confidence": 0.4,
+                        "confidence": 0.68 if personal_answer else 0.46,
                     }
 
         # Для вопросов без предметного якоря допустима только слабая связь:
