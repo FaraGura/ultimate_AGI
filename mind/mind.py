@@ -988,6 +988,38 @@ class Mind:
                     return f"Я не совсем согласна. {qualifier}: {statement}."
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение несогласия: {exc}")
+        # Совпадение с уже имеющимся знанием — самостоятельная позиция,
+        # а не пустое подтверждение и не повтор слов собеседника.
+        agreements = [
+            item["content"] for item in utterance_plan["units"]
+            if item["kind"] == "agreement"
+        ]
+        if agreements:
+            item = agreements[0]
+            try:
+                statement = self.core.awareness._say(
+                    item["subject"], item["relation"], item["target"],
+                    bool(item["known_verdict"]),
+                )
+                if statement:
+                    inferred = bool(item.get("known_is_inferred"))
+                    applied = {
+                        "applied_strategy": strategy,
+                        "response_act": "grounded_agreement",
+                        "agreement": item,
+                    }
+                    plan.update(applied)
+                    if self.current is not None:
+                        self.current.decision.update(applied)
+                    if inferred:
+                        return (
+                            "Моя прежняя цепочка рассуждений приводит к тому же выводу: "
+                            f"{statement}."
+                        )
+                    return f"В моей памяти есть такое же сведение: {statement}."
+            except Exception as exc:
+                self.core.logger.debug(f"[Разум] выражение обоснованного согласия: {exc}")
+
         # Новое следствие выражается отдельно от пересказа исходной фразы.
         conclusions = [
             item["content"] for item in utterance_plan["units"]
