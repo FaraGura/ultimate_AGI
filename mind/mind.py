@@ -810,6 +810,42 @@ class Mind:
         return f"[ПОНИМАНИЕ] Объясню по шагам. {steps} Значит, {end}. Какой шаг непонятен?"
 
     def shape_learning_reply(self, frame, source_text: str, reply: str) -> str:
+        """Выражает отдельную смысловую часть один раз.
+
+        Understanding может вызвать вербализатор для каждой части реплики,
+        а Mind.finish() завершает уже весь ход. Повторная обработка целого
+        хода по плану последней части способна затереть ответы на предыдущие.
+        """
+        action = self.current
+        source = (source_text or "").strip()
+        decision = action.decision if action is not None else None
+        shaped_sources = (
+            decision.setdefault("verbalized_sources", [])
+            if isinstance(decision, dict) else []
+        )
+
+        # Одна и та же часть не должна вербализоваться повторно. Если отдельные
+        # части уже обработаны, итоговый вызов finish() не должен подменять
+        # собранную реплику планом последней части.
+        if source and (
+            source in shaped_sources
+            or (
+                shaped_sources
+                and action is not None
+                and source == (action.user_text or "").strip()
+            )
+        ):
+            return reply
+
+        result = self._shape_learning_reply(frame, source_text, reply)
+        if source and result != reply and isinstance(decision, dict):
+            if source not in shaped_sources:
+                shaped_sources.append(source[:500])
+            decision["verbalized_sources"] = shaped_sources[-12:]
+            decision["response_already_verbalized"] = True
+        return result
+
+    def _shape_learning_reply(self, frame, source_text: str, reply: str) -> str:
         """Turn a grounded response-thought into words without inventing content.
 
         The thought candidate is assembled before the answer. Verbalization is
