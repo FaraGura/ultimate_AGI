@@ -875,6 +875,72 @@ class SelfModel:
                 return True
         return False
 
+    def integrate_self_history_replies(self) -> list:
+        """Attach human replies to the exact reflection evidence they address.
+
+        Integration preserves provenance and uncertainty. It does not accept
+        the reply as fact or silently alter Echo's personality and policies.
+        """
+        integrated = []
+        with self._lock:
+            questions = self._data.setdefault("self_history_questions", {})
+            context_store = self._data.setdefault("self_history_context", {})
+            for question in questions.values():
+                responses = question.get("responses") or []
+                for response in responses:
+                    if response.get("status") != "pending_reflection":
+                        continue
+                    question_id = str(question.get("question_id") or "")
+                    if not question_id:
+                        continue
+                    context_id = str(uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        question_id + "::" + str(response.get("received_at") or "")
+                        + "::" + str(response.get("text") or ""),
+                    ))
+                    if context_id in context_store:
+                        response["status"] = "integrated_as_context"
+                        response["context_id"] = context_id
+                        continue
+                    record = {
+                        "context_id": context_id,
+                        "question_id": question_id,
+                        "pattern_key": question.get("pattern_key"),
+                        "origin": question.get("origin", "self_generated_question"),
+                        "question": str(question.get("text") or ""),
+                        "question_evidence": question.get("evidence") or {},
+                        "response": str(response.get("text") or ""),
+                        "discourse_relation": response.get("discourse_relation") or {},
+                        "source": response.get("source", "direct_dialogue"),
+                        "received_at": response.get("received_at"),
+                        "integrated_at": time.time(),
+                        "status": "contextual_evidence",
+                        "truth_assessed": False,
+                        "policy_changed": False,
+                    }
+                    context_store[context_id] = record
+                    self._data.setdefault("self_observations", []).append({
+                        "description": (
+                            "Получено пояснение собеседника к вопросу о моём опыте; "
+                            "оно сохранено как контекст для дальнейшего сопоставления."
+                        ),
+                        "source": "self_history_dialogue_context",
+                        "confidence": 0.5,
+                        "timestamp": record["integrated_at"],
+                        "context_id": context_id,
+                        "question_id": question_id,
+                        "status": "contextual_evidence",
+                        "truth_assessed": False,
+                    })
+                    response["status"] = "integrated_as_context"
+                    response["context_id"] = context_id
+                    question["context_status"] = "context_attached"
+                    integrated.append(dict(record))
+            if integrated:
+                self._data["self_observations"] = self._data["self_observations"][-_MAX_OBSERVATIONS:]
+                self._persist()
+        return integrated
+
     def reflect_on_decision_patterns(self, min_assessed: int = 3) -> list:
         """Create evidence-backed sleep reflections from repeated decisions.
 
