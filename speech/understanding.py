@@ -146,6 +146,7 @@ class Understanding:
         # Недавние сущности диалога с грамматической ролью и давностью.
         # Это не долговременные знания: ссылки живут только в текущем разговоре.
         self._referents: deque = deque(maxlen=24)
+        self._dialogue_events: deque = deque(maxlen=12)
         self._dialogue_turn = 0
         try:
             from runtime.working_memory import WorkingMemory
@@ -302,6 +303,18 @@ class Understanding:
         """Запоминает участников кадра; реплики Эхо получают меньший вес, чем речь пользователя."""
         if frame is None or _depth > 4:
             return
+        predicate = getattr(frame, "pred", "") or getattr(frame, "xcomp", "")
+        event_text = (getattr(frame, "raw", "") or "").strip()
+        if predicate and event_text:
+            event_key = (event_text.lower(), self._dialogue_turn)
+            if not self._dialogue_events or self._dialogue_events[-1].get("key") != event_key:
+                self._dialogue_events.append({
+                    "key": event_key,
+                    "text": event_text,
+                    "predicate": predicate,
+                    "subject": getattr(getattr(frame, "subj", None), "lemma", ""),
+                    "turn": self._dialogue_turn,
+                })
         roles = (
             (getattr(frame, "subj", None), 5.0 * salience_scale, "subject"),
             (getattr(frame, "nominal", None), 4.5 * salience_scale, "nominal"),
@@ -385,6 +398,47 @@ class Understanding:
         if len(ordered) > 1 and ordered[0][1] - ordered[1][1] < 1.25:
             return None, True
         return ordered[0][0], True
+
+    def _resolve_contextual_adverbs(self, frame, text: str):
+        """Связывает пространственные и событийные указатели с контекстом, не превращая их в предметы."""
+        if frame is None or not text:
+            return
+        words = [w.lower() for w in re.findall(r"[А-Яа-яЁё]+", text)]
+        spatial = {
+            "там": "place", "тут": "place", "здесь": "place",
+            "туда": "goal", "сюда": "goal",
+        }
+        for word in words:
+            role = spatial.get(word)
+            if not role:
+                continue
+            location, known = self._context_focus("place")
+            if not location or not known:
+                continue
+            try:
+                ref = self.sem.parser._ref_for(location)
+                frame.adjuncts.append((role, None, None, ref))
+                key, suffix = role, 2
+                while key in frame.adj:
+                    key = f"{role}{suffix}"
+                    suffix += 1
+                frame.adj[key] = ref
+                frame.source_context = getattr(frame, "source_context", "") or location
+            except Exception as exc:
+                self.core.logger.debug(
+                    f"[Контекст диалога] не удалось восстановить местоименное обстоятельство: {exc}"
+                )
+            break
+
+        # «Так» может отсылать к способу или событию, а не усиливать признак.
+        # Сохраняем исходную ситуацию отдельной ссылкой и не подменяем ею субъект.
+        if "так" in words and (getattr(frame, "pred", "") or getattr(frame, "xcomp", "")):
+            for event in reversed(self._dialogue_events):
+                age = max(0, self._dialogue_turn - event.get("turn", 0))
+                if age <= 6 and event.get("text"):
+                    frame.discourse_event = dict(event)
+                    frame.source_context = frame.source_context or event["text"]
+                    break
 
     def _context_referent(self, pronoun: str):
         """Выбирает только однозначного совместимого участника по роли и давности."""
@@ -693,6 +747,7 @@ class Understanding:
                 # Парсер получает исходную строку; варианты разбора остаются задачей
                 # морфологии и контекстного анализа, а не словаря замен.
                 parsed_frame = self.sem.parser.parse(parse_input or resolved_clause)
+                self._resolve_contextual_adverbs(parsed_frame, parse_input or resolved_clause)
                 # Самостоятельное указательное «это» может отсылать к уже
                 # введённому предмету. Восстанавливаю ссылку лишь при
                 # отсутствии явного подлежащего и при однозначном фокусе.
