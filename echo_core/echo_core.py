@@ -1110,6 +1110,10 @@ class EchoCore:
                 if mind is not None:
                     try:
                         response_frame = u.sem.parser.parse(u.resolve(fallback_text))
+                        # Резервный фрагмент — отдельная смысловая часть.
+                        # Не используем для него план последней части,
+                        # обработанной Understanding: он может относиться к другой мысли.
+                        mind.prepare_clause_response(response_frame, fallback_text)
                         fallback_response = mind.shape_learning_reply(
                             response_frame, fallback_text, fallback_response
                         )
