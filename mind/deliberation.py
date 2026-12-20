@@ -870,6 +870,40 @@ class Deliberation:
                 thoughts.append(f"Уточняю, что именно запрашивается: {focus}.")
             if question_focus["target"]:
                 thoughts.append(f"Вопрос о признаке относится к «{question_focus['target']}», а не к любому предмету из контекста.")
+        # Противоречие с уже известным фактом должно влиять на выбор
+        # речевого действия, а не оставаться скрытой заметкой внутри мысли.
+        # Условные и вопросительные конструкции не считаются утверждением.
+        if (
+            frame is not None
+            and act == "statement"
+            and not hypothetical
+            and u is not None
+            and hasattr(self.aw, "judge")
+        ):
+            try:
+                for prop in (u.sem.props(frame) or [])[:3]:
+                    subject = normalize(getattr(prop, "s", "") or "")
+                    relation = str(getattr(prop, "rel", "") or "")
+                    target = normalize(getattr(prop, "o", "") or "")
+                    if not subject or not relation or not target:
+                        continue
+                    known, _path, _inferred = self.aw.judge(
+                        subject, relation, target
+                    )
+                    expected = not bool(getattr(prop, "neg", False))
+                    if known is not None and bool(known) != expected:
+                        scores["disagree"] = max(scores.get("disagree", 0.0), 0.92)
+                        evidence += (
+                            " Нашла прямое расхождение с прежним знанием; "
+                            "выбираю несогласие и назову основание, а не буду "
+                            "маскировать противоречие обычным подтверждением."
+                        )
+                        break
+            except Exception as exc:
+                self.core.logger.debug(
+                    f"[Разум] оценка стратегии несогласия: {exc}"
+                )
+
         strategy = max(scores, key=scores.get)
         link_kind = str(dialogue_link.get("kind") or "none")
         link_confidence = float(dialogue_link.get("confidence") or 0.0)
