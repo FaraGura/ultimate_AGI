@@ -437,7 +437,13 @@ class Understanding:
             for event in reversed(self._dialogue_events):
                 age = max(0, self._dialogue_turn - event.get("turn", 0))
                 event_text = (event.get("text") or "").strip().lower()
-                if age <= 6 and event_text and event_text != current_text:
+                same_utterance = bool(
+                    event_text and current_text
+                    and (event_text == current_text
+                         or event_text in current_text
+                         or current_text in event_text)
+                )
+                if age <= 6 and event_text and not same_utterance:
                     frame.discourse_event = dict(event)
                     frame.source_context = frame.source_context or event["text"]
                     break
