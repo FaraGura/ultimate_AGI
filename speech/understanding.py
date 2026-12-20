@@ -433,9 +433,11 @@ class Understanding:
         # «Так» может отсылать к способу или событию, а не усиливать признак.
         # Сохраняем исходную ситуацию отдельной ссылкой и не подменяем ею субъект.
         if "так" in words and (getattr(frame, "pred", "") or getattr(frame, "xcomp", "")):
+            current_text = text.strip().lower()
             for event in reversed(self._dialogue_events):
                 age = max(0, self._dialogue_turn - event.get("turn", 0))
-                if age <= 6 and event.get("text"):
+                event_text = (event.get("text") or "").strip().lower()
+                if age <= 6 and event_text and event_text != current_text:
                     frame.discourse_event = dict(event)
                     frame.source_context = frame.source_context or event["text"]
                     break
