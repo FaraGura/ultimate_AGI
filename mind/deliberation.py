@@ -162,25 +162,49 @@ class Deliberation:
                 scores = {"acknowledge": 0.55, "continue": 0.45, "ask": 0.2, "neutral": 0.35}
                 evidence = "Содержание распознано не полностью; сохраняю открытый, ненавязчивый ответ."
 
-        # Контекст проверяется по реальным предыдущим репликам, а не только по их количеству.
-        recent_user = [item[1] for item in history if isinstance(item, (tuple, list))
-                       and len(item) > 1 and item[0] == "user"]
-        overlap = 0.0
-        if current_terms and recent_user and u is not None:
+        # Тема может тянуться через несколько обменов, поэтому сравниваю
+        # текущую мысль с несколькими недавними репликами обеих сторон.
+        # Давность снижает вес; далёкая случайная общность не оживляет старую тему.
+        context_matches = []
+        if current_terms and u is not None:
             try:
-                previous_terms = {
-                    normalize(u._lemma(word))
-                    for word in re.findall(r"[А-Яа-яЁёA-Za-z-]+", recent_user[-1].lower())
-                    if len(word) > 2
-                }
-                overlap = len(current_terms & previous_terms) / max(1, len(current_terms))
+                for distance, item in enumerate(reversed(history)):
+                    if not isinstance(item, (tuple, list)) or len(item) < 2:
+                        continue
+                    role, utterance = item[0], item[1]
+                    if role not in ("user", "echo") or not isinstance(utterance, str):
+                        continue
+                    previous_terms = {
+                        normalize(u._lemma(word))
+                        for word in re.findall(r"[А-Яа-яЁёA-Za-z-]+", utterance.lower())
+                        if len(word) > 2
+                    }
+                    shared = current_terms & previous_terms
+                    if not shared:
+                        continue
+                    raw_strength = len(shared) / max(1, len(current_terms))
+                    recency = 0.82 ** distance
+                    context_matches.append({
+                        "role": role,
+                        "distance": distance,
+                        "strength": raw_strength * recency,
+                        "shared": sorted(shared)[:8],
+                    })
             except Exception:
-                overlap = 0.0
-        if overlap >= 0.25 and "continue" in scores:
-            scores["continue"] += min(0.18, overlap * 0.2)
-            evidence += " Есть лексико-смысловая связь с предыдущей репликой — продолжение уместнее."
+                context_matches = []
+
+        best_context = max(context_matches, key=lambda item: item["strength"], default=None)
+        overlap = float(best_context["strength"]) if best_context else 0.0
+        if best_context and overlap >= 0.20 and "continue" in scores:
+            scores["continue"] += min(0.20, overlap * 0.22)
+            evidence += (
+                " Нашла смысловую связь с недавней частью разговора "
+                f"({best_context['role']}, глубина {best_context['distance']}); "
+                "учитываю её, не считая тему неизменной."
+            )
         elif history and "continue" in scores:
-            evidence += " Проверила прошлую реплику: явной связи недостаточно, поэтому не навязываю продолжение."
+            evidence += " Проверила несколько недавних реплик; надёжной связи с прежней темой не нашла."
+
 
         # Проверяю не только предыдущую реплику пользователя, но и собственную:
         # короткий ответ часто относится именно к вопросу или мысли Эхо.
