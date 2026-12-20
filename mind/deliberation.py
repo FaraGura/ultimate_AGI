@@ -872,17 +872,22 @@ class Deliberation:
                 thoughts.append(f"Вопрос о признаке относится к «{question_focus['target']}», а не к любому предмету из контекста.")
         strategy = max(scores, key=scores.get)
         link_kind = str(dialogue_link.get("kind") or "none")
+        link_confidence = float(dialogue_link.get("confidence") or 0.0)
         response_intent = {
             "kind": (
                 "answer_echo_question"
                 if link_kind == "answer_to_echo_question"
+                or (
+                    link_kind == "possible_answer_to_echo_question"
+                    and link_confidence >= 0.6
+                )
                 else "tentative_answer_echo_question"
                 if link_kind == "possible_answer_to_echo_question"
                 else "continue_shared_topic"
                 if link_kind == "continues_echo_topic"
                 else "ordinary_response"
             ),
-            "confidence": float(dialogue_link.get("confidence") or 0.0),
+            "confidence": link_confidence,
             "question_text": (
                 previous_echo_text[:500]
                 if link_kind in {
