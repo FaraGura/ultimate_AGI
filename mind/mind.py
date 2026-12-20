@@ -1487,13 +1487,16 @@ class Mind:
                 trace = getattr(self.core, "reasoning_trace", None)
                 if trace is not None:
                     trace.extend(f"[Раздумье] {t}" for t in a.thoughts)
-            # Ветка фактического ответа тоже может завершиться пустым подтверждением; даём ей тот же шанс выразить…
-            try:
-                reply = self.shape_learning_reply(
-                    self._response_frame or self._frame(text), text, reply
-                )
-            except Exception as e:
-                self.core.logger.debug(f"[Разговор] выражение мысли после вывода: {e}")
+            # Если Understanding уже обработал отдельные смысловые части,
+            # общий текст нельзя повторно выражать по плану последней части.
+            # Иначе последняя пропозиция может подменить весь собранный ответ.
+            if not pre_answer.get("clause_response_plans"):
+                try:
+                    reply = self.shape_learning_reply(
+                        self._response_frame or self._frame(text), text, reply
+                    )
+                except Exception as e:
+                    self.core.logger.debug(f"[Разговор] выражение мысли после вывода: {e}")
         else:
             # Не оставляем без внутреннего разбора социальные, учебные, уточняющие и прочие ответы без формализованных фактов.
             t0 = time.time()
@@ -1515,13 +1518,16 @@ class Mind:
                           "explicit_goal": review["explicit_goal"],
                           "history_size": review["history_size"],
                           "ms": int((time.time() - t0) * 1000)}
-            # После фиксации решения выражаем подготовленную мысль: так запись ответа не потеряет выбранный речевой акт или…
-            try:
-                reply = self.shape_learning_reply(
-                    self._response_frame or self._frame(text), text, reply
-                )
-            except Exception as e:
-                self.core.logger.debug(f"[Разговор] итоговое выражение мысли: {e}")
+            # Для многочастной реплики ответ уже собран из локальных реакций.
+            # Не передаю весь текст последнему плану: он относится только к
+            # последней смысловой части.
+            if not pre_answer.get("clause_response_plans"):
+                try:
+                    reply = self.shape_learning_reply(
+                        self._response_frame or self._frame(text), text, reply
+                    )
+                except Exception as e:
+                    self.core.logger.debug(f"[Разговор] итоговое выражение мысли: {e}")
             trace = getattr(self.core, "reasoning_trace", None)
             if trace is not None:
                 trace.extend(f"[Разбор диалога] {thought}" for thought in a.thoughts)
