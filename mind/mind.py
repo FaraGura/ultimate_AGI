@@ -196,6 +196,16 @@ class Mind:
                 "answer_polarity": incoming.get("answer_polarity"),
                 "question_negated": bool(incoming.get("question_negated", False)),
             }
+            plan["response_intent"] = {
+                "kind": (
+                    "tentative_answer_echo_question"
+                    if relation == "possible_answer"
+                    else "answer_echo_question"
+                ),
+                "confidence": 0.35 if relation == "possible_answer" else 0.88,
+                "question_text": str(plan.get("previous_echo_text") or "")[:500],
+                "evidence": list(incoming.get("shared_concepts") or [])[:8],
+            }
         discourse_event = getattr(frame, "discourse_event", None)
         discourse_place = getattr(frame, "discourse_place", None)
         if isinstance(discourse_event, dict):
