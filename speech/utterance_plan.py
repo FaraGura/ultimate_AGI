@@ -9,7 +9,12 @@ def _records(value: Any) -> List[Dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)]
 
 
-def build_utterance_plan(thought: Dict[str, Any], strategy: str = "") -> Dict[str, Any]:
+def build_utterance_plan(
+    thought: Dict[str, Any],
+    strategy: str = "",
+    dialogue_link: Dict[str, Any] = None,
+    response_intent: Dict[str, Any] = None,
+) -> Dict[str, Any]:
     """Преобразует подготовленную мысль в упорядоченные смысловые единицы.
 
     Модуль не создаёт утверждений и не формулирует фразы. Он сохраняет
@@ -54,10 +59,28 @@ def build_utterance_plan(thought: Dict[str, Any], strategy: str = "") -> Dict[st
             "origin": "response_thought",
         })
 
+    link = dialogue_link if isinstance(dialogue_link, dict) else {}
+    intent = response_intent if isinstance(response_intent, dict) else {}
+    link_kind = str(link.get("kind") or "none")
+    intent_kind = str(intent.get("kind") or "")
+    if not intent_kind:
+        intent_kind = (
+            "answer_echo_question"
+            if link_kind == "answer_to_echo_question"
+            else "tentative_answer_echo_question"
+            if link_kind == "possible_answer_to_echo_question"
+            else "continue_shared_topic"
+            if link_kind == "continues_echo_topic"
+            else "ordinary_response"
+        )
+
     return {
-        "version": 1,
+        "version": 2,
         "strategy": str(strategy or ""),
         "source": "response_thought",
+        "dialogue_act": intent_kind,
+        "dialogue_link": dict(link),
+        "response_intent": dict(intent),
         "units": units,
         "content_invented": False,
     }
