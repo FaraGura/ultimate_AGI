@@ -693,19 +693,6 @@ class EchoCore:
         # Самомодель тоже должна осмысливать собственную историю:
         # повторяющиеся решения и подтверждённые/исправленные ответы дают
         # разные виды свидетельств, поэтому сохраняю их раздельно.
-        self_reflection_summary = {"behavioral": 0, "outcomes": 0}
-        self_model = getattr(self, "self_model", None)
-        if self_model is not None:
-            try:
-                behavioral = self_model.reflect_on_self_history()
-                self_reflection_summary["behavioral"] = len(behavioral or [])
-            except Exception as e:
-                self.logger.error(f"[Самомодель] анализ повторяющихся решений: {e}")
-            try:
-                outcomes = self_model.reflect_on_decision_patterns()
-                self_reflection_summary["outcomes"] = len(outcomes or [])
-            except Exception as e:
-                self.logger.error(f"[Самомодель] анализ подтверждений и исправлений: {e}")
         self_reflection_summary = {"behavioral": 0, "outcomes": 0, "temporal": 0, "causal": 0, "followups": 0, "human_context": 0}
         self_model = getattr(self, "self_model", None)
         if self_model is not None:
