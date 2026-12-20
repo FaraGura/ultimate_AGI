@@ -842,12 +842,13 @@ class Understanding:
         ответа; утверждение — в память."""
         mind = getattr(self.core, "mind", None)
         mark = mind.mark() if mind else 0
+        if mind and f.act == "statement":
+            # Планирую реакцию до записи текущего утверждения: иначе повторная
+            # проверка памяти увидит только что выученную реплику как старое знание
+            # и заменит исходное несогласие ложным совпадением.
+            mind.prepare_clause_response(f, text)
         r = self._interpret_inner(f, text)
         if mind and f.act == "statement":
-            # План Mind.begin() относится ко всей реплике. Перед выражением
-            # ответа синхронизируем его с конкретным Frame, иначе при нескольких
-            # частях одна мысль может быть озвучена через содержание другой.
-            mind.prepare_clause_response(f, text)
             if r is not None:
                 r = mind.shape_learning_reply(f, text, r)
             else:
