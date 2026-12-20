@@ -90,10 +90,8 @@ def realize_dialogue_statement(
     if len(parts) == 1:
         return parts[0] + "."
 
-    # Не склеиваю самостоятельные мысли союзом «потому что» или «поэтому»:
-    # таких отношений может не быть в исходном смысле.
-    return " ".join(
-        (f"Ещё {part[0].lower() + part[1:] if len(part) > 1 else part}."
-         if index else f"{part}.")
-        for index, part in enumerate(parts)
-    )
+    # Независимые мысли остаются отдельными предложениями. Не добавляю
+    # разговорные связки вроде «ещё», «поэтому» или «потому что» без
+    # установленного отношения между ними.
+    return " ".join(f"{part[0].upper() + part[1:] if part else part}."
+                    for part in parts)
