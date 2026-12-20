@@ -575,8 +575,15 @@ class Semantics:
             return None
         if p.s.startswith("собеседник") and p.rel in ("LIKES", "NOT_LIKES"):
             return u.on_stance(p.s, p.rel, p.o, p.extra.get("plural", False))
-        # Сохранение — фоновая внутренняя операция, а не тема каждого ответа.
-        return "Поняла."
+        # Сохранение остаётся внутренней операцией, но её результат не должен
+        # превращать весь речевой ответ в пустое «Поняла». Если более высокий
+        # диалоговый слой не найдёт лучшей реакции, возвращаю выраженный смысл
+        # самой пропозиции — без добавления новых утверждений.
+        try:
+            expressed = self.say(p).strip()
+        except Exception:
+            expressed = ""
+        return (expressed.rstrip(".!? ") + ".") if expressed else "Поняла."
 
     # ═════════════ Вопрос → поиск → ответ ═════════════
     def answer(self, f: Frame, text: str) -> Optional[str]:
