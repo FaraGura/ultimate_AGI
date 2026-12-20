@@ -408,10 +408,14 @@ class Understanding:
             "там": "place", "тут": "place", "здесь": "place",
             "туда": "goal", "сюда": "goal",
         }
-        for word in words:
+        for index, word in enumerate(words):
             role = spatial.get(word)
             if not role:
                 continue
+            # Явно названное место сильнее восстановленного указателя.
+            if any(item[0] in {"place", "place2", "goal", "near"}
+                   for item in (getattr(frame, "adjuncts", []) or [])):
+                break
             location, known = self._context_focus("place")
             if not location or not known:
                 continue
@@ -433,7 +437,11 @@ class Understanding:
 
         # «Так» может отсылать к способу или событию, а не усиливать признак.
         # Сохраняем исходную ситуацию отдельной ссылкой и не подменяем ею субъект.
-        if "так" in words and (getattr(frame, "pred", "") or getattr(frame, "xcomp", "")):
+        manner_reference = any(
+            word == "так" and (index + 1 >= len(words) or words[index + 1] not in {"как", "что"})
+            for index, word in enumerate(words)
+        )
+        if manner_reference and (getattr(frame, "pred", "") or getattr(frame, "xcomp", "")):
             current_text = text.strip().lower()
             for event in reversed(self._dialogue_events):
                 age = max(0, self._dialogue_turn - event.get("turn", 0))
