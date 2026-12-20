@@ -828,7 +828,11 @@ class Mind:
                 "unit_kinds": [item["kind"] for item in utterance_plan["units"]],
                 "source": utterance_plan["source"],
             }
-        if frame is None or not thought.get("can_compose"):
+        dialogue_link = plan.get("dialogue_link") or {}
+        linked_answer = dialogue_link.get("kind") in {
+            "answer_to_echo_question", "possible_answer_to_echo_question"
+        }
+        if frame is None or (not thought.get("can_compose") and not linked_answer):
             return reply
         # Если основания расходятся, формирую вопрос из самой структуры
         # расхождения. Не выбираю заранее тему/вопрос и не объявляю расхождение
@@ -1005,10 +1009,6 @@ class Mind:
                 reply_semantics_checked = True
         except Exception as exc:
             self.core.logger.debug(f"[Речь] проверка готовой реплики: {exc}")
-        dialogue_link = plan.get("dialogue_link") or {}
-        linked_answer = dialogue_link.get("kind") in {
-            "answer_to_echo_question", "possible_answer_to_echo_question"
-        }
         if (
             (not linked_answer
              and not is_generic_ack and strategy != "ask"
@@ -1080,6 +1080,30 @@ class Mind:
                 if len(rendered) >= 3:
                     break
             if not rendered:
+                if linked_answer:
+                    answer_text = (source_text or "").strip().rstrip(".!?… ")
+                    if answer_text:
+                        tentative = (
+                            dialogue_link.get("kind")
+                            == "possible_answer_to_echo_question"
+                        )
+                        applied = {
+                            "applied_strategy": strategy,
+                            "response_act": (
+                                "tentatively_acknowledge_answer"
+                                if tentative else "acknowledge_answer_to_own_question"
+                            ),
+                            "response_intent": utterance_plan.get("response_intent") or {},
+                        }
+                        plan.update(applied)
+                        if self.current is not None:
+                            self.current.decision.update(applied)
+                        if tentative:
+                            return (
+                                f"Похоже, ты отвечаешь на мой вопрос: "
+                                f"«{answer_text}». Я правильно поняла?"
+                            )
+                        return f"Поняла, ты отвечаешь: «{answer_text}»."
                 return reply
             from speech.utterance_plan import realize_dialogue_statement
             statement = realize_dialogue_statement(
