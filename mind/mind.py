@@ -864,9 +864,33 @@ class Mind:
         strategy = plan.get("strategy")
         generic_ack = strip_tag(reply).strip().casefold().rstrip(".!?… ")
         is_generic_ack = generic_ack in {"поняла", "понятно"}
-        if strategy not in ("continue", "align", "answer", "acknowledge", "ask"):
-            return reply
         u = self.u
+        if strategy not in ("continue", "align", "answer", "acknowledge", "ask"):
+            # Выбор стратегии не должен стирать уже распознанный смысл.
+            # Если прежний путь оставил только пустое подтверждение, выражаю
+            # доступные пропозиции напрямую, не добавляя к ним выводов.
+            if is_generic_ack and u is not None and frame is not None:
+                try:
+                    expressed = []
+                    seen = set()
+                    for prop in u.sem.props(frame) or []:
+                        phrase = u.sem.say(prop).strip().rstrip(".!? ")
+                        key = phrase.casefold()
+                        if phrase and key not in seen:
+                            seen.add(key)
+                            expressed.append(phrase)
+                        if len(expressed) >= 3:
+                            break
+                    if expressed:
+                        return " ".join(
+                            (phrase[:1].upper() + phrase[1:] + ".")
+                            for phrase in expressed
+                        )
+                except Exception as exc:
+                    self.core.logger.debug(
+                        f"[Речь] выражение пропозиций без стратегии: {exc}"
+                    )
+            return reply
         thought = plan.get("response_thought") or {}
         utterance_plan = build_utterance_plan(
             thought, strategy,
