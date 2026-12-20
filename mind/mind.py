@@ -1258,7 +1258,9 @@ class Mind:
                 plan.update(applied)
                 if self.current is not None:
                     self.current.decision.update(applied)
-                return f"Поняла: {statement[:1].lower() + statement[1:]}."
+                # Сам факт ответа важнее служебного сообщения о понимании.
+                # Выражаю содержание напрямую, не повторяя одну и ту же рамку.
+                return statement[:1].upper() + statement[1:] + "."
             if response_intent.get("kind") == "tentative_answer_echo_question":
                 applied = {
                     "applied_strategy": strategy,
@@ -1268,10 +1270,9 @@ class Mind:
                 plan.update(applied)
                 if self.current is not None:
                     self.current.decision.update(applied)
-                return (
-                    f"Похоже, ты отвечаешь на мой вопрос: "
-                    f"{statement[:1].lower() + statement[1:]}. Я правильно поняла?"
-                )
+                # Слабая связь остаётся явно неуверенной, но без длинной
+                # мета-фразы. Содержание ответа остаётся главным.
+                return "Кажется, " + statement[:1].lower() + statement[1:] + ". Если я связала это не с тем вопросом, поправь меня."
 
             # Использую найденную память только тогда, когда её участники действительно пересекаются с понятиями текущей реплики.
             if strategy in ("continue", "ask"):
@@ -1416,14 +1417,12 @@ class Mind:
             if strategy == "continue":
                 return statement[:1].upper() + statement[1:] + "."
             if strategy == "ask":
-                # Если память не дала содержательной опоры для вопроса, не задаю пустой вопрос ради выбранной стратегии.
-                return reply
-            if strategy == "align":
-                return f"Похоже, я правильно поняла: {statement}."
-            if strategy == "acknowledge":
-                return f"Ага, {statement}."
-            # Для ответа сохраняю прямую формулировку смысла.
-            return "[ПОНИМАНИЕ] " + statement + "."
+                # Не нашла основания для содержательного вопроса — не подставляю
+                # старую заглушку. Оставляю собеседнику осмысленный отклик.
+                return statement[:1].upper() + statement[1:] + "."
+            # Согласие, отклик и продолжение различаются внутренним речевым актом,
+            # но не обязаны каждый раз начинаться с одной и той же служебной фразы.
+            return statement[:1].upper() + statement[1:] + "."
         except Exception as exc:
             self.core.logger.debug(f"[Разум] словесное выражение мысли: {exc}")
             return reply
