@@ -736,18 +736,46 @@ class Understanding:
         return r
 
     def _interpret_inner(self, f, text: str) -> Optional[str]:
-        # Мнение или маркер неопределённости относится ко всему высказыванию.
-        # Не записываем его пропозиции как подтверждённые знания: для этого
-        # потребуется отдельная проверка/подтверждение гипотезы.
+        # Предположение и личная позиция не становятся подтверждённым фактом,
+        # но и не исчезают из диалога. Сохраняем извлечённые пропозиции отдельно,
+        # а затем передаём их обычному механизму построения ответа: он может
+        # продолжить мысль или возразить по имеющимся основаниям.
         act = getattr(self, "_current_turn_act", "UNKNOWN")
         if act == "REFLECTION":
             marker, confidence = self.core.episode_builder.speech_act.epistemic_marker(text)
-            if marker:
-                self._record_epistemic_claim(f, text, marker, confidence)
-                self.core._note("dialogue", detail="epistemic_hypothesis")
-            else:
-                self.core._note("dialogue", detail="epistemic_position")
-            return None
+            modality = marker or "position"
+            certainty = confidence if marker else 0.6
+            saved = self._record_epistemic_claim(f, text, modality, certainty)
+            props = self.sem.props(f)
+            claims = [
+                self.sem.say(Prop(item.s, item.rel, item.o, neg=item.neg))
+                for item in props
+                if item.s and item.rel and (item.o or item.rel in ("STATE", "EVENT"))
+            ]
+            self.core._note(
+                "dialogue",
+                detail="epistemic_hypothesis" if marker else "epistemic_position",
+            )
+            if claims:
+                content = "; ".join(claims)
+                if marker:
+                    return (
+                        f"Я сохранила это как предположение, а не установленный факт: "
+                        f"{content}. Насколько ты в этом уверен и на чём основана мысль?"
+                    )
+                return (
+                    f"Я поняла твою позицию: {content}. Пока сохраню её отдельно "
+                    f"от подтверждённых знаний. Что привело тебя к такому выводу?"
+                )
+            if saved:
+                return (
+                    "Я сохранила твою мысль отдельно от подтверждённых знаний, "
+                    "но пока не смогла выделить её утверждение. Что именно ты предполагаешь?"
+                )
+            return (
+                "Я услышала, что это предположение или личная позиция, "
+                "но пока не смогла разобрать её содержание. Можешь пояснить?"
+            )
 
         sem = self.sem
         mind = getattr(self.core, "mind", None)
