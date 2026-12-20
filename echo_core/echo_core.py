@@ -1475,7 +1475,18 @@ class EchoCore:
                 if len(topics) >= 3:
                     break
 
-            if dialogue_link.get("kind") == "answer_to_echo_question":
+            if (dialogue_link.get("kind") == "answer_to_echo_question"
+                    and dialogue_link.get("answer_polarity") and not topics):
+                polarity = (
+                    "утвердительно"
+                    if dialogue_link.get("answer_polarity") == "affirmative"
+                    else "отрицательно"
+                )
+                response_body = (
+                    f"Поняла, ты ответил {polarity} на мой вопрос. "
+                    "Если я неверно поняла сам вопрос, поправь меня."
+                )
+            elif dialogue_link.get("kind") == "answer_to_echo_question":
                 response_body = (
                     "Похоже, ты отвечаешь на мой предыдущий вопрос. "
                     + (f"Я выделила в твоём ответе: {', '.join(topics)}. " if topics else "")
