@@ -199,16 +199,17 @@ class Mind:
                 "answer_polarity": incoming.get("answer_polarity"),
                 "question_negated": bool(incoming.get("question_negated", False)),
             }
+            link_confidence = float(
+                incoming.get("confidence")
+                or (0.35 if relation == "possible_answer" else 0.88)
+            )
             plan["response_intent"] = {
                 "kind": (
                     "tentative_answer_echo_question"
-                    if relation == "possible_answer"
+                    if relation == "possible_answer" and link_confidence < 0.6
                     else "answer_echo_question"
                 ),
-                "confidence": float(
-                    incoming.get("confidence")
-                    or (0.35 if relation == "possible_answer" else 0.88)
-                ),
+                "confidence": link_confidence,
                 "question_text": str(plan.get("previous_echo_text") or "")[:500],
                 "evidence": list(incoming.get("shared_concepts") or [])[:8],
             }
