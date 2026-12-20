@@ -836,6 +836,49 @@ class SelfModel:
                 }
                 self._persist()
                 return question
+        # Due predictions must return to the conversation for outcome review.
+        # A report from the person is stored as evidence, not treated as proof.
+        tasks = self._data.setdefault("sleep_tasks", {})
+        ordered_tasks = sorted(
+            tasks.items(),
+            key=lambda pair: str(pair[1].get("due_at") or ""),
+        )
+        for task_key, task in ordered_tasks:
+            if task.get("status") != "pending_review":
+                continue
+            description = str(task.get("description") or "").strip()
+            if not description:
+                continue
+            question_key = "followup::" + str(task_key)
+            existing = questions.get(question_key)
+            if existing and existing.get("status") != "answered_pending_reflection":
+                continue
+            question = (
+                f"Я сохранила это как прогноз, а не как установленный факт: "
+                f"«{description}». Наступил срок проверить его. "
+                "Что произошло в действительности? Если проверить пока невозможно, "
+                "так и скажи — я не буду считать прогноз подтверждённым."
+            )
+            question_id = uuid.uuid4().hex
+            questions[question_key] = {
+                "question_id": question_id,
+                "pattern_key": question_key,
+                "signature": question_key + ":" + str(task.get("due_at") or ""),
+                "text": question,
+                "status": "pending",
+                "delivered": True,
+                "created_at": time.time(),
+                "delivered_at": time.time(),
+                "responses": [],
+                "origin": "prediction_followup",
+                "task_key": str(task_key),
+                "evidence": dict(task),
+            }
+            task["status"] = "questioned"
+            task["question_id"] = question_id
+            task["questioned_at"] = time.time()
+            self._persist()
+            return question
         return ""
 
     def pending_self_history_question(self) -> Optional[dict]:
@@ -871,6 +914,18 @@ class SelfModel:
                 })
                 item["status"] = "answered_pending_reflection"
                 item["answered_at"] = time.time()
+                if item.get("origin") == "prediction_followup":
+                    task_key = str(item.get("task_key") or "")
+                    task = self._data.setdefault("sleep_tasks", {}).get(task_key)
+                    if task is not None:
+                        task["status"] = "reported_outcome_pending_assessment"
+                        task["reported_outcome"] = {
+                            "text": answer[:3000],
+                            "discourse_relation": discourse_relation or {},
+                            "source": "direct_dialogue",
+                            "received_at": time.time(),
+                            "truth_assessed": False,
+                        }
                 self._persist()
                 return True
         return False
