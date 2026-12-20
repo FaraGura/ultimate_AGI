@@ -1105,12 +1105,58 @@ class Mind:
                         plan.update(applied)
                         if self.current is not None:
                             self.current.decision.update(applied)
-                        if tentative:
-                            return (
-                                f"Похоже, ты отвечаешь на мой вопрос: "
-                                f"«{answer_text}». Я правильно поняла?"
+                        incoming = plan.get("incoming_discourse") or {}
+                        answer_kind = incoming.get("answer_kind")
+                        state_value = ""
+                        if answer_kind == "personal_state":
+                            # Краткий ответ часто эллиптичен: его смысл находится
+                            # в сказуемом или именной части, а не в полной фразе.
+                            # Беру только распознанный смысловой носитель.
+                            state_value = str(
+                                getattr(frame, "pred_word", "")
+                                or getattr(frame, "pred", "")
+                                or ""
+                            ).strip()
+                            if not state_value:
+                                properties = getattr(frame, "nominal_properties", []) or []
+                                if properties:
+                                    state_value = str(properties[0][0] or "").strip()
+                            if not state_value:
+                                nominal = getattr(frame, "nominal", None)
+                                state_value = str(
+                                    getattr(nominal, "lemma", "") or ""
+                                ).strip() if nominal is not None else ""
+
+                        if state_value:
+                            applied["response_act"] = (
+                                "tentatively_paraphrase_personal_state"
+                                if tentative else "paraphrase_personal_state"
                             )
-                        return f"Поняла, ты отвечаешь: «{answer_text}»."
+                            plan.update(applied)
+                            if self.current is not None:
+                                self.current.decision.update(applied)
+                            if tentative:
+                                return (
+                                    f"Похоже, ты описываешь своё состояние как "
+                                    f"«{state_value}». Я правильно поняла?"
+                                )
+                            return (
+                                f"Поняла: ты описываешь своё состояние как "
+                                f"«{state_value}»."
+                            )
+
+                        # Если парсер не выделил смысловой носитель, не выдаю
+                        # дословный повтор за понимание. Сохраняю связь как
+                        # предположение и уточняю только недостающий смысл.
+                        applied["response_act"] = "clarify_unrealized_short_answer"
+                        plan.update(applied)
+                        if self.current is not None:
+                            self.current.decision.update(applied)
+                        return (
+                            "Похоже, ты отвечаешь на мой вопрос о себе, "
+                            "но я пока не уловила, что именно ты хотел передать. "
+                            "Можешь пояснить?"
+                        )
                 return reply
             from speech.utterance_plan import realize_dialogue_statement
             statement = realize_dialogue_statement(
