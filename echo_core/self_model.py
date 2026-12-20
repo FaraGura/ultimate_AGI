@@ -767,6 +767,75 @@ class SelfModel:
             }
             self._persist()
             return question
+        # Temporal and causal candidates also deserve active examination.
+        # They remain questions until independent evidence resolves them.
+        candidate_groups = (
+            ("temporal", self._data.get("temporal_reflections", {})),
+            ("causal", self._data.get("causal_reflections", {})),
+        )
+        for kind, candidates in candidate_groups:
+            ordered = sorted(
+                candidates.items(),
+                key=lambda pair: float(pair[1].get("timestamp") or 0.0),
+                reverse=True,
+            )
+            for key, candidate in ordered:
+                if candidate.get("status") != "candidate":
+                    continue
+                question_key = kind + "::" + str(key)
+                signature = str(candidate.get("signature") or key)
+                existing = questions.get(question_key)
+                if existing and existing.get("signature") == signature:
+                    continue
+                if kind == "temporal":
+                    subject = str(candidate.get("subject") or "объект")
+                    predicate = str(candidate.get("predicate") or "свойство")
+                    earlier = str(candidate.get("earlier_value") or "неизвестно")
+                    later = str(candidate.get("later_value") or "неизвестно")
+                    relation = candidate.get("relation")
+                    if relation == "conflict_candidate":
+                        question = (
+                            f"Я нашла несовместимые свидетельства о том, что «{subject}» "
+                            f"имеет свойство «{predicate}»: встречаются значения "
+                            f"«{earlier}» и «{later}» для пересекающегося времени. "
+                            "Это может быть реальным противоречием, разными условиями "
+                            "наблюдения или ошибкой источника. Что мне следует проверить?"
+                        )
+                    else:
+                        question = (
+                            f"В моей временной истории свойство «{predicate}» объекта "
+                            f"«{subject}» встречается сначала как «{earlier}», "
+                            f"а позднее как «{later}». Возможно, состояние изменилось. "
+                            "Какие обстоятельства или промежуточные события могли бы "
+                            "объяснить переход? Пока я не считаю это установленной причиной."
+                        )
+                else:
+                    cause = str(candidate.get("cause") or "неизвестная причина")
+                    effect = str(candidate.get("effect") or "наблюдаемое состояние")
+                    missing = candidate.get("missing_context") or []
+                    missing_text = ", ".join(str(value) for value in missing[:3])
+                    question = (
+                        f"Я сопоставила наблюдение с изученной ранее связью: "
+                        f"«{cause}» может вызывать «{effect}». "
+                        "Совпадение ещё не доказывает, что именно эта причина сработала "
+                        "в данном случае. Какие условия, альтернативные причины или "
+                        f"недостающие сведения мне стоит проверить? {missing_text}"
+                    )
+                questions[question_key] = {
+                    "question_id": uuid.uuid4().hex,
+                    "pattern_key": question_key,
+                    "signature": signature,
+                    "text": question,
+                    "status": "pending",
+                    "delivered": True,
+                    "created_at": time.time(),
+                    "delivered_at": time.time(),
+                    "responses": [],
+                    "origin": kind + "_reflection",
+                    "evidence": dict(candidate),
+                }
+                self._persist()
+                return question
         return ""
 
     def pending_self_history_question(self) -> Optional[dict]:
