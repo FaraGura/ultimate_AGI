@@ -1117,15 +1117,19 @@ class Mind:
                                 or getattr(frame, "pred", "")
                                 or ""
                             ).strip()
+                            state_negated = bool(getattr(frame, "neg", False))
                             if not state_value:
                                 properties = getattr(frame, "nominal_properties", []) or []
                                 if properties:
                                     state_value = str(properties[0][0] or "").strip()
+                                    state_negated = bool(properties[0][1])
                             if not state_value:
                                 nominal = getattr(frame, "nominal", None)
                                 state_value = str(
                                     getattr(nominal, "lemma", "") or ""
                                 ).strip() if nominal is not None else ""
+                            if state_value and state_negated:
+                                state_value = "не " + state_value
 
                         if state_value:
                             applied["response_act"] = (
