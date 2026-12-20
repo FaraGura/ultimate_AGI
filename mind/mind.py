@@ -179,6 +179,18 @@ class Mind:
                 "answer_polarity": incoming.get("answer_polarity"),
                 "question_negated": bool(incoming.get("question_negated", False)),
             }
+        discourse_event = getattr(frame, "discourse_event", None)
+        discourse_place = getattr(frame, "discourse_place", None)
+        if isinstance(discourse_event, dict):
+            plan["discourse_context"] = {
+                "kind": "event_reference",
+                "text": str(discourse_event.get("text") or "")[:400],
+                "predicate": str(discourse_event.get("predicate") or ""),
+                "age": max(0, getattr(self.u, "_dialogue_turn", 0) - int(discourse_event.get("turn", 0))),
+            }
+        if discourse_place is not None:
+            plan.setdefault("discourse_context", {})
+            plan["discourse_context"]["place"] = str(getattr(discourse_place, "lemma", "") or "")
         self.response_plan = plan
         if self.current is not None:
             self.current.decision.setdefault("clause_response_plans", []).append({
@@ -916,6 +928,30 @@ class Mind:
                     return response
             except Exception as exc:
                 self.core.logger.debug(f"[Разум] выражение нового вывода: {exc}")
+        # Если «так» отсылает к недавнему событию, не подменяю им текущую
+        # пропозицию. Сначала проверяю, что контекст действительно восстановлен,
+        # затем задаю уточнение, позволяющее собеседнику подтвердить или отвергнуть связь.
+        event_context = plan.get("discourse_context") or {}
+        if ("так" in [w.casefold() for w in self._words(source_text)]
+                and event_context.get("kind") == "event_reference"
+                and event_context.get("text")
+                and strategy in ("continue", "ask", "acknowledge")):
+            prior = str(event_context["text"]).strip().rstrip(".!?")
+            if prior:
+                response = (
+                    f"Ты отсылаешь словом «так» к ситуации «{prior}», "
+                    "или имеешь в виду другой способ?"
+                )
+                applied = {
+                    "applied_strategy": strategy,
+                    "response_act": "clarify_event_reference",
+                    "discourse_context": dict(event_context),
+                }
+                plan.update(applied)
+                if self.current is not None:
+                    self.current.decision.update(applied)
+                return response
+
         # Стратегия любопытства может породить вопрос и после содержательного ответа пользователя, а не только вместо…
         if (not is_generic_ack and strategy != "ask") or u is None:
             return reply
