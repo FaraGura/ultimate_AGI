@@ -974,12 +974,31 @@ class Deliberation:
         # появления нового контекста. Это оценка согласованности с памятью,
         # а не признание сказанного истинным или ложным.
         if previous_echo_frame is not None and u is not None:
+            previous_echo_at = getattr(u, "_last_echo_timestamp", None)
+            elapsed_since_previous_echo = None
+            try:
+                if previous_echo_at is not None:
+                    elapsed_since_previous_echo = max(0.0, time.time() - float(previous_echo_at))
+            except (TypeError, ValueError):
+                previous_echo_at = None
+            temporal_frame = {
+                "tense": str(getattr(previous_echo_frame, "tense", "") or ""),
+                "explicit_time": str(getattr(previous_echo_frame, "time", "") or ""),
+                "mood": str(getattr(previous_echo_frame, "mood", "") or ""),
+                "conditional": bool(getattr(previous_echo_frame, "mood", "") == "conditional"),
+                "elapsed_since_utterance_seconds": (
+                    round(elapsed_since_previous_echo, 2)
+                    if elapsed_since_previous_echo is not None else None
+                ),
+                "timestamp_scope": "time_of_last_echo_turn_in_current_process",
+            }
             self_review = {
                 "speaker": "echo",
                 "utterance": previous_echo_text[:500],
                 "status": "reviewed",
                 "propositions": [],
                 "is_truth_certificate": False,
+                "utterance_context": temporal_frame,
             }
             try:
                 own_props = u.sem.props(previous_echo_frame) or []
@@ -1052,6 +1071,7 @@ class Deliberation:
                         "relation": relation,
                         "target": target,
                         "negated": negated,
+                        "proposition_time": str(getattr(prop, "time", "") or ""),
                         "assessment": assessment,
                         "memory_path": list(path or []),
                         "memory_is_inferred": bool(inferred),
@@ -1059,7 +1079,11 @@ class Deliberation:
                         "comparison_limits": {
                             "meaning": "compared_by_normalized_subject_relation_target_only",
                             "scope_and_conditions": "not_encoded_in_current_proposition",
-                            "time": "memory_timestamps_available_when_journaled_but_previous_utterance_timestamp_unavailable",
+                            "time": (
+                                "elapsed_since_previous_echo_turn_available"
+                                if elapsed_since_previous_echo is not None
+                                else "previous_utterance_timestamp_unavailable"
+                            ),
                         },
                         "possible_difference_signals": {
                             "multiple_learning_methods": len(methods) > 1,
