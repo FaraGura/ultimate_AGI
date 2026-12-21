@@ -1003,6 +1003,25 @@ class Deliberation:
                         assessment = "consistent_with_current_memory"
                     else:
                         assessment = "contradicted_by_current_memory"
+                    evidence_records = []
+                    try:
+                        for fact in (self.aw.facts(subject) or []):
+                            fact_relation = str(fact.get("relation") or "").upper()
+                            fact_target = normalize(fact.get("target") or "")
+                            fact_negative = fact_relation.startswith("NOT_")
+                            base_relation = fact_relation[4:] if fact_negative else fact_relation
+                            if base_relation != relation or fact_target != target:
+                                continue
+                            evidence_records.append({
+                                "source": str(fact.get("source") or ""),
+                                "provenance": str(fact.get("provenance") or ""),
+                                "confidence": round(max(0.0, min(1.0, float(fact.get("confidence", 0.0)))), 3),
+                                "polarity": "negative" if fact_negative else "positive",
+                            })
+                            if len(evidence_records) >= 6:
+                                break
+                    except Exception:
+                        evidence_records = []
                     self_review["propositions"].append({
                         "subject": subject,
                         "relation": relation,
@@ -1011,6 +1030,7 @@ class Deliberation:
                         "assessment": assessment,
                         "memory_path": list(path or []),
                         "memory_is_inferred": bool(inferred),
+                        "evidence_records": evidence_records,
                         "requires_reconsideration": assessment in {
                             "contradicted_by_current_memory",
                             "conflicting_memory_evidence",
