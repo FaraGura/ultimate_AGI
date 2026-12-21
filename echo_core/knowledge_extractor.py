@@ -64,6 +64,15 @@ class KnowledgeExtractor:
         facts = self.extract_all(text)
         return facts[0] if facts else None
 
+    def _strip_leading_preposition(self, text: str) -> str:
+        morph = self._get_morph()
+        if not morph:
+            return text
+        parts = text.split(maxsplit=1)
+        if len(parts) == 2 and "PREP" in morph.parse(parts[0])[0].tag:
+            return parts[1]
+        return text
+
     def _classify_list_item(self, content: str) -> tuple[str, str]:
         text = content.strip().rstrip(".,!?;:")
         if not text:
@@ -109,9 +118,9 @@ class KnowledgeExtractor:
         elif lemma in function_predicates:
             relation, object_text = "CAN_DO", positive_text
         elif lemma in location_predicates:
-            relation, object_text = "LOCATED_IN", remainder or positive_text
+            relation, object_text = "LOCATED_IN", self._strip_leading_preposition(remainder or positive_text)
         elif lemma in cause_predicates:
-            relation, object_text = "CAUSES", remainder or positive_text
+            relation, object_text = "CAUSES", self._strip_leading_preposition(remainder or positive_text)
         else:
             grammemes = best.tag.grammemes
             if {"ADJF", "ADJS", "PRTF", "PRTS"} & grammemes:
@@ -469,9 +478,9 @@ class KnowledgeExtractor:
             parse = morph.parse(rest_words[0])[0]
             lemma = parse.normal_form
             if lemma in {"находиться", "лежать", "располагаться"} and len(rest_words) > 1:
-                relation, obj = "NOT_LOCATED_IN", " ".join(w.lower() for w in rest_words[1:])
+                relation, obj = "NOT_LOCATED_IN", self._strip_leading_preposition(" ".join(w.lower() for w in rest_words[1:]))
             elif lemma in {"вызывать", "приводить"} and len(rest_words) > 1:
-                relation, obj = "NOT_CAUSES", " ".join(w.lower() for w in rest_words[1:])
+                relation, obj = "NOT_CAUSES", self._strip_leading_preposition(" ".join(w.lower() for w in rest_words[1:]))
             else:
                 action = self._verb_to_action(rest_words)
                 if action:
