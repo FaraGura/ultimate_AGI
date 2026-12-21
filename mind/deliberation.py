@@ -1012,16 +1012,41 @@ class Deliberation:
                             base_relation = fact_relation[4:] if fact_negative else fact_relation
                             if base_relation != relation or fact_target != target:
                                 continue
-                            evidence_records.append({
+                            record = {
                                 "source": str(fact.get("source") or ""),
                                 "provenance": str(fact.get("provenance") or ""),
                                 "confidence": round(max(0.0, min(1.0, float(fact.get("confidence", 0.0)))), 3),
                                 "polarity": "negative" if fact_negative else "positive",
-                            })
+                                "method": None,
+                                "source_text": "",
+                                "learned_at": None,
+                                "last_updated_at": None,
+                            }
+                            try:
+                                journal_rows = self.db.fetchall(
+                                    "SELECT method, source_text, created, updated FROM learning_journal "
+                                    "WHERE subject=? AND relation=? AND object=? "
+                                    "AND status IN ('active','confirmed') ORDER BY created DESC LIMIT 3",
+                                    (normalize(fact.get("source") or ""), fact_relation, fact_target),
+                                )
+                                if journal_rows:
+                                    method, source_text, created, updated = journal_rows[0]
+                                    record.update({
+                                        "method": str(method or ""),
+                                        "source_text": str(source_text or "")[:300],
+                                        "learned_at": float(created) if created is not None else None,
+                                        "last_updated_at": float(updated) if updated is not None else None,
+                                    })
+                            except Exception:
+                                pass
+                            evidence_records.append(record)
                             if len(evidence_records) >= 6:
                                 break
                     except Exception:
                         evidence_records = []
+                    methods = sorted({item["method"] for item in evidence_records if item.get("method")})
+                    sources = sorted({item["source"] for item in evidence_records if item.get("source")})
+                    provenances = sorted({item["provenance"] for item in evidence_records if item.get("provenance")})
                     self_review["propositions"].append({
                         "subject": subject,
                         "relation": relation,
@@ -1031,6 +1056,20 @@ class Deliberation:
                         "memory_path": list(path or []),
                         "memory_is_inferred": bool(inferred),
                         "evidence_records": evidence_records,
+                        "comparison_limits": {
+                            "meaning": "compared_by_normalized_subject_relation_target_only",
+                            "scope_and_conditions": "not_encoded_in_current_proposition",
+                            "time": "memory_timestamps_available_when_journaled_but_previous_utterance_timestamp_unavailable",
+                        },
+                        "possible_difference_signals": {
+                            "multiple_learning_methods": len(methods) > 1,
+                            "multiple_sources": len(sources) > 1,
+                            "multiple_provenances": len(provenances) > 1,
+                            "learning_methods": methods,
+                            "sources": sources,
+                            "provenances": provenances,
+                        },
+                        "cause_of_disagreement": "undetermined",
                         "requires_reconsideration": assessment in {
                             "contradicted_by_current_memory",
                             "conflicting_memory_evidence",
