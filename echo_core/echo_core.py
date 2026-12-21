@@ -1113,10 +1113,24 @@ class EchoCore:
                         # Резервный фрагмент — отдельная смысловая часть.
                         # Не используем для него план последней части,
                         # обработанной Understanding: он может относиться к другой мысли.
-                        mind.prepare_clause_response(response_frame, fallback_text)
-                        fallback_response = mind.shape_learning_reply(
-                            response_frame, fallback_text, fallback_response
-                        )
+                        has_semantic_structure = any((
+                            getattr(response_frame, "pred", None),
+                            getattr(response_frame, "xcomp", None),
+                            getattr(response_frame, "nominal", None),
+                            getattr(response_frame, "nominal_properties", None),
+                            getattr(response_frame, "adjuncts", None),
+                            getattr(response_frame, "adj", None),
+                            getattr(response_frame, "wh", None),
+                            getattr(response_frame, "act", None) in ("question", "command"),
+                        ))
+                        # Пустой Frame не даёт оснований строить мысль за пользователя.
+                        # В таком случае оставляем ответ резервного ядра и честную
+                        # морфологическую просьбу уточнить реплику.
+                        if has_semantic_structure:
+                            mind.prepare_clause_response(response_frame, fallback_text)
+                            fallback_response = mind.shape_learning_reply(
+                                response_frame, fallback_text, fallback_response
+                            )
                     except Exception as e:
                         self.logger.debug(f"[Разум] выражение мысли в ответе: {e}")
                 try:
