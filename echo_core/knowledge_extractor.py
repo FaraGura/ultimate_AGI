@@ -236,6 +236,8 @@ class KnowledgeExtractor:
             negative = self._extract_negation(statement)
             if negative:
                 facts.append(negative)
+                current_subject = negative["subject"]
+                list_section = True
                 continue
 
             definition = self._definition_from_line(stripped)
