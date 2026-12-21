@@ -200,6 +200,7 @@ class KnowledgeExtractor:
 
         facts: List[Dict[str, Any]] = []
         current_subject = None
+        current_heading_level = None
         list_section = True
         accepted_sections = {
             "свойства", "свойство", "функции", "действия",
@@ -237,12 +238,14 @@ class KnowledgeExtractor:
             if negative:
                 facts.append(negative)
                 current_subject = negative["subject"]
+                current_heading_level = None
                 list_section = True
                 continue
 
             definition = self._definition_from_line(stripped)
             if definition:
                 current_subject = definition["subject"]
+                current_heading_level = None
                 facts.append({**definition, "confidence": 0.6})
                 list_section = True
                 continue
@@ -251,18 +254,34 @@ class KnowledgeExtractor:
                 list_section = False
                 continue
 
-            heading = re.match(r"^#{1,6}\s*(.+?)\s*#*$", stripped)
-            section_text = heading.group(1).strip() if heading else stripped
+            heading = re.match(r"^(#{1,6})\s*(.+?)\s*#*$", stripped)
+            section_text = heading.group(2).strip() if heading else stripped
             section_text = section_text.strip("*_ ").rstrip(":").strip().lower()
             is_label = section_text in known_sections or (
                 stripped.endswith(":")
                 and not re.match(r"^(?:[*+-]|\d+[.)])\s+", stripped)
             )
-            if heading and section_text not in known_sections and self._is_concept_subject(section_text):
-                current_subject = section_text
-                list_section = True
+            if heading:
+                heading_level = len(heading.group(1))
+                starts_concept = (
+                    current_subject is None
+                    or (
+                        current_heading_level is not None
+                        and heading_level <= current_heading_level
+                    )
+                )
+                if (
+                    starts_concept
+                    and section_text not in known_sections
+                    and self._is_concept_subject(section_text)
+                ):
+                    current_subject = section_text
+                    current_heading_level = heading_level
+                    list_section = True
+                else:
+                    list_section = section_text in accepted_sections
                 continue
-            if heading or is_label:
+            if is_label:
                 list_section = section_text in accepted_sections
                 continue
 
