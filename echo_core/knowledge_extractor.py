@@ -506,7 +506,12 @@ class KnowledgeExtractor:
             return None
         subject = m.group("s").strip()
         rest_words = self._words(m.group("rest"))
-        if not rest_words or len(subject.split()) > 3 or subject.lower() in self.SUBJECT_STOP_WORDS:
+        if (
+            not rest_words
+            or len(subject.split()) > 3
+            or subject.lower() in self.SUBJECT_STOP_WORDS
+            or not self._is_concept_subject(subject)
+        ):
             return None
         first = rest_words[0].lower()
         morph = self._get_morph()
