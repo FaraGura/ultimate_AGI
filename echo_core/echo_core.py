@@ -1171,12 +1171,21 @@ class EchoCore:
         return response
 
     def _append_unknown_word_question(self, user_text: str, response: str, word: str) -> str:
-        """Не прерывает обычный ответ автоматическим переходом в режим обучения.
+        """Сохраняет обычный ответ и отдельно предлагает объяснить новое слово."""
+        concept = self._canonical_concept(word)
+        if not concept:
+            return response
 
-        Неизвестная лексика остаётся кандидатом для фонального анализа;
-        уточнение допустимо только если без него невозможно ответить.
-        """
-        return response
+        pending = self.dialogue_controller.pending_teach
+        if pending.is_active() or self._is_known_word(concept):
+            return response
+
+        # Вопрос не заменяет ответ и не переводит весь диалог в режим урока.
+        # Следующая реплика принимается как объяснение только при смысловом
+        # совпадении с этим понятием; вопрос или другая тема снимают ожидание.
+        pending.start_teaching(concept)
+        prompt = f"Кстати, я пока не знаю, что означает «{concept}». Объяснишь?"
+        return f"{response.rstrip()} {prompt}".strip() if response else prompt
 
     def _safe_post(self, text: str, response: str):
         try:
