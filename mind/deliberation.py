@@ -1283,6 +1283,42 @@ class Deliberation:
                 ensure_ascii=False, sort_keys=True, separators=(",", ":"),
             )
 
+        def scope_relation(left_signature, right_signature):
+            """Return only relations proven by parsed structure; otherwise unknown."""
+            if not left_signature or not right_signature:
+                return "unknown"
+            if left_signature == right_signature:
+                return "exact_match"
+            try:
+                left = json.loads(left_signature)
+                right = json.loads(right_signature)
+                def polarity(value, path=()):
+                    out = []
+                    if isinstance(value, dict):
+                        for key, item in sorted(value.items()):
+                            if key == "negated" and isinstance(item, bool):
+                                out.append((path + (key,), item))
+                            else:
+                                out.extend(polarity(item, path + (key,)))
+                    elif isinstance(value, list):
+                        for index, item in enumerate(value):
+                            out.extend(polarity(item, path + (index,)))
+                    return out
+                def shape(value):
+                    if isinstance(value, dict):
+                        return {key: shape(item) for key, item in value.items() if key != "negated"}
+                    if isinstance(value, list):
+                        return [shape(item) for item in value]
+                    return value
+                lp, rp = polarity(left), polarity(right)
+                if lp and rp and shape(left) == shape(right):
+                    if [x[0] for x in lp] == [x[0] for x in rp] and any(x[1] != y[1] for x, y in zip(lp, rp)):
+                        return "explicit_polarity_conflict"
+            except Exception:
+                pass
+            return "unknown"
+
+        scope_relation_observations = []
         try:
             current_scope_signature = scope_signature(frame)
         except Exception:
@@ -1313,6 +1349,7 @@ class Deliberation:
                         remembered_signature = scope_signature(remembered_frame)
                         if remembered_signature is not None:
                             parsed_signatures.append(remembered_signature)
+                            scope_relation_observations.append({"relation": scope_relation(current_scope_signature, remembered_signature), "source_text": source_text[:300]})
                 except Exception:
                     continue
             if parsed_signatures:
@@ -1329,6 +1366,9 @@ class Deliberation:
             "safe_for_unqualified_memory": comparison_safe,
             "constraints": list(dict.fromkeys(comparison_constraints)),
             "matching_rule": "exact_structural_scope_match",
+            "observed_relations": scope_relation_observations[:12],
+            "supported_relations": ["exact_match", "explicit_polarity_conflict", "unknown"],
+            "not_yet_supported": ["partial_overlap", "subset", "numeric_or_temporal_interval_disjointness"],
         }
         if not comparison_safe:
             result["limitations"].append(
