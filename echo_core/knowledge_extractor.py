@@ -96,8 +96,8 @@ class KnowledgeExtractor:
 
     def _definition_from_line(self, line: str) -> Optional[Dict[str, str]]:
         """Extract one explicit definition without crossing a Markdown line."""
-        candidate = line.strip()
-        if not candidate or candidate.startswith("#"):
+        candidate = re.sub(r"^#{1,6}\s*", "", line.strip()).strip()
+        if not candidate:
             return None
 
         section_labels = {
@@ -136,68 +136,72 @@ class KnowledgeExtractor:
         if negative:
             return [negative]
 
-        # Parse structure line by line. Headings are presentation metadata;
-        # definitions and list items are independent content units.
-        definition = None
-        definition_index = -1
-        for index, line in enumerate(lines):
-            definition = self._definition_from_line(line)
-            if definition:
-                definition_index = index
-                break
-
         facts: List[Dict[str, Any]] = []
-        if definition:
-            main_subject = definition["subject"]
-            facts.append({**definition, "confidence": 0.6})
+        current_subject = None
+        list_section = True
+        accepted_sections = {
+            "свойства", "свойство", "функции", "действия",
+            "характеристики", "особенности", "что умеет", "что может",
+        }
+        known_sections = accepted_sections | {
+            "дополнительно", "описание", "примечание", "определение",
+            "применение", "использование", "пример", "примеры",
+        }
 
-            list_section = True
-            accepted_sections = {
-                "свойства", "свойство", "функции", "действия",
-                "характеристики", "особенности", "что умеет", "что может",
-            }
-            known_sections = accepted_sections | {
-                "дополнительно", "описание", "примечание", "определение",
-                "применение", "использование", "пример", "примеры",
-            }
-            for line in lines[definition_index + 1:]:
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                if re.match(r"^(?:\*{3,}|_{3,}|-{3,})$", stripped):
-                    list_section = False
-                    continue
+        # Stream through the document: each explicit definition starts a new
+        # concept block; following list items belong to that concept until a
+        # new section or ordinary prose closes the list.
+        for line in lines:
+            stripped = line.strip()
+            if not stripped:
+                continue
 
-                heading = re.match(r"^#{1,6}\s*(.+?)\s*#*$", stripped)
-                section_text = heading.group(1).strip() if heading else stripped
-                section_text = section_text.strip("*_ ").rstrip(":").strip().lower()
-                if heading or section_text in known_sections or (
-                    stripped.endswith(":") and not re.match(r"^(?:[*+-]|\d+[.)])\s+", stripped)
-                ):
-                    list_section = section_text in accepted_sections
-                    continue
-                if not list_section:
-                    continue
+            definition = self._definition_from_line(stripped)
+            if definition:
+                current_subject = definition["subject"]
+                facts.append({**definition, "confidence": 0.6})
+                list_section = True
+                continue
 
-                # Accept unordered and ordered list items, but never split
-                # ordinary prose into fragments.
-                item_match = re.match(r"^(?:[*+-]|\d+[.)])\s+(.+)$", stripped)
-                if not item_match:
-                    continue
-                content = item_match.group(1).strip()
-                if not content:
-                    continue
+            if re.match(r"^(?:\*{3,}|_{3,}|-{3,})$", stripped):
+                list_section = False
+                continue
 
-                relation, object_text = self._classify_list_item(content)
-                object_text = object_text.strip().rstrip(".,!?;:")
-                if relation and object_text:
-                    facts.append({
-                        "subject": main_subject,
-                        "relation": relation,
-                        "object": object_text,
-                        "type": "list_item",
-                        "confidence": 0.5,
-                    })
+            heading = re.match(r"^#{1,6}\s*(.+?)\s*#*$", stripped)
+            section_text = heading.group(1).strip() if heading else stripped
+            section_text = section_text.strip("*_ ").rstrip(":").strip().lower()
+            is_label = section_text in known_sections or (
+                stripped.endswith(":")
+                and not re.match(r"^(?:[*+-]|\d+[.)])\s+", stripped)
+            )
+            if heading or is_label:
+                list_section = section_text in accepted_sections
+                continue
+
+            if not current_subject or not list_section:
+                continue
+
+            # Only explicit Markdown list items are facts. Free prose is not
+            # silently converted into a property of the current concept.
+            item_match = re.match(r"^(?:[*+-]|\d+[.)])\s+(.+)$", stripped)
+            if not item_match:
+                list_section = False
+                continue
+
+            content = item_match.group(1).strip()
+            if not content:
+                continue
+
+            relation, object_text = self._classify_list_item(content)
+            object_text = object_text.strip().rstrip(".,!?;:")
+            if relation and object_text:
+                facts.append({
+                    "subject": current_subject,
+                    "relation": relation,
+                    "object": object_text,
+                    "type": "list_item",
+                    "confidence": 0.5,
+                })
 
         if not facts:
             adj_fact = self._extract_adjective_property(text)
