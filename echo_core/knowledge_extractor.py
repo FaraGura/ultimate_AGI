@@ -334,8 +334,8 @@ class KnowledgeExtractor:
                     "type": "list_item",
                     "confidence": 0.5,
                 })
-                last_list_indent = indent
-                last_list_item_is_section = False
+            last_list_indent = indent
+            last_list_item_is_section = False
 
         if not facts:
             adj_fact = self._extract_adjective_property(text)
