@@ -1370,8 +1370,9 @@ class EchoCore:
             self._remember_episode(user_text, response, frame, act)
             return response
 
-        # Фрейм событий не является условием обучения: определения и свойства
-        # часто не содержат действия, но всё равно имеют ясную структуру знания.
+        # Извлечение знания не должно подменять собой разговор.
+        # Сохраняем понятные утверждения, но продолжаем обычную маршрутизацию
+        # ответа: одна реплика может одновременно сообщать факт и развивать диалог.
         if (not user_text.strip().endswith("?")
             and act not in ("QUESTION", "REFLECTION")):
             saved = []
@@ -1381,23 +1382,15 @@ class EchoCore:
                 if fact:
                     saved.append(fact)
             if saved:
-                negatives = [f for f in saved if f["relation"].startswith("NOT_")]
                 positives = [f for f in saved if not f["relation"].startswith("NOT_")]
-                parts = []
                 if positives:
                     self._last_statement = dict(positives[0])
-                    # Знание сохраняется в фоне.
-                    for f in positives:
-                        note = self.awareness.contradiction_note(f)
-                        if note:
-                            parts.append(note.strip())
-                for f in negatives:
-                    if f.get("corrected"):
-                        parts.append(f"Поняла: {self._fact_to_text(f)}. Я поправила прежнее представление.")
-                response = "[DUL] " + (" ".join(parts) if parts else "Поняла.")
-                self._note("learning")
-                self._remember_episode(user_text, response, frame, "TEACHING")
-                return response
+                    for fact in positives:
+                        self.awareness.contradiction_note(fact)
+                self._note(
+                    "learning",
+                    detail=f"Извлечено и сохранено утверждений: {len(saved)}",
+                )
 
         identity_markers = ["зовут", "имя", "кто ты", "ты кто", "твоё имя", "твое имя",
                             "как тебя", "ты кто такая", "кто ты такой", "представься", "назови себя"]
