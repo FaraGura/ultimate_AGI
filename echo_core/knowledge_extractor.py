@@ -89,11 +89,13 @@ class KnowledgeExtractor:
         # not an action the subject is capable of performing.
         property_predicates = {
             "иметь", "обладать", "состоять", "являться",
-            "характеризоваться",
+            "характеризоваться", "содержать",
         }
         function_predicates = {
             "служить", "использоваться", "предназначаться", "предназначить",
         }
+        location_predicates = {"находиться", "лежать", "располагаться"}
+        cause_predicates = {"вызывать", "приводить"}
         capability_predicates = {"мочь", "уметь", "способный", "можно"}
 
         if lemma in capability_predicates:
@@ -104,6 +106,10 @@ class KnowledgeExtractor:
             object_text = remainder if negative and remainder else positive_text
         elif lemma in function_predicates:
             relation, object_text = "CAN_DO", positive_text
+        elif lemma in location_predicates:
+            relation, object_text = "LOCATED_IN", positive_text
+        elif lemma in cause_predicates:
+            relation, object_text = "CAUSES", positive_text
         else:
             grammemes = best.tag.grammemes
             if {"ADJF", "ADJS", "PRTF", "PRTS"} & grammemes:
@@ -114,6 +120,9 @@ class KnowledgeExtractor:
                 relation, object_text = "CAN_DO", positive_text
             else:
                 return "", ""
+
+        if negative and relation not in {"IS_A", "HAS_PROPERTY", "CAN_DO"}:
+            return "", ""
 
         if negative:
             relation = {
