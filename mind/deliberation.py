@@ -1200,6 +1200,46 @@ class Deliberation:
         if frame is None or u is None:
             result["limitations"].append("semantic_frame_unavailable")
             return result
+        comparison_constraints = []
+        try:
+            expression = u.sem.operator_expression(frame)
+            subclauses = expression.get("subclauses", {})
+            if getattr(frame, "mood", "indicative") == "conditional":
+                comparison_constraints.append("conditional_scope")
+            if isinstance(subclauses, dict) and subclauses:
+                comparison_constraints.extend(
+                    "clause_scope:" + str(role) for role in subclauses
+                )
+            operators = expression.get("modality", [])
+            if operators:
+                comparison_constraints.extend(
+                    "operator_scope:" + str(item.get("kind") or "unknown")
+                    for item in operators if isinstance(item, dict)
+                )
+            if expression.get("operator_scope"):
+                comparison_constraints.append("negation_scope")
+            if not expression.get("scope_complete", True):
+                comparison_constraints.append("incomplete_operator_scope")
+            if getattr(frame, "time", None):
+                comparison_constraints.append("explicit_time_scope")
+            if any(
+                role in ("time", "temporal", "duration", "frequency")
+                for role, _prep, _anchor, _target
+                in (getattr(frame, "adjuncts", []) or [])
+            ):
+                comparison_constraints.append("temporal_adjunct_scope")
+        except Exception:
+            expression = {}
+            comparison_constraints.append("semantic_scope_unavailable")
+        comparison_safe = not comparison_constraints
+        result["comparison_scope"] = {
+            "safe_for_unqualified_memory": comparison_safe,
+            "constraints": list(dict.fromkeys(comparison_constraints)),
+        }
+        if not comparison_safe:
+            result["limitations"].append(
+                "memory_comparison_deferred_until_scope_can_be_matched"
+            )
         if strategy not in ("continue", "align", "answer", "acknowledge", "ask", "disagree"):
             result["limitations"].append("strategy_does_not_call_for_contentful_continuation")
             return result
@@ -1225,7 +1265,7 @@ class Deliberation:
             # Свобода позиции требует не только права согласиться, но и
             # способности заметить уже известное противоречие. Сверяем
             # утверждение с памятью, не переписывая ни память, ни слова человека.
-            if target and hasattr(self.aw, "judge"):
+            if comparison_safe and target and hasattr(self.aw, "judge"):
                 try:
                     known, path, inferred = self.aw.judge(
                         subject, relation, target
@@ -1354,80 +1394,146 @@ class Deliberation:
         # участнику и отношению. Различие может объясняться условиями, поэтому
         # оно создаёт вопрос для проверки, а не автоматическое опровержение.
         inquiry_candidates = []
-        for proposition in result["propositions"]:
-            subject = normalize(proposition.get("subject", ""))
-            relation = str(proposition.get("relation", "") or "").upper()
-            target = normalize(proposition.get("target", ""))
-            if not subject or not relation or not target:
-                continue
-            current_polarity = not bool(proposition.get("negated", False))
-            for evidence in result["memory_links"]:
-                if evidence.get("kind") != "attention_graph_fact":
+        if comparison_safe:
+            for proposition in result["propositions"]:
+                subject = normalize(proposition.get("subject", ""))
+                relation = str(proposition.get("relation", "") or "").upper()
+                target = normalize(proposition.get("target", ""))
+                if not subject or not relation or not target:
                     continue
-                if normalize(evidence.get("subject", "")) != subject:
-                    continue
-                evidence_relation = str(evidence.get("relation", "") or "").upper()
-                evidence_polarity = not evidence_relation.startswith("NOT_")
-                base_relation = evidence_relation[4:] if not evidence_polarity else evidence_relation
-                if base_relation != relation:
-                    continue
-                evidence_target = normalize(evidence.get("target", ""))
-                if not evidence_target:
-                    continue
-                differs = (
-                    evidence_target != target
-                    or evidence_polarity != current_polarity
-                )
-                if not differs:
+                current_polarity = not bool(proposition.get("negated", False))
+                for evidence in result["memory_links"]:
+                    if evidence.get("kind") != "attention_graph_fact":
+                        continue
+                    if normalize(evidence.get("subject", "")) != subject:
+                        continue
+                    evidence_relation = str(evidence.get("relation", "") or "").upper()
+                    evidence_polarity = not evidence_relation.startswith("NOT_")
+                    base_relation = evidence_relation[4:] if not evidence_polarity else evidence_relation
+                    if base_relation != relation:
+                        continue
+                    evidence_target = normalize(evidence.get("target", ""))
+                    if not evidence_target:
+                        continue
+                    differs = (
+                        evidence_target != target
+                        or evidence_polarity != current_polarity
+                    )
+                    if not differs:
+                        continue
+                    try:
+                        confidence = float(evidence.get("confidence", 0.0))
+                        relevance = float(evidence.get("relevance", 0.0))
+                    except (TypeError, ValueError):
+                        continue
+                    if confidence < 0.55 or relevance < 0.35:
+                        continue
+                    same_target = evidence_target == target
+                    same_polarity = evidence_polarity == current_polarity
+                    # Это не готовые объяснения, а конкурирующие модели ситуации.
+                    # Каждая остаётся непроверенной, пока не появится различающее
+                    # свидетельство. Тип проверки выводится из структуры расхождения.
+                    if same_target and not same_polarity:
+                        hypotheses = [
+                            {
+                                "kind": "scope_dependent_difference",
+                                "status": "unverified",
+                                "required_evidence": "conditions_for_each_observation",
+                            },
+                            {
+                                "kind": "evidence_revision",
+                                "status": "unverified",
+                                "required_evidence": "which_observation_should_be_revised",
+                            },
+                        ]
+                        next_test = "compare_scope"
+                    elif not same_target and same_polarity:
+                        hypotheses = [
+                            {
+                                "kind": "coexisting_values",
+                                "status": "unverified",
+                                "required_evidence": "whether_both_values_can_apply",
+                            },
+                            {
+                                "kind": "different_cases_or_conditions",
+                                "status": "unverified",
+                                "required_evidence": "case_or_condition_boundary",
+                            },
+                            {
+                                "kind": "evidence_revision",
+                                "status": "unverified",
+                                "required_evidence": "which_observation_should_be_revised",
+                            },
+                        ]
+                        next_test = "test_joint_compatibility"
+                    else:
+                        hypotheses = []
+                        next_test = "no_distinguishing_test"
+                    inquiry_candidates.append({
+                        "kind": "unresolved_evidence_difference",
+                        "subject": subject,
+                        "relation": relation,
+                        "current": {
+                            "target": target,
+                            "polarity": current_polarity,
+                            "source": "current_user_utterance",
+                            "initial_trust": TRUST["statement"][0],
+                        },
+                        "remembered": {
+                            "target": evidence_target,
+                            "polarity": evidence_polarity,
+                            "source": "retrieved_memory",
+                            "confidence": round(confidence, 3),
+                            "relevance": round(relevance, 3),
+                        },
+                        "comparison": {
+                            "same_target": same_target,
+                            "same_polarity": same_polarity,
+                            "same_subject": True,
+                            "same_relation": True,
+                        },
+                        "hypotheses": hypotheses,
+                        "next_test": next_test,
+                        "status": "unresolved",
+                        "truth_assessed": False,
+                    })
+                    if len(inquiry_candidates) >= 2:
+                        break
+                if len(inquiry_candidates) >= 2:
+                    break
+            # Точное противоречие может быть известно MemoryAwareness, но
+            # не попасть в выборку внимания. Добавляю его прямо из памяти:
+            # обе полярности уже сохранены, поэтому это вопрос о согласовании
+            # свидетельств, а не повод объявлять одно из них ложным.
+            for proposition in result["propositions"]:
+                subject = normalize(proposition.get("subject", ""))
+                relation = str(proposition.get("relation", "") or "").upper()
+                target = normalize(proposition.get("target", ""))
+                if not subject or not relation or not target:
                     continue
                 try:
-                    confidence = float(evidence.get("confidence", 0.0))
-                    relevance = float(evidence.get("relevance", 0.0))
-                except (TypeError, ValueError):
+                    conflict = self.aw.conflicting_evidence(subject, relation, target)
+                except Exception:
+                    conflict = None
+                if not conflict:
                     continue
-                if confidence < 0.55 or relevance < 0.35:
+                current_polarity = not bool(proposition.get("negated", False))
+                remembered_facts = (
+                    conflict.get("negative", [])
+                    if current_polarity else conflict.get("positive", [])
+                )
+                if not remembered_facts:
                     continue
-                same_target = evidence_target == target
-                same_polarity = evidence_polarity == current_polarity
-                # Это не готовые объяснения, а конкурирующие модели ситуации.
-                # Каждая остаётся непроверенной, пока не появится различающее
-                # свидетельство. Тип проверки выводится из структуры расхождения.
-                if same_target and not same_polarity:
-                    hypotheses = [
-                        {
-                            "kind": "scope_dependent_difference",
-                            "status": "unverified",
-                            "required_evidence": "conditions_for_each_observation",
-                        },
-                        {
-                            "kind": "evidence_revision",
-                            "status": "unverified",
-                            "required_evidence": "which_observation_should_be_revised",
-                        },
-                    ]
-                    next_test = "compare_scope"
-                elif not same_target and same_polarity:
-                    hypotheses = [
-                        {
-                            "kind": "coexisting_values",
-                            "status": "unverified",
-                            "required_evidence": "whether_both_values_can_apply",
-                        },
-                        {
-                            "kind": "different_cases_or_conditions",
-                            "status": "unverified",
-                            "required_evidence": "case_or_condition_boundary",
-                        },
-                        {
-                            "kind": "evidence_revision",
-                            "status": "unverified",
-                            "required_evidence": "which_observation_should_be_revised",
-                        },
-                    ]
-                    next_test = "test_joint_compatibility"
-                else:
-                    hypotheses = []
-                    next_test = "no_distinguishing_test"
+                already_added = any(
+                    item.get("subject") == subject
+                    and item.get("relation") == relation
+                    and (item.get("current") or {}).get("target") == target
+                    and bool((item.get("remembered") or {}).get("polarity")) != current_polarity
+                    for item in inquiry_candidates
+                )
+                if already_added:
+                    continue
+                remembered = remembered_facts[0]
                 inquiry_candidates.append({
                     "kind": "unresolved_evidence_difference",
                     "subject": subject,
@@ -1439,110 +1545,46 @@ class Deliberation:
                         "initial_trust": TRUST["statement"][0],
                     },
                     "remembered": {
-                        "target": evidence_target,
-                        "polarity": evidence_polarity,
-                        "source": "retrieved_memory",
-                        "confidence": round(confidence, 3),
-                        "relevance": round(relevance, 3),
+                        "target": normalize(remembered.get("target", target)) or target,
+                        "polarity": not current_polarity,
+                        "source": str(remembered.get("provenance") or "retrieved_memory"),
+                        "confidence": remembered.get("confidence"),
+                        "relevance": 1.0,
                     },
                     "comparison": {
-                        "same_target": same_target,
-                        "same_polarity": same_polarity,
+                        "same_target": True,
+                        "same_polarity": False,
                         "same_subject": True,
                         "same_relation": True,
                     },
-                    "hypotheses": hypotheses,
-                    "next_test": next_test,
+                    "hypotheses": [
+                        {
+                            "kind": "scope_dependent_difference",
+                            "status": "unverified",
+                            "required_evidence": "conditions_for_each_observation",
+                        },
+                        {
+                            "kind": "evidence_revision",
+                            "status": "unverified",
+                            "required_evidence": "which_observation_should_be_revised",
+                        },
+                    ],
+                    "next_test": "compare_scope",
                     "status": "unresolved",
                     "truth_assessed": False,
                 })
                 if len(inquiry_candidates) >= 2:
                     break
-            if len(inquiry_candidates) >= 2:
-                break
-        # Точное противоречие может быть известно MemoryAwareness, но
-        # не попасть в выборку внимания. Добавляю его прямо из памяти:
-        # обе полярности уже сохранены, поэтому это вопрос о согласовании
-        # свидетельств, а не повод объявлять одно из них ложным.
-        for proposition in result["propositions"]:
-            subject = normalize(proposition.get("subject", ""))
-            relation = str(proposition.get("relation", "") or "").upper()
-            target = normalize(proposition.get("target", ""))
-            if not subject or not relation or not target:
-                continue
-            try:
-                conflict = self.aw.conflicting_evidence(subject, relation, target)
-            except Exception:
-                conflict = None
-            if not conflict:
-                continue
-            current_polarity = not bool(proposition.get("negated", False))
-            remembered_facts = (
-                conflict.get("negative", [])
-                if current_polarity else conflict.get("positive", [])
-            )
-            if not remembered_facts:
-                continue
-            already_added = any(
-                item.get("subject") == subject
-                and item.get("relation") == relation
-                and (item.get("current") or {}).get("target") == target
-                and bool((item.get("remembered") or {}).get("polarity")) != current_polarity
-                for item in inquiry_candidates
-            )
-            if already_added:
-                continue
-            remembered = remembered_facts[0]
-            inquiry_candidates.append({
-                "kind": "unresolved_evidence_difference",
-                "subject": subject,
-                "relation": relation,
-                "current": {
-                    "target": target,
-                    "polarity": current_polarity,
-                    "source": "current_user_utterance",
-                    "initial_trust": TRUST["statement"][0],
-                },
-                "remembered": {
-                    "target": normalize(remembered.get("target", target)) or target,
-                    "polarity": not current_polarity,
-                    "source": str(remembered.get("provenance") or "retrieved_memory"),
-                    "confidence": remembered.get("confidence"),
-                    "relevance": 1.0,
-                },
-                "comparison": {
-                    "same_target": True,
-                    "same_polarity": False,
-                    "same_subject": True,
-                    "same_relation": True,
-                },
-                "hypotheses": [
-                    {
-                        "kind": "scope_dependent_difference",
-                        "status": "unverified",
-                        "required_evidence": "conditions_for_each_observation",
-                    },
-                    {
-                        "kind": "evidence_revision",
-                        "status": "unverified",
-                        "required_evidence": "which_observation_should_be_revised",
-                    },
-                ],
-                "next_test": "compare_scope",
-                "status": "unresolved",
-                "truth_assessed": False,
-            })
-            if len(inquiry_candidates) >= 2:
-                break
-        if inquiry_candidates:
-            result["inquiry_candidates"] = inquiry_candidates
+            if inquiry_candidates:
+        
+        result["inquiry_candidates"] = inquiry_candidates
 
         # Прямой вывод по двум основаниям: текущая посылка о категории
         # плюс уже сохранённое свойство/умение/место этой категории.
         # Кандидат остаётся только в плане ответа: память не изменяется.
         if (
-            getattr(frame, "act", None) not in ("question", "command")
-            and getattr(frame, "mood", "indicative") != "conditional"
+            comparison_safe
+            and getattr(frame, "act", None) not in ("question", "command")
         ):
             for premise in result["propositions"]:
                 if premise["relation"] != "IS_A" or premise["negated"]:
