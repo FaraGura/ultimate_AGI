@@ -176,7 +176,10 @@ class EpisodicMemory:
 
         importance = max(0.0, min(importance, 1.0))
         episode_key = (
-            str(uuid.uuid5(uuid.NAMESPACE_URL, f"echo-dialogue-turn:{turn_id}"))
+            str(uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"echo-dialogue-turn:{turn_id}:{user_text or ''}\\0{echo_response or ''}",
+            ))
             if turn_id else str(uuid.uuid4())
         )
         episode = (episode_key, user_text or "", echo_response or "", importance)
