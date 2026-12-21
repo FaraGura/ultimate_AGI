@@ -204,7 +204,7 @@ class KnowledgeExtractor:
                 if not match:
                     continue
                 subject = match.group(1).strip().strip("*_ ").rstrip(".,!?;:")
-                obj = match.group(2).strip().strip("*_ ").rstrip(".,!?;:")
+                obj = self._first_sentence(match.group(2).strip()).strip().strip("*_ ").rstrip(".,!?;:")
                 if (
                     len(subject) <= 1 or len(obj) <= 1
                     or subject.lower() in self.SUBJECT_STOP_WORDS
