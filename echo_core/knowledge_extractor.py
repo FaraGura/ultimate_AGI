@@ -501,7 +501,7 @@ class KnowledgeExtractor:
         clean = self._NEGATION_LEAD.sub("", text.strip()).rstrip(".!")
         if "?" in clean or "\n" in clean or len(clean.split()) > 8:
             return None
-        m = re.match(r"^(?P<s>[А-Яа-яЁё][А-Яа-яЁё\- ]*?)\s*(?:[:—–-]\s*)?(?:это\s+)?не\s+(?P<rest>.+)$", clean, re.IGNORECASE)
+        m = re.match(r"^(?P<s>[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9+.#\- ]*?)\s*(?:[:—–-]\s*)?(?:это\s+)?не\s+(?P<rest>.+)$", clean, re.IGNORECASE)
         if not m:
             return None
         subject = m.group("s").strip()
