@@ -253,6 +253,19 @@ class Semantics:
             for item in (getattr(f, "operators", []) or [])
             if item.get("kind") != "negation"
         ]
+        # Составное сказуемое «матричный глагол + инфинитив» хранится
+        # как отдельная область смысла. Не объявляем её модальностью:
+        # без лексико-семантического анализа нельзя решить, это возможность,
+        # желание, обязанность, начало действия или другой тип связи.
+        if f.pred and f.xcomp:
+            modality.append({
+                "kind": "embedded_predicate",
+                "target": f.xcomp,
+                "target_role": "embedded_predicate",
+                "governor": f.pred,
+                "scope": "matrix_to_infinitive",
+                "token_index": None,
+            })
         matched_negations = set()
 
         def negates(lemma, parent=None, scopes=None):
