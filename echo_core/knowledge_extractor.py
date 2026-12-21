@@ -232,7 +232,7 @@ class KnowledgeExtractor:
 
             # Negation is evaluated per statement, never as a document-wide
             # short-circuit that could discard facts on neighboring lines.
-            statement = re.sub(r"^(?:[*+-]|\\d+[.)])\\s+", "", stripped)
+            statement = re.sub(r"^(?:[*+-]|\d+[.)])\s+", "", stripped)
             negative = self._extract_negation(statement)
             if negative:
                 facts.append(negative)
