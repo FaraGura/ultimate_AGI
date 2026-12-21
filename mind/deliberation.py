@@ -1575,8 +1575,6 @@ class Deliberation:
                 })
                 if len(inquiry_candidates) >= 2:
                     break
-            if inquiry_candidates:
-        
         result["inquiry_candidates"] = inquiry_candidates
 
         # Прямой вывод по двум основаниям: текущая посылка о категории
