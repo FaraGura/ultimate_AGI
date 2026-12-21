@@ -148,7 +148,8 @@ class KnowledgeExtractor:
             return False
         morph = self._get_morph()
         if not morph:
-            return True
+            # Without morphology, a heading cannot be validated as a concept.
+            return False
 
         parses_by_word = [morph.parse(word) for word in words]
         if any(not parses for parses in parses_by_word):
@@ -157,7 +158,7 @@ class KnowledgeExtractor:
         nominal_heads = {"NOUN"}
         nominal_modifiers = {"NOUN", "ADJF", "ADJS", "PRTF", "PRTS", "NUMR", "PREP"}
         first_parses = parses_by_word[0]
-        if not any(nominal_modifiers - {"PREP"} & parse.tag.grammemes for parse in first_parses):
+        if not any((nominal_modifiers - {"PREP"}) & parse.tag.grammemes for parse in first_parses):
             if not all("UNKN" in parse.tag for parse in first_parses):
                 return False
 
