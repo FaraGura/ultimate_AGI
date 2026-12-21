@@ -76,7 +76,7 @@ class MemoryManager:
             return []
 
         facts: List[Dict[str, Any]] = []
-        seen = set()
+        positions = {}
 
         def add_fact(fact: Dict[str, Any]) -> None:
             source = normalize(str(fact.get("source", "")))
@@ -84,14 +84,41 @@ class MemoryManager:
             relation = str(fact.get("relation", "") or "RELATED_TO").upper()
             if not source or not target:
                 return
-            key = (source, target, relation, fact.get("store", ""))
-            if key in seen:
-                return
-            seen.add(key)
+
             fact["source"] = source
             fact["target"] = target
             fact["relation"] = relation
-            facts.append(fact)
+            key = (source, target, relation)
+            existing_index = positions.get(key)
+            if existing_index is None:
+                positions[key] = len(facts)
+                facts.append(fact)
+                return
+
+            # Один факт может храниться в обоих графах. Не дублируем его
+            # в ответе и не теряем подробное происхождение из graph_edges.
+            existing = facts[existing_index]
+            existing_store = existing.get("store", "")
+            new_store = fact.get("store", "")
+            stores = list(dict.fromkeys(
+                [part for value in (existing_store, new_store)
+                 for part in (value.split("+") if value else [])]
+            ))
+            existing["store"] = "+".join(stores)
+
+            old_provenance = existing.get("provenance", "")
+            new_provenance = fact.get("provenance", "")
+            if new_provenance and (
+                not old_provenance or old_provenance == "causal_edges"
+            ):
+                existing["provenance"] = new_provenance
+            elif new_provenance and new_provenance != old_provenance:
+                existing["provenance"] = [old_provenance, new_provenance]
+
+            existing["confidence"] = max(
+                float(existing.get("confidence", 0.0) or 0.0),
+                float(fact.get("confidence", 0.0) or 0.0),
+            )
 
         for fact in self.causal.find_facts_about(concept_norm) or []:
             add_fact({
