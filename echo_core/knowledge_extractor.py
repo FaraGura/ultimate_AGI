@@ -315,16 +315,16 @@ class KnowledgeExtractor:
             if not content:
                 continue
 
-            # A bullet ending in a colon opens a section; its first nested list
-            # level belongs to that section, while deeper nesting stays separate.
+            # Deeper items belong to their immediate parent, not automatically
+            # to the root concept. A section label may open its own first list level.
+            if indent > last_list_indent and not last_list_item_is_section:
+                continue
+
             if content.endswith(":"):
                 section_name = content.strip("*_ ").rstrip(":").strip().lower()
                 list_section = section_name in accepted_sections
                 last_list_indent = indent
                 last_list_item_is_section = True
-                continue
-
-            if indent > last_list_indent and not last_list_item_is_section:
                 continue
 
             relation, object_text = self._classify_list_item(content)
