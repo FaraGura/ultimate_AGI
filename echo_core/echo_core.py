@@ -1514,7 +1514,7 @@ class EchoCore:
                 content_words = []
             topics = []
             for word in content_words or []:
-                lemma = self._lemmatize_word(str(word).strip(".,!?():;\\"'-"))
+                lemma = self._lemmatize_word(str(word).strip(".,!?():;\"'-"))
                 if lemma and lemma not in topics:
                     topics.append(lemma)
                 if len(topics) >= 3:
