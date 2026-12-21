@@ -9,6 +9,7 @@
 Каждый вопрос — мысль в журнале действия. Итог — уверенность и, если нужно,
 поправка к ответу: оговорка про исключения, сомнение или встречный вопрос.
 """
+import json
 import re
 import time
 from typing import Dict, List, Optional, Tuple
@@ -1232,13 +1233,80 @@ class Deliberation:
             expression = {}
             comparison_constraints.append("semantic_scope_unavailable")
         comparison_safe = not comparison_constraints
+
+        def scope_signature(candidate_frame):
+            candidate_expression = u.sem.operator_expression(candidate_frame)
+            temporal_adjuncts = [
+                {
+                    "role": role,
+                    "preposition": prep,
+                    "anchor": u.sem.node(anchor) if anchor is not None else None,
+                    "target": u.sem.node(target) if target is not None else None,
+                }
+                for role, prep, anchor, target
+                in (getattr(candidate_frame, "adjuncts", []) or [])
+                if role in ("time", "temporal", "duration", "frequency")
+            ]
+            descriptor = {
+                "mood": getattr(candidate_frame, "mood", "indicative"),
+                "time": str(getattr(candidate_frame, "time", "") or ""),
+                "modality": candidate_expression.get("modality", []),
+                "subclauses": candidate_expression.get("subclauses", {}),
+                "operator_scope": candidate_expression.get("operator_scope", []),
+                "expression": candidate_expression.get("expression", {}),
+                "temporal_adjuncts": temporal_adjuncts,
+            }
+            return json.dumps(
+                self._journal_safe(descriptor),
+                ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            )
+
+        try:
+            current_scope_signature = scope_signature(frame)
+        except Exception:
+            current_scope_signature = None
+            comparison_safe = False
+            comparison_constraints.append("semantic_scope_unavailable")
+
+        def proposition_scope_matches_memory(subject, relation, target, negated):
+            stored_relation = str(relation or "").upper()
+            if negated and not stored_relation.startswith("NOT_"):
+                stored_relation = "NOT_" + stored_relation
+            try:
+                observations = self.aw.observations(
+                    subject, stored_relation, target, limit=12
+                )
+            except Exception:
+                observations = []
+            parsed_signatures = []
+            for observation in observations:
+                source_text = str(observation.get("source_text") or "").strip()
+                if not source_text:
+                    continue
+                try:
+                    remembered_frame = u.sem.parser.parse(source_text)
+                    if remembered_frame is not None:
+                        parsed_signatures.append(scope_signature(remembered_frame))
+                except Exception:
+                    continue
+            if parsed_signatures:
+                return bool(
+                    current_scope_signature is not None
+                    and current_scope_signature in parsed_signatures
+                )
+            # Старые записи без исходного текста совместимы только с обычным
+            # неограниченным утверждением. Для ограниченного контекста основание
+            # сопоставления должно быть восстановлено из самого свидетельства.
+            return comparison_safe and not observations
+
         result["comparison_scope"] = {
             "safe_for_unqualified_memory": comparison_safe,
             "constraints": list(dict.fromkeys(comparison_constraints)),
+            "matching_rule": "exact_structural_scope_match",
         }
         if not comparison_safe:
             result["limitations"].append(
-                "memory_comparison_deferred_until_scope_can_be_matched"
+                "memory_comparison_deferred_until_matching_observation_scope_is_found"
             )
         if strategy not in ("continue", "align", "answer", "acknowledge", "ask", "disagree"):
             result["limitations"].append("strategy_does_not_call_for_contentful_continuation")
@@ -1261,11 +1329,14 @@ class Deliberation:
                 "negated": bool(getattr(prop, "neg", False)),
                 "source": "current_user_utterance",
             }
+            proposition["comparison_safe"] = proposition_scope_matches_memory(
+                subject, relation, target, proposition["negated"]
+            ) if target else False
             result["propositions"].append(proposition)
             # Свобода позиции требует не только права согласиться, но и
             # способности заметить уже известное противоречие. Сверяем
             # утверждение с памятью, не переписывая ни память, ни слова человека.
-            if comparison_safe and target and hasattr(self.aw, "judge"):
+            if proposition["comparison_safe"] and target and hasattr(self.aw, "judge"):
                 try:
                     known, path, inferred = self.aw.judge(
                         subject, relation, target
@@ -1394,8 +1465,10 @@ class Deliberation:
         # участнику и отношению. Различие может объясняться условиями, поэтому
         # оно создаёт вопрос для проверки, а не автоматическое опровержение.
         inquiry_candidates = []
-        if comparison_safe:
+        if any(item.get("comparison_safe") for item in result["propositions"]):
             for proposition in result["propositions"]:
+                if not proposition.get("comparison_safe"):
+                    continue
                 subject = normalize(proposition.get("subject", ""))
                 relation = str(proposition.get("relation", "") or "").upper()
                 target = normalize(proposition.get("target", ""))
@@ -1506,6 +1579,8 @@ class Deliberation:
             # обе полярности уже сохранены, поэтому это вопрос о согласовании
             # свидетельств, а не повод объявлять одно из них ложным.
             for proposition in result["propositions"]:
+                if not proposition.get("comparison_safe"):
+                    continue
                 subject = normalize(proposition.get("subject", ""))
                 relation = str(proposition.get("relation", "") or "").upper()
                 target = normalize(proposition.get("target", ""))
@@ -1581,10 +1656,12 @@ class Deliberation:
         # плюс уже сохранённое свойство/умение/место этой категории.
         # Кандидат остаётся только в плане ответа: память не изменяется.
         if (
-            comparison_safe
+            any(item.get("comparison_safe") for item in result["propositions"])
             and getattr(frame, "act", None) not in ("question", "command")
         ):
             for premise in result["propositions"]:
+                if not premise.get("comparison_safe"):
+                    continue
                 if premise["relation"] != "IS_A" or premise["negated"]:
                     continue
                 subject, category = premise["subject"], premise["target"]
