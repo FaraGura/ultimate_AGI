@@ -970,6 +970,58 @@ class Deliberation:
         response_thought = self._compose_response_thought(
             frame, strategy, dialogue_link, relevant_context
         )
+        # Возвращаю собственное предыдущее высказывание к проверке после
+        # появления нового контекста. Это оценка согласованности с памятью,
+        # а не признание сказанного истинным или ложным.
+        if previous_echo_frame is not None and u is not None:
+            self_review = {
+                "speaker": "echo",
+                "utterance": previous_echo_text[:500],
+                "status": "reviewed",
+                "propositions": [],
+                "is_truth_certificate": False,
+            }
+            try:
+                own_props = u.sem.props(previous_echo_frame) or []
+                for prop in own_props[:4]:
+                    subject = normalize(getattr(prop, "s", "") or "")
+                    relation = str(getattr(prop, "rel", "") or "")
+                    target = normalize(getattr(prop, "o", "") or "")
+                    if not subject or not relation or not target:
+                        continue
+                    negated = bool(getattr(prop, "neg", False))
+                    conflict = (
+                        self.aw.conflicting_evidence(subject, relation, target)
+                        if hasattr(self.aw, "conflicting_evidence") else None
+                    )
+                    known, path, inferred = self.aw.judge(subject, relation, target)
+                    if conflict:
+                        assessment = "conflicting_memory_evidence"
+                    elif known is None:
+                        assessment = "no_direct_verdict"
+                    elif bool(known) == (not negated):
+                        assessment = "consistent_with_current_memory"
+                    else:
+                        assessment = "contradicted_by_current_memory"
+                    self_review["propositions"].append({
+                        "subject": subject,
+                        "relation": relation,
+                        "target": target,
+                        "negated": negated,
+                        "assessment": assessment,
+                        "memory_path": list(path or []),
+                        "memory_is_inferred": bool(inferred),
+                        "requires_reconsideration": assessment in {
+                            "contradicted_by_current_memory",
+                            "conflicting_memory_evidence",
+                        },
+                    })
+                if not self_review["propositions"]:
+                    self_review["status"] = "no_structured_propositions"
+            except Exception as exc:
+                self_review["status"] = "assessment_failed"
+                self.core.logger.debug(f"[Самопроверка речи] {exc}")
+            response_thought["self_speech_review"] = self._journal_safe(self_review)
         response_thought["response_intent"] = self._journal_safe(response_intent)
         if response_thought.get("propositions"):
             thoughts.append(
