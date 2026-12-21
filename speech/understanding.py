@@ -671,7 +671,7 @@ class Understanding:
         return out
 
     # ═════════════ Главный вход ═════════════
-    def handle(self, text: str) -> Tuple[Optional[str], Optional[str]]:
+    def handle(self, text: str, learn_only: bool = False) -> Tuple[Optional[str], Optional[str]]:
         """Возвращает (ответ, остаток). Реплика разбирается в смысл (speech.frames); утверждения
         уходят в память, вопросы — в единый поиск (speech.semantics). Что не разобрано —
         остаток для обычного ядра."""
@@ -844,6 +844,14 @@ class Understanding:
                 self._remember_frame_referents(parsed_frame)
                 if parsed_frame.subj is not None and getattr(parsed_frame.subj, "kind", None) in ("thing", "person"):
                     discourse_focus = parsed_frame.subj
+                # Ранний ответ Mind уже выбран для диалога. В этом режиме
+                # сохраняем только самостоятельные утверждения и события:
+                # вопросы, мнения и социальные реакции не обрабатываем повторно.
+                if learn_only and (
+                    frame_act not in ("UNKNOWN", "TEACHING")
+                    or parsed_frame.act != "statement"
+                ):
+                    continue
                 # Именная фраза, вводящая тему («А лев»), задаёт фокус,
                 # но сама по себе не является завершённым утверждением.
                 if (parsed_frame.pred or parsed_frame.nominal or parsed_frame.nominal_properties
@@ -868,6 +876,8 @@ class Understanding:
             elif r:
                 replies.append(r)
         self._current_turn_act = "UNKNOWN"
+        if learn_only:
+            return None, None
         closing = self._close_identity()
         if closing:
             replies.append(closing)
