@@ -461,7 +461,10 @@ class KnowledgeExtractor:
         morph = self._get_morph()
         if not morph or not words:
             return None
-        first = morph.parse(words[0])[0]
+        parses = morph.parse(words[0])
+        if not parses:
+            return None
+        first = parses[0]
         if first.normal_form in ("мочь", "уметь") and len(words) > 1:
             return self._verb_to_action(words[1:])  # «могут двигаться» → «двигаться»
         if "VERB" in first.tag and ("pres" in first.tag or "past" in first.tag or "futr" in first.tag) \
@@ -513,7 +516,11 @@ class KnowledgeExtractor:
         elif first == "является" and len(rest_words) > 1:
             relation, obj = "NOT_IS_A", " ".join(rest_words[1:])
         elif morph:
-            parse = morph.parse(rest_words[0])[0]
+            parses_by_word = [morph.parse(word) for word in rest_words]
+            if any(not parses for parses in parses_by_word):
+                return None
+            selected = [parses[0] for parses in parses_by_word]
+            parse = selected[0]
             lemma = parse.normal_form
             if lemma in {"находиться", "лежать", "располагаться"} and len(rest_words) > 1:
                 relation, obj = "NOT_LOCATED_IN", self._strip_leading_preposition(" ".join(w.lower() for w in rest_words[1:]))
@@ -526,18 +533,17 @@ class KnowledgeExtractor:
                 elif len(rest_words) == 1 and {"ADJF", "ADJS"} & parse.tag.grammemes:
                     relation, obj = "NOT_HAS_PROPERTY", parse.normal_form
                 elif len(rest_words) <= 5 and all(
-                        ({"ADJF", "ADJS", "PRTF", "PRTS", "ADVB"} & morph.parse(w)[0].tag.grammemes)
-                        or "CONJ" in morph.parse(w)[0].tag.grammemes
-                        for w in rest_words):
+                        ({"ADJF", "ADJS", "PRTF", "PRTS", "ADVB"} & item.tag.grammemes)
+                        or "CONJ" in item.tag.grammemes
+                        for item in selected):
                     relation, obj = "NOT_HAS_PROPERTY", " ".join(
-                        morph.parse(w)[0].normal_form if "CONJ" not in morph.parse(w)[0].tag.grammemes
-                        else w.lower()
-                        for w in rest_words
+                        item.normal_form if "CONJ" not in item.tag.grammemes else word.lower()
+                        for word, item in zip(rest_words, selected)
                     )
                 elif "NOUN" in parse.tag:
                     relation, obj = "NOT_IS_A", " ".join(rest_words)
-                elif len(rest_words) <= 3 and "NOUN" in morph.parse(rest_words[-1])[0].tag and all(
-                        {"ADJF", "PRTF"} & morph.parse(w)[0].tag.grammemes for w in rest_words[:-1]):
+                elif len(rest_words) <= 3 and "NOUN" in selected[-1].tag and all(
+                        {"ADJF", "PRTF"} & item.tag.grammemes for item in selected[:-1]):
                     # «рыба не водное млекопитающее», «кит — не живое существо»
                     relation, obj = "NOT_IS_A", " ".join(w.lower() for w in rest_words)
         if not relation:
