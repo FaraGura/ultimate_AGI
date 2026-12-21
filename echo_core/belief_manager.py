@@ -129,18 +129,38 @@ class BeliefManager:
                 )
 
         existing = self.db.fetchone(
-            """SELECT edge_id, confidence_score FROM graph_edges
+            """SELECT edge_id, confidence_score, provenance FROM graph_edges
                WHERE source_node_id = ? AND target_node_id = ? AND relation_type = ?
                  AND (status IS NULL OR status NOT IN ('rejected', 'outdated', 'superseded'))
                LIMIT 1""",
             (normalize(belief.source), normalize(belief.target), belief.relation)
         )
         if existing:
-            edge_id, old_conf = existing
+            edge_id, old_conf, old_provenance = existing
+            try:
+                previous = json.loads(old_provenance) if old_provenance else {}
+            except (TypeError, ValueError):
+                previous = {"legacy_source": str(old_provenance)} if old_provenance else {}
+            current = belief.provenance if isinstance(belief.provenance, dict) else {
+                "source": str(belief.provenance or "")
+            }
+            previous_sources = previous.get("sources", [previous] if previous else [])
+            current_sources = current.get("sources", [current])
+            merged_sources = []
+            seen_sources = set()
+            for source_record in previous_sources + current_sources:
+                marker = json.dumps(source_record, ensure_ascii=False, sort_keys=True)
+                if marker not in seen_sources:
+                    seen_sources.add(marker)
+                    merged_sources.append(source_record)
+            merged_provenance = dict(previous)
+            if not merged_provenance:
+                merged_provenance = dict(current)
+            merged_provenance["sources"] = merged_sources
             self.db.execute(
                 "UPDATE graph_edges SET confidence_score = ?, provenance = ? WHERE edge_id = ?",
                 (max(float(old_conf or 0.0), float(belief.confidence)),
-                 json.dumps(belief.provenance, ensure_ascii=False), edge_id)
+                 json.dumps(merged_provenance, ensure_ascii=False), edge_id)
             )
             belief.id = edge_id
             return
