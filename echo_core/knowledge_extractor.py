@@ -427,9 +427,6 @@ class KnowledgeExtractor:
         for noun_word, adj_word in ((words[0], words[1]), (words[1], words[0])):
             if noun_word.lower() in self.SUBJECT_STOP_WORDS:
                 continue
-            top = morph.parse(adj_word)[0].tag
-            if not ({"ADJF", "ADJS"} & top.grammemes):
-                continue  # «кит» формально бывает кратким прилагательным, но это существительное
             noun_parses = morph.parse(noun_word)
             adjective_parses = morph.parse(adj_word)
             if not noun_parses or not adjective_parses:
