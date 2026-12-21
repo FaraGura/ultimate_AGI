@@ -54,6 +54,7 @@ class KnowledgeExtractor:
         lines = text.split('\n')
         cleaned = []
         for line in lines:
+            indent = len(line) - len(line.lstrip(" \\t"))
             stripped = line.strip()
             if re.match(r'^(Analyze|Here\'s a thinking|Note:|Thinking)', stripped, re.IGNORECASE): continue
             # Keep Markdown separators: the structural parser uses them as boundaries.
@@ -296,7 +297,13 @@ class KnowledgeExtractor:
                 continue
 
             content = item_match.group(1).strip()
-            if not content:
+            if not content or indent > 0:
+                continue
+
+            # A bullet ending in a colon is a nested section label, not a fact.
+            if content.endswith(":"):
+                section_name = content.strip("*_ ").rstrip(":").strip().lower()
+                list_section = section_name in accepted_sections
                 continue
 
             relation, object_text = self._classify_list_item(content)
