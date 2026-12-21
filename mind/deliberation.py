@@ -1381,6 +1381,33 @@ class Deliberation:
                 except Exception:
                     # Ошибка проверки не должна блокировать обычный диалог.
                     pass
+        matched_scope_propositions = [
+            {
+                "subject": item["subject"],
+                "relation": item["relation"],
+                "target": item["target"],
+            }
+            for item in result["propositions"] if item.get("comparison_safe")
+        ]
+        deferred_scope_propositions = [
+            {
+                "subject": item["subject"],
+                "relation": item["relation"],
+                "target": item["target"],
+            }
+            for item in result["propositions"] if not item.get("comparison_safe")
+        ]
+        result["comparison_scope"]["matched_propositions"] = matched_scope_propositions
+        result["comparison_scope"]["deferred_propositions"] = deferred_scope_propositions
+        if matched_scope_propositions and not comparison_safe:
+            result["limitations"] = [
+                item for item in result["limitations"]
+                if item != "memory_comparison_deferred_until_matching_observation_scope_is_found"
+            ]
+            result["limitations"].append(
+                "only_propositions_with_exact_observation_scope_match_are_compared"
+            )
+
         # Memory candidates remain references with provenance/status; they are
         # not promoted into claims merely because their vocabulary overlaps.
         for key in ("experiences", "temporal", "causal_reflections",
