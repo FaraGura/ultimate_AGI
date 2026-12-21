@@ -10,6 +10,7 @@
 поправка к ответу: оговорка про исключения, сомнение или встречный вопрос.
 """
 import re
+import time
 from typing import Dict, List, Optional, Tuple
 
 from echo_core.causal_graph import normalize
