@@ -235,19 +235,23 @@ class MemoryManager:
         return count
 
     def _try_consolidate(self) -> None:
-        """Пытается запустить консолидацию в отдельном потоке."""
-        if self._consolidation_lock.acquire(blocking=False):
-            try:
-                thread = threading.Thread(target=self._run_consolidation, daemon=True)
-                thread.start()
-            finally:
-                self._consolidation_lock.release()
+        """Запускает не более одной консолидации одновременно."""
+        if not self._consolidation_lock.acquire(blocking=False):
+            return
+        thread = threading.Thread(target=self._run_consolidation, daemon=True)
+        try:
+            thread.start()
+        except Exception:
+            self._consolidation_lock.release()
+            raise
 
     def _run_consolidation(self) -> None:
-        """Фоновый запуск консолидации."""
+        """Фоновая консолидация удерживает блокировку до полного завершения."""
         try:
             count = self.consolidate()
             if count > 0:
                 self._episode_counter = 0
         except Exception as e:
             self.logger.error(f"Ошибка консолидации: {e}")
+        finally:
+            self._consolidation_lock.release()
