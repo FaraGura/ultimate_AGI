@@ -176,13 +176,11 @@ class KnowledgeExtractor:
                     or not self._is_concept_subject(subject)
                 ):
                     continue
-                if (
-                    relation == "IS_A"
-                    and re.search(r":|[—–-]", candidate)
-                    and not re.match(r"^это\s", obj, re.IGNORECASE)
-                ):
+                if relation == "IS_A" and re.match(r"^это\s+", obj, re.IGNORECASE):
+                    obj = re.sub(r"^это\s+", "", obj, count=1, flags=re.IGNORECASE)
+                elif relation == "IS_A" and re.search(r":|[—–-]", candidate):
                     inferred_relation, _ = self._classify_list_item(obj)
-                    if inferred_relation in {"IS_A", "HAS_PROPERTY", "CAN_DO"}:
+                    if inferred_relation in {"IS_A", "HAS_PROPERTY", "CAN_DO", "CAUSES", "LOCATED_IN"}:
                         relation = inferred_relation
                 return {
                     "subject": subject,
