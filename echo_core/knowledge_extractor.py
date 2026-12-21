@@ -142,6 +142,10 @@ class KnowledgeExtractor:
                 "свойства", "свойство", "функции", "действия",
                 "характеристики", "особенности", "что умеет", "что может",
             }
+            known_sections = accepted_sections | {
+                "дополнительно", "описание", "примечание", "определение",
+                "применение", "использование", "пример", "примеры",
+            }
             for line in lines[definition_index + 1:]:
                 stripped = line.strip()
                 if not stripped:
@@ -153,7 +157,9 @@ class KnowledgeExtractor:
                 heading = re.match(r"^#{1,6}\s*(.+?)\s*#*$", stripped)
                 section_text = heading.group(1).strip() if heading else stripped
                 section_text = section_text.strip("*_ ").rstrip(":").strip().lower()
-                if heading or (stripped.endswith(":") and not re.match(r"^(?:[*+-]|\d+[.)])\s+", stripped)):
+                if heading or section_text in known_sections or (
+                    stripped.endswith(":") and not re.match(r"^(?:[*+-]|\d+[.)])\s+", stripped)
+                ):
                     list_section = section_text in accepted_sections
                     continue
                 if not list_section:
