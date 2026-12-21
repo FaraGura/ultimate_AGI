@@ -123,6 +123,23 @@ class KnowledgeExtractor:
             }.get(relation, "")
         return relation, object_text
 
+    def _is_concept_subject(self, subject: str) -> bool:
+        words = self._words(subject)
+        if not words:
+            return False
+        morph = self._get_morph()
+        if not morph:
+            return True
+
+        parses = morph.parse(words[-1])
+        if not parses:
+            return True
+        if any("NOUN" in parse.tag for parse in parses):
+            return True
+        # Unknown names may be valid concepts; reject only words that morphology
+        # confidently identifies as non-nominal grammatical forms.
+        return all("UNKN" in parse.tag for parse in parses)
+
     def _definition_from_line(self, line: str) -> Optional[Dict[str, str]]:
         """Extract one explicit definition without crossing a Markdown line."""
         candidate = re.sub(r"^#{1,6}\s*", "", line.strip()).strip()
@@ -145,6 +162,7 @@ class KnowledgeExtractor:
                     or subject.lower() in self.SUBJECT_STOP_WORDS
                     or subject.lower() in section_labels
                     or re.match(r"^не\s", obj, re.IGNORECASE)
+                    or not self._is_concept_subject(subject)
                 ):
                     continue
                 return {
