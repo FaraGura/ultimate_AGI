@@ -123,14 +123,13 @@ class KnowledgeExtractor:
             else:
                 return "", ""
 
-        if negative and relation not in {"IS_A", "HAS_PROPERTY", "CAN_DO"}:
-            return "", ""
-
         if negative:
             relation = {
                 "IS_A": "NOT_IS_A",
                 "HAS_PROPERTY": "NOT_HAS_PROPERTY",
                 "CAN_DO": "NOT_CAN_DO",
+                "LOCATED_IN": "NOT_LOCATED_IN",
+                "CAUSES": "NOT_CAUSES",
             }.get(relation, "")
         return relation, object_text
 
@@ -437,10 +436,16 @@ class KnowledgeExtractor:
         elif first == "является" and len(rest_words) > 1:
             relation, obj = "NOT_IS_A", " ".join(rest_words[1:])
         elif morph:
-            action = self._verb_to_action(rest_words)
             parse = morph.parse(rest_words[0])[0]
-            if action:
-                relation, obj = "NOT_CAN_DO", action
+            lemma = parse.normal_form
+            if lemma in {"находиться", "лежать", "располагаться"} and len(rest_words) > 1:
+                relation, obj = "NOT_LOCATED_IN", " ".join(w.lower() for w in rest_words[1:])
+            elif lemma in {"вызывать", "приводить"} and len(rest_words) > 1:
+                relation, obj = "NOT_CAUSES", " ".join(w.lower() for w in rest_words[1:])
+            else:
+                action = self._verb_to_action(rest_words)
+                if action:
+                    relation, obj = "NOT_CAN_DO", action
             elif len(rest_words) == 1 and {"ADJF", "ADJS"} & parse.tag.grammemes:
                 relation, obj = "NOT_HAS_PROPERTY", parse.normal_form
             elif len(rest_words) <= 5 and all(
