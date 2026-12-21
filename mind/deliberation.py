@@ -1015,6 +1015,8 @@ class Deliberation:
                     getattr(previous_echo_frame, "time", None)
                     or temporal_frame.get("explicit_time")
                 )
+                modal_context = assertion_structure.get("modality", [])
+                has_modal_scope = bool(modal_context)
                 operator_scope_complete = bool(assertion_structure.get("scope_complete", False))
                 for prop in own_props[:4]:
                     subject = normalize(getattr(prop, "s", "") or "")
@@ -1032,6 +1034,8 @@ class Deliberation:
                         assessment = "conditional_scope_not_comparable_to_unqualified_memory"
                     elif has_explicit_time_scope:
                         assessment = "temporal_scope_not_comparable_to_untimed_memory"
+                    elif has_modal_scope:
+                        assessment = "modal_scope_not_comparable_to_plain_memory"
                     elif not operator_scope_complete:
                         assessment = "operator_scope_incomplete"
                     elif conflict:
@@ -1097,9 +1101,12 @@ class Deliberation:
                             "conditional_context_present": has_condition_scope,
                             "condition_structure": condition_context,
                             "explicit_time_context_present": has_explicit_time_scope,
+                            "modal_context_present": has_modal_scope,
+                            "modal_operators": modal_context,
                             "operator_scope_complete": operator_scope_complete,
                             "memory_verdict_suppressed": bool(
-                                has_condition_scope or has_explicit_time_scope or not operator_scope_complete
+                                has_condition_scope or has_explicit_time_scope
+                                or has_modal_scope or not operator_scope_complete
                             ),
                         },
                         "memory_path": list(path or []),
@@ -1110,6 +1117,8 @@ class Deliberation:
                             "scope_and_conditions": (
                                 "condition_context_blocks_unqualified_memory_verdict"
                                 if has_condition_scope
+                                else "modal_context_blocks_plain_memory_verdict"
+                                if has_modal_scope
                                 else "captured_but_not_fully_evaluated"
                             ),
                             "time": (
