@@ -1,13 +1,14 @@
 # memory/memory_db.py
 import sqlite3
 import threading
+from contextlib import contextmanager
 from echo_core.config import DATABASE_FILE
 from utils.utils_logger import get_logger
 
 class DatabaseManager:
     def __init__(self):
         self.logger = get_logger("DB")
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.conn = sqlite3.connect(DATABASE_FILE, check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=5000")
@@ -41,7 +42,6 @@ class DatabaseManager:
         for sql in tables:
             cur.execute(sql)
 
-        # Миграция: добавляем новые столбцы, если их нет (до создания индексов!)
         new_columns = {
             'graph_edges': [
                 ('status', 'TEXT DEFAULT "active"'),
@@ -57,9 +57,8 @@ class DatabaseManager:
                     cur.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
                     self.logger.info(f"Добавлен столбец {table}.{col_name}")
                 except sqlite3.OperationalError:
-                    pass  # столбец уже существует
+                    pass
 
-        # Индексы
         indexes = [
             'CREATE INDEX IF NOT EXISTS idx_concept_name ON concept_nodes(concept)',
             'CREATE INDEX IF NOT EXISTS idx_concept_parent ON concept_nodes(parent_law_id)',
@@ -67,7 +66,6 @@ class DatabaseManager:
             'CREATE INDEX IF NOT EXISTS idx_causal_source ON causal_edges(source_concept)',
             'CREATE INDEX IF NOT EXISTS idx_causal_target ON causal_edges(target_concept)',
             'CREATE INDEX IF NOT EXISTS idx_edges_status ON graph_edges(status)',
-            # Поиск фактов идёт по source/target — без индексов полный перебор большой таблицы
             'CREATE INDEX IF NOT EXISTS idx_edges_source ON graph_edges(source_node_id, relation_type)',
             'CREATE INDEX IF NOT EXISTS idx_edges_target ON graph_edges(target_node_id)',
             'CREATE INDEX IF NOT EXISTS idx_edges_conflict ON graph_edges(context_flags) WHERE context_flags LIKE "%has_conflict%"',
@@ -80,7 +78,6 @@ class DatabaseManager:
             except sqlite3.OperationalError:
                 pass
 
-        # FTS5 полнотекстовый индекс по эпизодам
         fts_statements = [
             '''CREATE VIRTUAL TABLE IF NOT EXISTS episodic_fts USING fts5(
                 user_text, echo_response,
@@ -117,11 +114,29 @@ class DatabaseManager:
         self.conn.commit()
         self.logger.info("База данных инициализирована")
 
+    @contextmanager
+    def transaction(self, immediate=True):
+        """Атомарная группа операций; блокировка удерживается до COMMIT/ROLLBACK."""
+        with self.lock:
+            if self.conn is None:
+                raise RuntimeError("База данных уже закрыта")
+            if self.conn.in_transaction:
+                raise RuntimeError("Вложенная транзакция не поддерживается")
+            self.conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+            try:
+                yield self
+            except Exception:
+                self.conn.rollback()
+                raise
+            else:
+                self.conn.commit()
+
     def execute(self, query, params=()):
         with self.lock:
             cur = self.conn.cursor()
             cur.execute(query, params)
-            self.conn.commit()
+            if not self.conn.in_transaction:
+                self.conn.commit()
             return cur
 
     def fetchone(self, query, params=()):
@@ -141,11 +156,11 @@ class DatabaseManager:
         with self.lock:
             cur = self.conn.cursor()
             cur.executemany(query, params_seq)
-            self.conn.commit()
+            if not self.conn.in_transaction:
+                self.conn.commit()
             return cur
 
     def fts5_available(self) -> bool:
-        """Доступен ли FTS5 полнотекстовый поиск для эпизодов."""
         return getattr(self, "_fts5_available", False)
 
     def close(self):
