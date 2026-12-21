@@ -1042,7 +1042,7 @@ class ShadowLearning:
             limit = max(1, min(500, int(limit)))
         except (TypeError, ValueError):
             limit = 50
-        query = """SELECT id, source_text, candidates_json, status, created_at,
+        query = """SELECT id, source_text, candidates_json, context_json, status, created_at,
                           analyzed_at, source_kind, source_role, modality,
                           confidence_basis, error_text, turn_id
                    FROM shadow_observations"""
@@ -1059,11 +1059,16 @@ class ShadowLearning:
                 candidates = json.loads(row[2] or "[]")
             except (TypeError, ValueError):
                 candidates = []
+            try:
+                context = json.loads(row[3] or "{}")
+            except (TypeError, ValueError):
+                context = {}
             result.append({
                 "id": row[0], "source_text": row[1], "candidates": candidates,
-                "status": row[3], "created_at": row[4], "analyzed_at": row[5],
-                "source_kind": row[6], "source_role": row[7], "modality": row[8],
-                "confidence_basis": row[9], "error_text": row[10], "turn_id": row[11],
+                "context": context if isinstance(context, dict) else {},
+                "status": row[4], "created_at": row[5], "analyzed_at": row[6],
+                "source_kind": row[7], "source_role": row[8], "modality": row[9],
+                "confidence_basis": row[10], "error_text": row[11], "turn_id": row[12],
             })
         return result
 
