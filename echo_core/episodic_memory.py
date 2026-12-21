@@ -175,10 +175,12 @@ class EpisodicMemory:
             return None
 
         importance = max(0.0, min(importance, 1.0))
+        # Один входящий ход — один эпизод. Ответ может измениться при
+        # повторной обработке после сбоя, но идентичность самого события нет.
         episode_key = (
             str(uuid.uuid5(
                 uuid.NAMESPACE_URL,
-                f"echo-dialogue-turn:{turn_id}:{user_text or ''}\\0{echo_response or ''}",
+                f"echo-dialogue-turn:{turn_id}",
             ))
             if turn_id else str(uuid.uuid4())
         )
