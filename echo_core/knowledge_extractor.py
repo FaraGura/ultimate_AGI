@@ -177,12 +177,12 @@ class KnowledgeExtractor:
             "г", "ул", "пер", "пр", "стр", "рис", "табл", "им",
             "т.д", "т.п", "т.е", "и.д", "и.п",
         }
-        boundary = re.compile(r"(?<=[.!?])[\"'»”)]*\s+(?=[А-ЯЁA-Z])")
+        boundary = re.compile(r"(?<=[.!?])[\"'»”)]*\s+[«„\"']*(?=[А-ЯЁA-Z])")
         for match in boundary.finditer(text):
             prefix = text[:match.start()].rstrip()
             token_match = re.search(r"([^\s]+)$", prefix)
             token = token_match.group(1).lower().rstrip(".") if token_match else ""
-            if "." in token or token in abbreviations:
+            if len(token) == 1 or "." in token or token in abbreviations:
                 continue
             return prefix
         return text
