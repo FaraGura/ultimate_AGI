@@ -80,6 +80,18 @@ class KnowledgeExtractor:
         if re.search(r'\b(имеет|обладает|состоит|является|представляет|характеризуется|сладкое|красное|белое|мягкое|твердый|гладкий|круглый|плоский|глубокий|большой|маленький|длинный|короткий|мягкий|хрупкий|тяжёлый|лёгкий|плотный|гибкий|яркий|тихий|шумный|вкусный|полезный|опасный|полезен)\b', lowered):
             return "HAS_PROPERTY", text
 
+        # For an unrecognized predicate, use morphology rather than a growing
+        # list of verb triggers. Adjectival and nominal fragments remain properties.
+        morph = self._get_morph()
+        first_word = re.match(r"[А-Яа-яЁё-]+", text)
+        if morph and first_word:
+            parses = morph.parse(first_word.group(0))
+            if any(
+                {"VERB", "INFN"} & parse.tag.grammemes
+                for parse in parses[:3]
+            ):
+                return "CAN_DO", text
+
         return "HAS_PROPERTY", text
 
     def _definition_from_line(self, line: str) -> Optional[Dict[str, str]]:
