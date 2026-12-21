@@ -7,8 +7,9 @@ class KnowledgeExtractor:
             r"\*{0,2}([A-ZА-ЯЁ][^:]+?)\*{0,2}:\s*(.+?)(?:\.|$)",
             r"\b(.+?)\s*[—–-]\s*это\s+(.+)",
             r"\b(.+?)\s*[—–-]\s+(?!это\b)(.+)", r"\b(.+?)\s+это\s+(.+)",
-            r"\b(.+?)\s+означает\s+(.+)", r"\b(.+?)\s+является\s+(.+)",
+            r"\b(.+?)\s+является\s+(.+)",
         ]),
+        ("meaning", "MEANS", [r"\b(.+?)\s+означает\s+(.+)"]),
         ("cause", "CAUSES", [r"\b(.+?)\s+вызывает\s+(.+)", r"\b(.+?)\s+приводит к\s+(.+)", r"\bесли\s+(.+?)\s*,\s*то\s+(.+)"]),
         ("property", "HAS_PROPERTY", [r"\b(.+?)\s+имеет\s+(.+)", r"\b(.+?)\s+обладает\s+(.+)"]),
         ("location", "LOCATED_IN", [r"\b(.+?)\s+находится в\s+(.+)", r"\b(.+?)\s+находится на\s+(.+)", r"\b(.+?)\s+лежит на\s+(.+)", r"\b(.+?)\s+лежит в\s+(.+)"]),
@@ -176,7 +177,7 @@ class KnowledgeExtractor:
                     or not self._is_concept_subject(subject)
                 ):
                     continue
-                if relation == "IS_A" and re.search(r":|[—–-]", candidate):
+                if relation == "IS_A":
                     explicit_copula = bool(re.search(r"\bэто\b", candidate, re.IGNORECASE))
                     obj = re.sub(r"^это\s+", "", obj, count=1, flags=re.IGNORECASE)
                     if not explicit_copula:
