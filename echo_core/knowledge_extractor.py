@@ -157,22 +157,24 @@ class KnowledgeExtractor:
 
         nominal_heads = {"NOUN"}
         nominal_modifiers = {"NOUN", "ADJF", "ADJS", "PRTF", "PRTS", "NUMR", "PREP"}
-        first_parses = parses_by_word[0]
-        if not any((nominal_modifiers - {"PREP"}) & parse.tag.grammemes for parse in first_parses):
-            if not all("UNKN" in parse.tag for parse in first_parses):
+        selected = [parses[0] for parses in parses_by_word]
+
+        first_tag = selected[0].tag
+        if not ((nominal_modifiers - {"PREP"}) & first_tag.grammemes):
+            if "UNKN" not in first_tag:
                 return False
 
-        head_parses = parses_by_word[-1]
-        if not any(nominal_heads & parse.tag.grammemes for parse in head_parses):
+        head_tag = selected[-1].tag
+        if not (nominal_heads & head_tag.grammemes):
             # Preserve unknown proper names, but do not accept a known adverb,
             # verb, pronoun or other grammatical form as a concept head.
-            if not all("UNKN" in parse.tag for parse in head_parses):
+            if "UNKN" not in head_tag:
                 return False
 
-        for parses in parses_by_word[:-1]:
-            if any(nominal_modifiers & parse.tag.grammemes for parse in parses):
+        for parse in selected[:-1]:
+            if nominal_modifiers & parse.tag.grammemes:
                 continue
-            if all("UNKN" in parse.tag for parse in parses):
+            if "UNKN" in parse.tag:
                 continue
             return False
         return True
