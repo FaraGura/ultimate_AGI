@@ -137,11 +137,26 @@ class KnowledgeExtractor:
             main_subject = definition["subject"]
             facts.append({**definition, "confidence": 0.6})
 
+            list_section = True
+            accepted_sections = {
+                "свойства", "свойство", "функции", "действия",
+                "характеристики", "особенности", "что умеет", "что может",
+            }
             for line in lines[definition_index + 1:]:
                 stripped = line.strip()
-                if not stripped or re.match(r"^(?:\*{3,}|_{3,}|-{3,})$", stripped):
+                if not stripped:
                     continue
-                if re.match(r"^#{1,6}\s*", stripped):
+                if re.match(r"^(?:\*{3,}|_{3,}|-{3,})$", stripped):
+                    list_section = False
+                    continue
+
+                heading = re.match(r"^#{1,6}\s*(.+?)\s*#*$", stripped)
+                section_text = heading.group(1).strip() if heading else stripped
+                section_text = section_text.strip("*_ ").rstrip(":").strip().lower()
+                if heading or (stripped.endswith(":") and not re.match(r"^(?:[*+-]|\d+[.)])\s+", stripped)):
+                    list_section = section_text in accepted_sections
+                    continue
+                if not list_section:
                     continue
 
                 # Accept unordered and ordered list items, but never split
