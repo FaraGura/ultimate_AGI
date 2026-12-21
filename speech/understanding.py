@@ -299,8 +299,11 @@ class Understanding:
                 self.wm.set_topic(self.topic)
                 self.wm.conversation_context = self.wm.conversation_context[-7:]   # ёмкость ~7 элементов
 
-    def _remember_frame_referents(self, frame, _depth: int = 0, salience_scale: float = 1.0):
-        """Запоминает участников кадра; реплики Эхо получают меньший вес, чем речь пользователя."""
+    def _remember_frame_referents(
+        self, frame, _depth: int = 0, salience_scale: float = 1.0,
+        speaker: str = "user",
+    ):
+        """Запоминает участников с учётом того, кто произнёс реплику."""
         if frame is None or _depth > 4:
             return
         predicate = getattr(frame, "pred", "") or getattr(frame, "xcomp", "")
@@ -313,6 +316,7 @@ class Understanding:
                     "text": event_text,
                     "predicate": predicate,
                     "subject": getattr(getattr(frame, "subj", None), "lemma", ""),
+                    "speaker": speaker,
                     "turn": self._dialogue_turn,
                 })
         roles = (
@@ -332,10 +336,22 @@ class Understanding:
             refs.append((target, 2.5 * salience_scale, role))
 
         for ref, salience, role in refs:
-            if ref is None or getattr(ref, "kind", None) not in ("thing", "person"):
+            if ref is None:
                 continue
             lemma = normalize(getattr(ref, "lemma", "") or "")
-            if not lemma or lemma in PRONOUNS_1 | PRONOUNS_2 or len(lemma) < 2:
+            if not lemma:
+                continue
+
+            # Лицо определяется относительно автора конкретной реплики:
+            # «я» в сообщении человека — собеседник, а «я» в ответе — Эхо.
+            if lemma in PRONOUNS_1:
+                lemma = self.SELF_NODE if speaker == "echo" else self.user_node
+            elif lemma in PRONOUNS_2:
+                lemma = self.user_node if speaker == "echo" else self.SELF_NODE
+            elif getattr(ref, "kind", None) not in ("thing", "person"):
+                continue
+
+            if len(lemma) < 2:
                 continue
             try:
                 tag = self.morph.parse(lemma)[0].tag if self.morph else None
@@ -360,7 +376,7 @@ class Understanding:
         subframes = getattr(frame, "sub", None) or {}
         if isinstance(subframes, dict):
             for subframe in subframes.values():
-                self._remember_frame_referents(subframe, _depth + 1, salience_scale)
+                self._remember_frame_referents(subframe, _depth + 1, salience_scale, speaker)
 
     def observe_dialogue_context(self, text: str):
         """Учитывает участников реплики, даже если Mind перехватил её до handle()."""
@@ -2296,7 +2312,7 @@ class Understanding:
                     continue
                 try:
                     frame = self.sem.parser.parse(sentence)
-                    self._remember_frame_referents(frame, salience_scale=0.75)
+                    self._remember_frame_referents(frame, salience_scale=0.75, speaker="echo")
                 except Exception as e:
                     self.core.logger.debug(f"[Контекст диалога] не удалось разобрать собственную реплику: {e}")
         last = self.core._last_statement or {}
