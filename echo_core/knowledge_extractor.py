@@ -80,74 +80,86 @@ class KnowledgeExtractor:
 
         return "HAS_PROPERTY", text
 
+    def _definition_from_line(self, line: str) -> Optional[Dict[str, str]]:
+        """Extract one explicit definition without crossing a Markdown line."""
+        candidate = line.strip()
+        if not candidate or candidate.startswith("#"):
+            return None
+
+        section_labels = {
+            "свойства", "свойство", "функции", "действия", "характеристики",
+            "особенности", "дополнительно", "описание", "примечание",
+        }
+        for knowledge_type, relation, patterns in self.PATTERNS:
+            for pattern in patterns:
+                match = re.fullmatch(pattern, candidate, re.IGNORECASE)
+                if not match:
+                    continue
+                subject = match.group(1).strip().strip("*_ ").rstrip(".,!?;:")
+                obj = match.group(2).strip().strip("*_ ").rstrip(".,!?;:")
+                if (
+                    len(subject) <= 1 or len(obj) <= 1
+                    or subject.lower() in self.SUBJECT_STOP_WORDS
+                    or subject.lower() in section_labels
+                    or re.match(r"^не\s", obj, re.IGNORECASE)
+                ):
+                    continue
+                return {
+                    "subject": subject,
+                    "relation": relation,
+                    "object": obj,
+                    "type": knowledge_type,
+                }
+        return None
+
     def extract_all(self, text: str) -> List[Dict[str, Any]]:
         if not text or not text.strip():
             return []
         text = self._clean_response(self._preprocess_text(text.strip()))
         lines = text.splitlines()
-        facts = []
-        main_subject = None
 
         negative = self._extract_negation(text)
         if negative:
             return [negative]
 
-        # A definition belongs to its own line; headings and later bullets
-        # must never become part of the subject.
-        first_line_index = None
+        # Parse structure line by line. Headings are presentation metadata;
+        # definitions and list items are independent content units.
+        definition = None
+        definition_index = -1
         for index, line in enumerate(lines):
-            if line.strip():
-                first_line_index = index
+            definition = self._definition_from_line(line)
+            if definition:
+                definition_index = index
                 break
 
-        if first_line_index is not None:
-            first_line = lines[first_line_index].strip()
-            for knowledge_type, relation, patterns in self.PATTERNS:
-                for pattern in patterns:
-                    match = re.match(pattern, first_line, re.IGNORECASE)
-                    if not match:
-                        continue
-                    subject = match.group(1).strip().rstrip(".,!?;:")
-                    obj = match.group(2).strip().rstrip(".,!?;:")
-                    if re.match(r"^не\s", obj, re.IGNORECASE):
-                        break
-                    if len(subject) > 1 and len(obj) > 1 and subject.lower() not in self.SUBJECT_STOP_WORDS:
-                        main_subject = subject
-                        facts.append({
-                            "subject": subject,
-                            "relation": relation,
-                            "object": obj,
-                            "type": knowledge_type,
-                            "confidence": 0.6,
-                        })
-                    break
+        facts: List[Dict[str, Any]] = []
+        if definition:
+            main_subject = definition["subject"]
+            facts.append({**definition, "confidence": 0.6})
 
-        if main_subject:
-            for index, line in enumerate(lines):
-                if index <= first_line_index:
-                    continue
+            for line in lines[definition_index + 1:]:
                 stripped = line.strip()
-                if not stripped or re.match(r"^(?:\*{3,}|#{1,6}\s*)$", stripped):
+                if not stripped or re.match(r"^(?:\*{3,}|_{3,}|-{3,})$", stripped):
+                    continue
+                if re.match(r"^#{1,6}\s*", stripped):
                     continue
 
-                # Only explicit line-leading Markdown list markers count.
-                item_match = re.match(r"^(?:\*|-|\d+[.)])\s+(.+)$", stripped)
+                # Accept unordered and ordered list items, but never split
+                # ordinary prose into fragments.
+                item_match = re.match(r"^(?:[*+-]|\d+[.)])\s+(.+)$", stripped)
                 if not item_match:
                     continue
                 content = item_match.group(1).strip()
                 if not content:
                     continue
-                if re.match(
-                    r"^(свойства|свойство|функции|действия|характеристики|особенности|что умеет|что может)[:\s]*$",
-                    content.lower(),
-                ):
-                    continue
+
                 relation, object_text = self._classify_list_item(content)
+                object_text = object_text.strip().rstrip(".,!?;:")
                 if relation and object_text:
                     facts.append({
                         "subject": main_subject,
                         "relation": relation,
-                        "object": object_text.strip().rstrip(".,!?;:"),
+                        "object": object_text,
                         "type": "list_item",
                         "confidence": 0.5,
                     })
