@@ -870,6 +870,8 @@ class Mind:
         """
         plan = getattr(self, "response_plan", None) or {}
         strategy = plan.get("strategy")
+        if self.current is not None and (self.current.decision or {}).get("pending_dialogue_response"):
+            return reply
         generic_ack = strip_tag(reply).strip().casefold().rstrip(".!?… ")
         is_generic_ack = generic_ack in {"поняла", "понятно"}
         u = self.u
@@ -1313,6 +1315,11 @@ class Mind:
                 # Слабая связь остаётся явно неуверенной, но без длинной
                 # мета-фразы. Содержание ответа остаётся главным.
                 return "Кажется, " + statement[:1].lower() + statement[1:] + ". Если я связала это не с тем вопросом, поправь меня."
+
+            # Не задаю второй вопрос, если готовая реплика уже содержит вопрос
+            # или просьбу. Инициатива не должна перебивать текущую нить разговора.
+            if "?" in strip_tag(reply):
+                return reply
 
             # Использую найденную память только тогда, когда её участники действительно пересекаются с понятиями текущей реплики.
             if strategy in ("continue", "ask"):
