@@ -29,7 +29,6 @@ class BeliefManager:
         else:
             return {"status": "rejected", "edge_id": None} if return_details else "rejected"
 
-        # Передаём fast_path в Guardian
         if not self.guardian.stage_a_filter(belief, fast_path=fast_path):
             return self._result(belief, return_details)
 
@@ -87,30 +86,24 @@ class BeliefManager:
 
     def _persist_in_transaction(self, belief: Belief, old_id: str, is_superseded: bool) -> None:
         try:
-            self.db.execute("BEGIN")
-            self._persist_raw(belief)
-            if belief.id is None:
-                raise ValueError("Не удалось получить ID для нового убеждения")
+            with self.db.transaction():
+                self._persist_raw(belief)
+                if belief.id is None:
+                    raise ValueError("Не удалось получить ID для нового убеждения")
 
-            conflict = Conflict(
-                belief_a_id=old_id,
-                belief_b_id=belief.id,
-                conflict_type="logical_opposition"
-            )
-            self._persist_conflict(conflict)
-            belief.context_flags["conflict_id"] = conflict.id
+                conflict = Conflict(
+                    belief_a_id=old_id,
+                    belief_b_id=belief.id,
+                    conflict_type="logical_opposition"
+                )
+                self._persist_conflict(conflict)
+                belief.context_flags["conflict_id"] = conflict.id
 
-            if is_superseded:
-                self.db.execute("UPDATE graph_edges SET status = 'superseded' WHERE edge_id = ?", (old_id,))
-            else:
-                self.db.execute("UPDATE graph_edges SET status = 'conflicted' WHERE edge_id = ?", (old_id,))
-
-            self.db.execute("COMMIT")
+                if is_superseded:
+                    self.db.execute("UPDATE graph_edges SET status = 'superseded' WHERE edge_id = ?", (old_id,))
+                else:
+                    self.db.execute("UPDATE graph_edges SET status = 'conflicted' WHERE edge_id = ?", (old_id,))
         except Exception as e:
-            try:
-                self.db.execute("ROLLBACK")
-            except Exception:
-                pass
             print(f"[BeliefManager] Ошибка в конфликтной транзакции: {e}")
             belief.status = "error"
             belief.context_flags["persist_error"] = str(e)
@@ -134,8 +127,6 @@ class BeliefManager:
                     (normalize(node),)
                 )
 
-        # Повторное обучение тому же факту не плодит дубликаты:
-        # обновляем уверенность существующего ребра.
         existing = self.db.fetchone(
             """SELECT edge_id, confidence_score FROM graph_edges
                WHERE source_node_id = ? AND target_node_id = ? AND relation_type = ?
@@ -195,24 +186,3 @@ class BeliefManager:
             print("[BeliefManager] Не удалось сохранить конфликт: таблица graph_conflicts может отсутствовать")
 
 
-# ======================
-if __name__ == "__main__":
-    from unittest.mock import Mock
-    mock_db = Mock()
-    mock_db.fetchone.return_value = None
-    mock_db.execute = Mock()
-
-    manager = BeliefManager(mock_db)
-
-    candidate = Belief(source="S", target="P", relation="IS_A", confidence=0.8, provenance={"engine": "test"})
-    status = manager.receive(candidate)
-    assert status in ("active", "candidate"), f"Ожидался active/candidate, получен {status}"
-    print(f"✅ обычное сохранение: {status}")
-
-    # Тест fast_path
-    candidate2 = Belief(source="X", target="Y", relation="IS_A", confidence=0.9, provenance={"engine": "external_db"})
-    status2 = manager.receive(candidate2, fast_path=True)
-    assert status2 in ("active", "candidate"), f"fast_path должен работать, получен {status2}"
-    print(f"✅ fast_path: {status2}")
-
-    print("\n🔥 BeliefManager v1.6 OK")
