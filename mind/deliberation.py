@@ -1999,7 +1999,7 @@ class Deliberation:
 
         def clean(value):
             value = str(value or "").strip()
-            return value.strip(" \\t.,!?;:«»\\"'")
+            return value.strip(" \t.,!?;:«»\"'")
 
         topic_parts = []
         if frame is not None:
