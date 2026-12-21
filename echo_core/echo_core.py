@@ -1662,7 +1662,10 @@ class EchoCore:
 
     def _remember_episode(self, user_text: str, response: str, frame: Optional[dict], act: str) -> None:
         importance = self._episode_importance(frame, act)
-        episode_id = self.memory.remember_episode(user_text, response, importance=importance)
+        episode_id = self.memory.remember_episode(
+            user_text, response, importance=importance,
+            turn_id=getattr(self, "_current_turn_id", None),
+        )
         # Mind.finish обогатит эту же запись итогом принятого решения.
         self._last_episode_id = episode_id
         # Каждый завершённый диалоговый ход становится отдельным временным происшествием.
