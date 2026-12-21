@@ -237,11 +237,14 @@ class KnowledgeExtractor:
             # Negation is evaluated per statement, never as a document-wide
             # short-circuit that could discard facts on neighboring lines.
             statement = re.sub(r"^(?:[*+-]|\d+[.)])\s+", "", stripped)
+            heading_prefix = re.match(r"^(#{1,6})\s*(.*)$", statement)
+            if heading_prefix:
+                statement = heading_prefix.group(2)
             negative = self._extract_negation(statement)
             if negative:
                 facts.append(negative)
                 current_subject = negative["subject"]
-                current_heading_level = None
+                current_heading_level = len(heading_prefix.group(1)) if heading_prefix else None
                 list_section = True
                 last_list_indent = -1
                 last_list_item_is_section = True
@@ -250,7 +253,7 @@ class KnowledgeExtractor:
             definition = self._definition_from_line(stripped)
             if definition:
                 current_subject = definition["subject"]
-                current_heading_level = None
+                current_heading_level = len(heading_prefix.group(1)) if heading_prefix else None
                 facts.append({**definition, "confidence": 0.6})
                 list_section = True
                 last_list_indent = -1
