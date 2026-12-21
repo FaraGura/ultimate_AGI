@@ -109,7 +109,7 @@ class MemoryAwareness:
         # Отдельная запись на каждое свидетельство сохраняет условия его
         # появления. learning_journal остаётся сводным индексом действующего
         # факта и не теряет прежнюю историю при повторном подтверждении.
-        if source_text:
+        if source_text and method in ("user", "ai_teacher", "tester"):
             self.db.execute(
                 "INSERT INTO evidence_observations "
                 "(subject, relation, object, method, source_text, created) "
