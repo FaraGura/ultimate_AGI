@@ -1081,9 +1081,14 @@ class EchoCore:
         if unknown_word is None:
             unknown_word = self._find_unknown_word(user_text)
         self._current_user_text = user_text.strip()
+        pending_before = getattr(u, "pending", None)
         text = u.resolve(user_text)
         try:
             reply, rest = u.handle(text)
+            if reply and pending_before:
+                mind = getattr(self, "mind", None)
+                if mind is not None and mind.current is not None:
+                    mind.current.decision["pending_dialogue_response"] = True
         except Exception as e:
             self.logger.error(f"[Понимание] {e}", exc_info=True)
             reply, rest = None, None
