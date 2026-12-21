@@ -925,6 +925,11 @@ class EchoCore:
         ]
 
     def process_dialogue_turn(self, turn_id: str) -> str:
+        """Атомарно обрабатывает один ход в пределах экземпляра Echo."""
+        with self._turn_lock:
+            return self._process_dialogue_turn_locked(turn_id)
+
+    def _process_dialogue_turn_locked(self, turn_id: str) -> str:
         """Генерирует ответ или возвращает уже сохранённый; ответ фиксируется до UI."""
         row = self.db.fetchone(
             "SELECT user_text, teaching_mode, status, response "
@@ -938,11 +943,19 @@ class EchoCore:
             return saved_response or "…"
 
         now = time.time()
-        self.db.execute(
+        claimed = self.db.execute(
             "UPDATE dialogue_outbox SET status='processing', updated_at=? "
-            "WHERE turn_id=? AND status IN ('queued', 'processing')",
+            "WHERE turn_id=? AND status='queued'",
             (now, turn_id),
         )
+        if claimed.rowcount != 1:
+            current = self.db.fetchone(
+                "SELECT status, response FROM dialogue_outbox WHERE turn_id=?",
+                (turn_id,),
+            )
+            if current and current[0] in ("ready", "delivered"):
+                return current[1] or "…"
+            raise RuntimeError(f"Диалоговый ход {turn_id} уже обрабатывается")
         error_text = None
         try:
             response = self.generate_response(
