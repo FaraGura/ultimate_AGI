@@ -834,7 +834,7 @@ class Understanding:
         closing = self._close_identity()
         if closing:
             replies.append(closing)
-        if not parts and not replies:
+        if not parts and not replies and not leftovers:
             return None, None
         # Пунктуация уже сохранена в тексте каждого предложения.
         # Повторно добавлять общий '?' нельзя: у многофразовой реплики он
