@@ -91,6 +91,21 @@ class ShadowLearning:
             "CREATE INDEX IF NOT EXISTS idx_shadow_reflections_task "
             "ON shadow_reflections(task_id, created_at)"
         )
+        # Общие свойства разных субъектов хранятся как гипотезы,
+        # отдельно от подтверждённого графа знаний.
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS shadow_patterns (
+                   pattern_key TEXT PRIMARY KEY,
+                   relation TEXT NOT NULL,
+                   object_value TEXT NOT NULL,
+                   members_json TEXT NOT NULL,
+                   evidence_json TEXT NOT NULL,
+                   evidence_count INTEGER NOT NULL DEFAULT 0,
+                   status TEXT NOT NULL DEFAULT 'hypothesis',
+                   first_seen REAL NOT NULL,
+                   last_seen REAL NOT NULL
+               )"""
+        )
         # Неразрешённые группы свидетельств, собранные во время сна.
         # Они сохраняют происхождение и не попадают в подтверждённые знания.
         self.db.execute(
@@ -367,7 +382,7 @@ class ShadowLearning:
             reflections = self._compare_with_history(task_id, candidates)
             self._save_observation(
                 payload, candidates,
-                "candidate" if candidates else "no_candidate"
+                "candidate" if candidates else "observed"
             )
             self._save_reflections(task_id, reflections)
             self.db.execute(
@@ -442,7 +457,7 @@ class ShadowLearning:
             """SELECT id, source_text, candidates_json, created_at,
                       source_kind, source_role, modality, confidence_basis
                FROM shadow_observations
-               WHERE status='candidate'
+               WHERE status IN ('candidate', 'observed')
                ORDER BY analyzed_at DESC, id DESC LIMIT ?""",
             (observation_limit,),
         )
@@ -484,7 +499,7 @@ class ShadowLearning:
                 })
 
         now = time.time()
-        summary = {"groups": 0, "divergent": 0, "repeated": 0, "focuses": []}
+        summary = {"groups": 0, "divergent": 0, "repeated": 0, "patterns": [], "focuses": []}
         for (subject_key, relation_key), group in groups.items():
             targets = group["targets"]
             observation_ids = {
@@ -564,7 +579,107 @@ class ShadowLearning:
                 "evidence_count": len(observation_ids),
                 "target_count": len(targets),
             })
+        summary["patterns"] = self._consolidate_shared_patterns(
+            observation_limit=observation_limit, evidence_limit=evidence_limit
+        )
         return summary
+
+    def _consolidate_shared_patterns(self, observation_limit=1000, evidence_limit=12):
+        """Выявляет общие связи у разных субъектов; сохраняет только гипотезы."""
+        rows = self.db.fetchall(
+            """SELECT id, source_text, candidates_json, created_at
+               FROM shadow_observations
+               WHERE status='candidate'
+               ORDER BY analyzed_at DESC, id DESC LIMIT ?""",
+            (observation_limit,),
+        )
+        groups = {}
+        for observation_id, source_text, raw, created_at in rows:
+            try:
+                candidates = json.loads(raw or "[]")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(candidates, list):
+                continue
+            for candidate in candidates:
+                if not isinstance(candidate, dict):
+                    continue
+                subject, relation, obj = self._candidate_key(candidate)
+                if not subject or not relation or not obj:
+                    continue
+                group = groups.setdefault((relation, obj), {"members": {}, "evidence": []})
+                group["members"].setdefault(subject, str(candidate.get("subject") or "").strip())
+                group["evidence"].append({
+                    "observation_id": observation_id,
+                    "subject": str(candidate.get("subject") or "").strip(),
+                    "source_text": str(source_text or "")[:1200],
+                    "created_at": created_at,
+                })
+
+        now = time.time()
+        patterns = []
+        for (relation, obj), group in groups.items():
+            members = list(group["members"].values())
+            evidence = group["evidence"]
+            episode_ids = {item["observation_id"] for item in evidence}
+            if len(members) < 2 or len(episode_ids) < 2:
+                continue
+            evidence.sort(
+                key=lambda item: (float(item.get("created_at") or 0), item["observation_id"]),
+                reverse=True,
+            )
+            evidence = evidence[:evidence_limit]
+            pattern_key = json.dumps([relation, obj], ensure_ascii=False, separators=(",", ":"))
+            self.db.execute(
+                """INSERT INTO shadow_patterns
+                   (pattern_key, relation, object_value, members_json, evidence_json,
+                    evidence_count, status, first_seen, last_seen)
+                   VALUES (?, ?, ?, ?, ?, ?, 'hypothesis', ?, ?)
+                   ON CONFLICT(pattern_key) DO UPDATE SET
+                       members_json=excluded.members_json,
+                       evidence_json=excluded.evidence_json,
+                       evidence_count=excluded.evidence_count,
+                       last_seen=excluded.last_seen""",
+                (
+                    pattern_key, relation, obj,
+                    json.dumps(members, ensure_ascii=False),
+                    json.dumps(evidence, ensure_ascii=False),
+                    len(episode_ids), now, now,
+                ),
+            )
+            patterns.append({
+                "relation": relation, "object": obj, "members": members,
+                "evidence_count": len(episode_ids), "status": "hypothesis",
+            })
+        return patterns
+
+    def recent_shared_patterns(self, limit=20):
+        try:
+            limit = max(1, min(200, int(limit)))
+        except (TypeError, ValueError):
+            limit = 20
+        rows = self.db.fetchall(
+            """SELECT relation, object_value, members_json, evidence_json,
+                      evidence_count, status, first_seen, last_seen
+               FROM shadow_patterns ORDER BY last_seen DESC LIMIT ?""",
+            (limit,),
+        )
+        result = []
+        for relation, obj, members_raw, evidence_raw, count, status, first_seen, last_seen in rows:
+            try:
+                members = json.loads(members_raw or "[]")
+            except (TypeError, ValueError):
+                members = []
+            try:
+                evidence = json.loads(evidence_raw or "[]")
+            except (TypeError, ValueError):
+                evidence = []
+            result.append({
+                "relation": relation, "object": obj, "members": members,
+                "evidence": evidence, "evidence_count": count,
+                "status": status, "first_seen": first_seen, "last_seen": last_seen,
+            })
+        return result
 
     @staticmethod
     def _sleep_focus_priority(focus, now=None):
