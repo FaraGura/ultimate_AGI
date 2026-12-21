@@ -1092,6 +1092,7 @@ class EchoCore:
         # механизм активного обучения, а не теряется в общем семантическом разборе.
         pending_teach = self.dialogue_controller.pending_teach
         if pending_teach.is_active():
+            self._current_user_text = user_text.strip()
             try:
                 act = self.episode_builder.speech_act.classify(user_text)
                 teaching_reply = pending_teach.handle_response(user_text, act)
