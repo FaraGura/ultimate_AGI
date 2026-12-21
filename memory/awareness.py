@@ -69,6 +69,16 @@ class MemoryAwareness:
                    created REAL NOT NULL, updated REAL)""")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_journal_subject ON learning_journal(subject)")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_journal_created ON learning_journal(created)")
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS evidence_observations (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   subject TEXT NOT NULL, relation TEXT NOT NULL, object TEXT NOT NULL,
+                   method TEXT, source_text TEXT, created REAL NOT NULL)"""
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_evidence_observation_fact "
+            "ON evidence_observations(subject, relation, object, created)"
+        )
 
     def _migrate_modal_actions(self):
         """Однократно: «может мочь двигаться» → «может двигаться» (ошибка разбора «могут …»)."""
@@ -96,6 +106,17 @@ class MemoryAwareness:
 
     def record(self, subject: str, relation: str, obj: str, method: str, source_text: Optional[str]):
         now = time.time()
+        # Отдельная запись на каждое свидетельство сохраняет условия его
+        # появления. learning_journal остаётся сводным индексом действующего
+        # факта и не теряет прежнюю историю при повторном подтверждении.
+        if source_text:
+            self.db.execute(
+                "INSERT INTO evidence_observations "
+                "(subject, relation, object, method, source_text, created) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (normalize(subject), relation, normalize(obj), method,
+                 str(source_text)[:1000], now),
+            )
         row = self.db.fetchone(
             "SELECT id FROM learning_journal WHERE subject=? AND relation=? AND object=? AND status='active'",
             (subject, relation, obj))
@@ -106,6 +127,21 @@ class MemoryAwareness:
             "INSERT INTO learning_journal (subject, relation, object, method, source_text, status, created, updated) "
             "VALUES (?, ?, ?, ?, ?, 'active', ?, ?)",
             (subject, relation, obj, method, (source_text or "")[:300], now, now))
+
+    def observations(self, subject: str, relation: str, obj: str,
+                     limit: int = 12) -> List[Dict]:
+        """Исходные свидетельства факта в хронологическом порядке, новые первыми."""
+        rows = self.db.fetchall(
+            "SELECT method, source_text, created FROM evidence_observations "
+            "WHERE subject=? AND relation=? AND object=? "
+            "ORDER BY created DESC LIMIT ?",
+            (normalize(subject), relation, normalize(obj), max(1, int(limit))),
+        )
+        return [
+            {"method": method or "", "source_text": source_text or "",
+             "created": float(created) if created is not None else None}
+            for method, source_text, created in rows
+        ]
 
     def mark(self, subject: str, relation: str, obj: str, status: str):
         self.db.execute(
