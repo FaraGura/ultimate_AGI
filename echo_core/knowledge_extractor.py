@@ -150,14 +150,26 @@ class KnowledgeExtractor:
         if not morph:
             return True
 
-        parses = morph.parse(words[-1])
-        if not parses:
-            return True
-        if any("NOUN" in parse.tag for parse in parses):
-            return True
-        # Unknown names may be valid concepts; reject only words that morphology
-        # confidently identifies as non-nominal grammatical forms.
-        return all("UNKN" in parse.tag for parse in parses)
+        parses_by_word = [morph.parse(word) for word in words]
+        if any(not parses for parses in parses_by_word):
+            return False
+
+        nominal_heads = {"NOUN"}
+        nominal_modifiers = {"NOUN", "ADJF", "ADJS", "PRTF", "PRTS", "NUMR"}
+        head_parses = parses_by_word[-1]
+        if not any(nominal_heads & parse.tag.grammemes for parse in head_parses):
+            # Preserve unknown proper names, but do not accept a known adverb,
+            # verb, pronoun or other grammatical form as a concept head.
+            if not all("UNKN" in parse.tag for parse in head_parses):
+                return False
+
+        for parses in parses_by_word[:-1]:
+            if any(nominal_modifiers & parse.tag.grammemes for parse in parses):
+                continue
+            if all("UNKN" in parse.tag for parse in parses):
+                continue
+            return False
+        return True
 
     def _first_sentence(self, text: str) -> str:
         """Keep a definition's object inside its first sentence."""
