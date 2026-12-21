@@ -37,6 +37,7 @@ class ShadowLearning:
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
                    source_text TEXT NOT NULL,
                    candidates_json TEXT NOT NULL DEFAULT '[]',
+                   context_json TEXT NOT NULL DEFAULT '{}',
                    status TEXT NOT NULL DEFAULT 'analyzed',
                    created_at REAL NOT NULL,
                    analyzed_at REAL NOT NULL,
@@ -58,6 +59,7 @@ class ShadowLearning:
             "confidence_basis": "TEXT NOT NULL DEFAULT 'extractor_heuristic'",
             "error_text": "TEXT NOT NULL DEFAULT ''",
             "turn_id": "TEXT NOT NULL DEFAULT ''",
+            "context_json": "TEXT NOT NULL DEFAULT '{}'",
         }
         for name, definition in migrations.items():
             if name not in columns:
@@ -232,13 +234,18 @@ class ShadowLearning:
         now = time.time()
         self.db.execute(
             """INSERT INTO shadow_observations
-               (source_text, candidates_json, status, created_at, analyzed_at,
+               (source_text, candidates_json, context_json, status, created_at, analyzed_at,
                 source_kind, source_role, modality, confidence_basis, error_text, turn_id)
-               VALUES (?, ?, ?, ?, ?, 'dialogue_turn', 'interlocutor',
+               VALUES (?, ?, ?, ?, ?, ?, 'dialogue_turn', 'interlocutor',
                        'unclassified', 'extractor_heuristic', ?, ?)""",
             (
                 str(payload.get("user_text") or ""),
                 json.dumps(candidates, ensure_ascii=False),
+                json.dumps({
+                    "echo_reply": payload.get("echo_reply", ""),
+                    "initial_thoughts": payload.get("initial_thoughts", []),
+                    "action": payload.get("action", {}),
+                }, ensure_ascii=False),
                 status,
                 float(payload.get("created_at") or now),
                 now,
@@ -278,17 +285,30 @@ class ShadowLearning:
                     if not isinstance(previous, dict):
                         continue
                     old_subject, old_relation, old_obj = self._candidate_key(previous)
-                    if old_subject != subject or old_relation != relation or not old_obj:
+                    if not old_obj:
                         continue
-                    if old_obj == obj:
-                        kind = "repeated_support"
-                        note = "Похожее утверждение уже встречалось в другом эпизоде."
-                    else:
-                        kind = "possible_conflict"
+                    if old_subject == subject and old_relation == relation:
+                        if old_obj == obj:
+                            kind = "repeated_support"
+                            note = (
+                                "Та же связь встретилась в другом эпизоде. "
+                                "Это повторное свидетельство, но не самостоятельное доказательство истины."
+                            )
+                        else:
+                            kind = "contextual_variation"
+                            note = (
+                                "У того же субъекта и отношения найдено другое значение. "
+                                "Это может зависеть от условий или контекста; противоречие не установлено."
+                            )
+                    elif old_relation == relation and old_obj == obj and old_subject != subject:
+                        kind = "shared_pattern"
                         note = (
-                            "По тому же субъекту и отношению найдено другое значение. "
-                            "Это требует контекстной проверки, а не автоматического выбора."
+                            "Разные субъекты связаны с одним объектом тем же отношением. "
+                            "Это наблюдаемая общность и возможная закономерность, "
+                            "но пока не общий закон и не подтверждённое знание."
                         )
+                    else:
+                        continue
                     reflections.append({
                         "type": kind,
                         "candidate": candidate,
