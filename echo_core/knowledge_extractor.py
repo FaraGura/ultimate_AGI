@@ -67,32 +67,48 @@ class KnowledgeExtractor:
         if not text:
             return "", ""
 
-        lowered = text.lower()
-        if re.match(r'^(свойства|свойство|свойства:|свойство:|функции|действия|что умеет|что может|особенности|характеристики)', lowered):
-            return "", ""
-
-        if re.match(r'^(\*{3,}|#{1,6}|\*{1,2}[^*]+\*{1,2}|\*{1,2}[^*]+)$', text):
-            return "", ""
-
-        if re.search(r'\b(может|умеет|способен|можно|служит|используется|предназначен|предназначена|предназначено)\b', lowered):
-            return "CAN_DO", text
-
-        if re.search(r'\b(имеет|обладает|состоит|является|представляет|характеризуется|сладкое|красное|белое|мягкое|твердый|гладкий|круглый|плоский|глубокий|большой|маленький|длинный|короткий|мягкий|хрупкий|тяжёлый|лёгкий|плотный|гибкий|яркий|тихий|шумный|вкусный|полезный|опасный|полезен)\b', lowered):
+        morph = self._get_morph()
+        if not morph:
+            # Without morphology, retain the previous conservative default.
             return "HAS_PROPERTY", text
 
-        # For an unrecognized predicate, use morphology rather than a growing
-        # list of verb triggers. Adjectival and nominal fragments remain properties.
-        morph = self._get_morph()
         first_word = re.match(r"[А-Яа-яЁё-]+", text)
-        if morph and first_word:
-            parses = morph.parse(first_word.group(0))
-            if any(
-                {"VERB", "INFN"} & parse.tag.grammemes
-                for parse in parses[:3]
-            ):
-                return "CAN_DO", text
+        if not first_word:
+            return "", ""
 
-        return "HAS_PROPERTY", text
+        parses = morph.parse(first_word.group(0))
+        if not parses:
+            return "", ""
+        best = parses[0]
+        lemma = best.normal_form
+
+        # These predicates express possession, composition or classification,
+        # not an action the subject is capable of performing.
+        property_predicates = {
+            "иметь", "обладать", "состоять", "являться",
+            "характеризоваться",
+        }
+        function_predicates = {
+            "служить", "использоваться", "предназначаться",
+        }
+        capability_predicates = {"мочь", "уметь", "способный"}
+
+        if lemma in capability_predicates:
+            return "CAN_DO", text
+        if lemma in property_predicates:
+            return "HAS_PROPERTY", text
+        if lemma in function_predicates:
+            return "CAN_DO", text
+
+        grammemes = best.tag.grammemes
+        if {"ADJF", "ADJS", "PRTF", "PRTS"} & grammemes:
+            return "HAS_PROPERTY", text
+        if "NOUN" in grammemes:
+            return "IS_A", text
+        if {"VERB", "INFN"} & grammemes:
+            return "CAN_DO", text
+
+        return "", ""
 
     def _definition_from_line(self, line: str) -> Optional[Dict[str, str]]:
         """Extract one explicit definition without crossing a Markdown line."""
