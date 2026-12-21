@@ -69,16 +69,6 @@ class MemoryAwareness:
                    created REAL NOT NULL, updated REAL)""")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_journal_subject ON learning_journal(subject)")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_journal_created ON learning_journal(created)")
-        self.db.execute(
-            """CREATE TABLE IF NOT EXISTS evidence_observations (
-                   id INTEGER PRIMARY KEY AUTOINCREMENT,
-                   subject TEXT NOT NULL, relation TEXT NOT NULL, object TEXT NOT NULL,
-                   method TEXT, source_text TEXT, created REAL NOT NULL)"""
-        )
-        self.db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_evidence_observation_fact "
-            "ON evidence_observations(subject, relation, object, created)"
-        )
 
     def _migrate_modal_actions(self):
         """Однократно: «может мочь двигаться» → «может двигаться» (ошибка разбора «могут …»)."""
@@ -106,17 +96,6 @@ class MemoryAwareness:
 
     def record(self, subject: str, relation: str, obj: str, method: str, source_text: Optional[str]):
         now = time.time()
-        # Отдельная запись на каждое свидетельство сохраняет условия его
-        # появления. learning_journal остаётся сводным индексом действующего
-        # факта и не теряет прежнюю историю при повторном подтверждении.
-        if source_text and method in ("user", "ai_teacher", "tester"):
-            self.db.execute(
-                "INSERT INTO evidence_observations "
-                "(subject, relation, object, method, source_text, created) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (normalize(subject), relation, normalize(obj), method,
-                 str(source_text)[:1000], now),
-            )
         row = self.db.fetchone(
             "SELECT id FROM learning_journal WHERE subject=? AND relation=? AND object=? AND status='active'",
             (subject, relation, obj))
@@ -130,10 +109,10 @@ class MemoryAwareness:
 
     def observations(self, subject: str, relation: str, obj: Optional[str] = None,
                      limit: int = 12) -> List[Dict]:
-        """Исходные свидетельства факта или отношения; новые записи первыми."""
+        """Доступные исходные фразы для факта или отношения из текущего журнала."""
         query = (
-            "SELECT method, source_text, created FROM evidence_observations "
-            "WHERE subject=? AND relation=?"
+            "SELECT method, source_text, created FROM learning_journal "
+            "WHERE subject=? AND relation=? AND status IN ('active','confirmed')"
         )
         params = [normalize(subject), relation]
         if obj is not None:
