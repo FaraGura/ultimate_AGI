@@ -180,9 +180,12 @@ class MemoryManager:
             self.logger.error(f"Ошибка сохранения факта: {e}")
             return False
 
-    def remember_episode(self, user_text: str, echo_response: str, importance: float = 0.5) -> Optional[str]:
+    def remember_episode(self, user_text: str, echo_response: str, importance: float = 0.5,
+                         turn_id: Optional[str] = None) -> Optional[str]:
         """Сохраняет эпизод диалога и возвращает его стабильный ключ."""
-        episode_key = self.episodic.record_episode(user_text, echo_response, importance=importance)
+        episode_key = self.episodic.record_episode(
+            user_text, echo_response, importance=importance, turn_id=turn_id
+        )
         if episode_key is None:
             return None
         self._episode_counter += 1
