@@ -38,9 +38,13 @@ class KnowledgeExtractor:
         return False
 
     def _preprocess_text(self, text: str) -> str:
-        text = re.sub(r"\*{1,3}([^*]+?)\*{1,3}", r"\1", text)
-        text = text.replace("\\", "")
-        return text
+        # Markdown is normalized line by line so emphasis cannot cross list boundaries.
+        lines = []
+        for line in text.splitlines():
+            line = re.sub(r"\\*\\*(.*?)\\*\\*", r"\\1", line)
+            line = re.sub(r"(?<!\\*)\\*([^*]+)\\*(?!\\*)", r"\\1", line)
+            lines.append(line)
+        return "\\n".join(lines)
 
     def _clean_response(self, text: str) -> str:
         lines = text.split('\n')
@@ -77,9 +81,10 @@ class KnowledgeExtractor:
         return "HAS_PROPERTY", text
 
     def extract_all(self, text: str) -> List[Dict[str, Any]]:
-        if not text or not text.strip(): return []
-        text = self._preprocess_text(text.strip())
-        text = self._clean_response(text)
+        if not text or not text.strip():
+            return []
+        text = self._clean_response(self._preprocess_text(text.strip()))
+        lines = text.splitlines()
         facts = []
         main_subject = None
 
@@ -87,44 +92,65 @@ class KnowledgeExtractor:
         if negative:
             return [negative]
 
-        for knowledge_type, relation, patterns in self.PATTERNS:
-            for pattern in patterns:
-                match = re.match(pattern, text, re.IGNORECASE)
-                if match:
+        # A definition belongs to its own line; headings and later bullets
+        # must never become part of the subject.
+        first_line_index = None
+        for index, line in enumerate(lines):
+            if line.strip():
+                first_line_index = index
+                break
+
+        if first_line_index is not None:
+            first_line = lines[first_line_index].strip()
+            for knowledge_type, relation, patterns in self.PATTERNS:
+                for pattern in patterns:
+                    match = re.match(pattern, first_line, re.IGNORECASE)
+                    if not match:
+                        continue
                     subject = match.group(1).strip().rstrip(".,!?;:")
                     obj = match.group(2).strip().rstrip(".,!?;:")
-                    if re.match(r"^не\s", obj, re.IGNORECASE):
-                        break  # «X это не Y» — отрицание, а не утверждение «X — это не-Y»
-                    if len(subject) > 1 and len(obj) > 1:
-                        if subject.lower() not in self.SUBJECT_STOP_WORDS:
-                            main_subject = subject
-                            facts.append({"subject": subject, "relation": relation, "object": obj, "type": knowledge_type, "confidence": 0.6})
+                    if re.match(r"^не\\s", obj, re.IGNORECASE):
+                        break
+                    if len(subject) > 1 and len(obj) > 1 and subject.lower() not in self.SUBJECT_STOP_WORDS:
+                        main_subject = subject
+                        facts.append({
+                            "subject": subject,
+                            "relation": relation,
+                            "object": obj,
+                            "type": knowledge_type,
+                            "confidence": 0.6,
+                        })
                     break
 
         if main_subject:
-            for line in text.split('\n'):
+            for index, line in enumerate(lines):
+                if index <= first_line_index:
+                    continue
                 stripped = line.strip()
-                if not stripped:
+                if not stripped or re.match(r"^(?:\\*{3,}|#{1,6}\\s*)$", stripped):
                     continue
 
-                if re.match(r'^(\*{3,}|#{1,6}|\*{1,2}[^*]+\*{1,2}|\*{1,2}[^*]+)$', stripped):
+                # Only explicit line-leading Markdown list markers count.
+                item_match = re.match(r"^(?:\\*|-|\\d+[.)])\\s+(.+)$", stripped)
+                if not item_match:
                     continue
-
-                if re.match(r'^(\*|-[^*]|\d+\.)\s+(.+)', stripped):
-                    content = re.sub(r'^(\*|-[^*]|\d+\.)\s+', '', stripped)
-                    if not content:
-                        continue
-                    content = re.sub(r'^\*+', '', content).strip()
-                    if not content:
-                        continue
-                    if content.lower() in self.SUBJECT_STOP_WORDS:
-                        continue
-                    if re.match(r'^(свойства|свойство|функции|действия|характеристики|особенности|что умеет|что может)[:\s]*$', content.lower()):
-                        continue
-                    relation, object_text = self._classify_list_item(content)
-                    if not relation or not object_text:
-                        continue
-                    facts.append({"subject": main_subject, "relation": relation, "object": object_text.strip().rstrip(".,!?;:"), "type": "list_item", "confidence": 0.5})
+                content = item_match.group(1).strip()
+                if not content:
+                    continue
+                if re.match(
+                    r"^(свойства|свойство|функции|действия|характеристики|особенности|что умеет|что может)[:\\s]*$",
+                    content.lower(),
+                ):
+                    continue
+                relation, object_text = self._classify_list_item(content)
+                if relation and object_text:
+                    facts.append({
+                        "subject": main_subject,
+                        "relation": relation,
+                        "object": object_text.strip().rstrip(".,!?;:"),
+                        "type": "list_item",
+                        "confidence": 0.5,
+                    })
 
         if not facts:
             adj_fact = self._extract_adjective_property(text)
