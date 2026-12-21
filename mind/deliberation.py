@@ -1275,6 +1275,8 @@ class Deliberation:
             try:
                 observations = self.aw.observations(
                     subject, stored_relation, target, limit=12
+                ) if target is not None else self.aw.observations(
+                    subject, stored_relation, None, limit=12
                 )
             except Exception:
                 observations = []
@@ -1330,7 +1332,7 @@ class Deliberation:
                 "source": "current_user_utterance",
             }
             proposition["comparison_safe"] = proposition_scope_matches_memory(
-                subject, relation, target, proposition["negated"]
+                subject, relation, None, proposition["negated"]
             ) if target else False
             result["propositions"].append(proposition)
             # Свобода позиции требует не только права согласиться, но и
@@ -1343,6 +1345,15 @@ class Deliberation:
                     )
                     if inferred and not comparison_safe:
                         known = None
+                    if known is not None:
+                        remembered_relation = (
+                            relation if bool(known)
+                            else "NOT_" + relation
+                        )
+                        if not proposition_scope_matches_memory(
+                            subject, remembered_relation, target, False
+                        ):
+                            known = None
                     expected = not proposition["negated"]
                     if known is not None and bool(known) != expected:
                         result.setdefault("disagreements", []).append({
