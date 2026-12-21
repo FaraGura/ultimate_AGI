@@ -311,12 +311,30 @@ class Understanding:
         if predicate and event_text:
             event_key = (event_text.lower(), self._dialogue_turn)
             if not self._dialogue_events or self._dialogue_events[-1].get("key") != event_key:
+                subject_ref = getattr(frame, "subj", None)
+                object_ref = getattr(frame, "obj", None)
+                experiencer_ref = getattr(frame, "experiencer", None)
+                act = getattr(frame, "act", None) or "statement"
+                mood = getattr(frame, "mood", None) or "indicative"
+                # Произнесённое Эхо содержание — запись речевого действия,
+                # а не подтверждение истинности его пропозиций.
                 self._dialogue_events.append({
                     "key": event_key,
                     "text": event_text,
                     "predicate": predicate,
-                    "subject": getattr(getattr(frame, "subj", None), "lemma", ""),
+                    "subject": getattr(subject_ref, "lemma", ""),
+                    "object": getattr(object_ref, "lemma", ""),
+                    "experiencer": getattr(experiencer_ref, "lemma", ""),
                     "speaker": speaker,
+                    "act": act,
+                    "mood": mood,
+                    "negated": bool(getattr(frame, "neg", False)),
+                    "epistemic_status": (
+                        "open_question" if act == "question"
+                        else "hypothetical_utterance" if mood == "conditional"
+                        else "uttered_unverified" if speaker == "echo"
+                        else "dialogue_observation"
+                    ),
                     "turn": self._dialogue_turn,
                 })
         roles = (
