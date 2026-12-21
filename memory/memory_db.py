@@ -127,11 +127,15 @@ class DatabaseManager:
             self._managed_transaction = True
             try:
                 yield self
-            except Exception:
+            except BaseException:
                 self.conn.rollback()
                 raise
             else:
-                self.conn.commit()
+                try:
+                    self.conn.commit()
+                except BaseException:
+                    self.conn.rollback()
+                    raise
             finally:
                 self._managed_transaction = False
 
