@@ -221,6 +221,10 @@ class KnowledgeExtractor:
                 stripped.endswith(":")
                 and not re.match(r"^(?:[*+-]|\d+[.)])\s+", stripped)
             )
+            if heading and section_text not in known_sections and self._is_concept_subject(section_text):
+                current_subject = section_text
+                list_section = True
+                continue
             if heading or is_label:
                 list_section = section_text in accepted_sections
                 continue
