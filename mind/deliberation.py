@@ -1002,6 +1002,11 @@ class Deliberation:
                 "utterance_context": temporal_frame,
             }
             try:
+                # Parser уже хранит условия, причины, цели и предложные
+                # ограничения отдельно от главного предложения. Не теряю их
+                # при самопроверке, но пока не использую как фильтр истины.
+                assertion_structure = u.sem.operator_expression(previous_echo_frame)
+                self_review["assertion_structure"] = self._journal_safe(assertion_structure)
                 own_props = u.sem.props(previous_echo_frame) or []
                 for prop in own_props[:4]:
                     subject = normalize(getattr(prop, "s", "") or "")
@@ -1079,7 +1084,11 @@ class Deliberation:
                         "evidence_records": evidence_records,
                         "comparison_limits": {
                             "meaning": "compared_by_normalized_subject_relation_target_only",
-                            "scope_and_conditions": "not_encoded_in_current_proposition",
+                            "scope_and_conditions": (
+                                "captured_in_assertion_structure_but_not_yet_used_to_filter_evidence"
+                                if self_review.get("assertion_structure")
+                                else "not_available"
+                            ),
                             "time": (
                                 "elapsed_since_previous_echo_turn_available"
                                 if elapsed_since_previous_echo is not None
