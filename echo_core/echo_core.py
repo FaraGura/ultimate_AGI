@@ -1977,14 +1977,8 @@ class EchoCore:
             property_parts, definition_parts, action_parts, related_parts = [], [], [], []
             negative_parts = []
             from_ai_teacher = False
-            class_like_targets = {
-                "фрукт", "плод", "еда", "пища", "напиток", "жидкость", "вещество",
-                "материал", "предмет", "объект", "инструмент", "устройство",
-                "животное", "растение", "дерево", "цветок", "птица", "рыба",
-                "насекомое", "млекопитающее", "человек", "место", "часть",
-                "орган", "явление", "процесс", "действие", "состояние",
-            }
-
+            # RELATED_TO означает ассоциацию, а не принадлежность к классу.
+            # Определения формируются только из IS_A / HAS_DEFINITION.
             def add_unique(bucket, value: str) -> None:
                 value = (value or "").strip()
                 if value and value not in bucket:
@@ -2034,10 +2028,7 @@ class EchoCore:
                     elif fact_relation == "LOCATED_IN":
                         add_unique(action_parts, f"{concept} находится в {fact_target}")
                     elif fact_relation == "RELATED_TO":
-                        if normalize(fact_target) in class_like_targets:
-                            add_unique(definition_parts, f"{concept} — это {fact_target}")
-                        else:
-                            add_unique(related_parts, fact_target)
+                        add_unique(related_parts, fact_target)
                     elif fact_relation in ("HAS_DEFINITION", "PART_OF", "MADE_OF", "USED_FOR"):
                         add_unique(property_parts, fact_target)
                     # LIKES, HAS, CAUSES, HELPS, MEANS… — не «признаки»; о них отвечает понимание
