@@ -112,7 +112,8 @@ class MemoryAwareness:
         """Доступные исходные фразы для факта или отношения из текущего журнала."""
         query = (
             "SELECT method, source_text, created FROM learning_journal "
-            "WHERE subject=? AND relation=? AND status IN ('active','confirmed')"
+            "WHERE subject=? AND relation=? AND status IN ('active','confirmed') "
+            "AND method IN ('user','ai_teacher','tester')"
         )
         params = [normalize(subject), relation]
         if obj is not None:
