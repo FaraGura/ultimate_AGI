@@ -155,7 +155,7 @@ class KnowledgeExtractor:
             return False
 
         nominal_heads = {"NOUN"}
-        nominal_modifiers = {"NOUN", "ADJF", "ADJS", "PRTF", "PRTS", "NUMR"}
+        nominal_modifiers = {"NOUN", "ADJF", "ADJS", "PRTF", "PRTS", "NUMR", "PREP"}
         head_parses = parses_by_word[-1]
         if not any(nominal_heads & parse.tag.grammemes for parse in head_parses):
             # Preserve unknown proper names, but do not accept a known adverb,
