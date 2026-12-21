@@ -165,7 +165,8 @@ class EpisodicMemory:
     # ==================================================================
     # Публичный API
     # ==================================================================
-    def record_episode(self, user_text: str, echo_response: str, importance: float = 0.5) -> Optional[str]:
+    def record_episode(self, user_text: str, echo_response: str, importance: float = 0.5,
+                       turn_id: Optional[str] = None) -> Optional[str]:
         """
         Добавляет эпизод в RAM-буфер. Реальная запись в SQLite — фоновым потоком.
         При переполнении буфера — немедленная sync-запись (защита от потери данных).
@@ -174,7 +175,10 @@ class EpisodicMemory:
             return None
 
         importance = max(0.0, min(importance, 1.0))
-        episode_key = str(uuid.uuid4())
+        episode_key = (
+            str(uuid.uuid5(uuid.NAMESPACE_URL, f"echo-dialogue-turn:{turn_id}"))
+            if turn_id else str(uuid.uuid4())
+        )
         episode = (episode_key, user_text or "", echo_response or "", importance)
 
         # Сначала синхронно фиксируем оригинал в append-only журнале.
