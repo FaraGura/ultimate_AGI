@@ -24,6 +24,7 @@ class MemoryManager:
         # Счётчик эпизодов для автоматической консолидации
         self._episode_counter = 0
         self._consolidation_threshold = 20  # запускать консолидацию каждые 20 эпизодов
+        self._counter_lock = threading.Lock()
         self._consolidation_lock = threading.Lock()
 
         self.logger.info("Memory Manager v1.1 инициализирован")
@@ -215,10 +216,12 @@ class MemoryManager:
         )
         if episode_key is None:
             return None
-        self._episode_counter += 1
+        with self._counter_lock:
+            self._episode_counter += 1
+            should_consolidate = self._episode_counter >= self._consolidation_threshold
 
         # Автоматическая консолидация при накоплении порога
-        if self._episode_counter >= self._consolidation_threshold:
+        if should_consolidate:
             self._try_consolidate()
         return episode_key
 
@@ -248,9 +251,13 @@ class MemoryManager:
     def _run_consolidation(self) -> None:
         """Фоновая консолидация удерживает блокировку до полного завершения."""
         try:
-            count = self.consolidate()
-            if count > 0:
-                self._episode_counter = 0
+            self.consolidate()
+            # Списываю только порог, достигнутый при запуске задачи:
+            # эпизоды, поступившие во время консолидации, остаются в счётчике.
+            with self._counter_lock:
+                self._episode_counter = max(
+                    0, self._episode_counter - self._consolidation_threshold
+                )
         except Exception as e:
             self.logger.error(f"Ошибка консолидации: {e}")
         finally:
