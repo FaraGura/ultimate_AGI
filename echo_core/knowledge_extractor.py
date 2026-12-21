@@ -217,9 +217,13 @@ class KnowledgeExtractor:
         # Stream through the document: each explicit definition starts a new
         # concept block; following list items belong to that concept until a
         # new section or ordinary prose closes the list.
+        in_code_block = False
         for line in lines:
             stripped = line.strip()
-            if not stripped:
+            if re.match(r"^(?:`{3,}|~{3,})", stripped):
+                in_code_block = not in_code_block
+                continue
+            if in_code_block or not stripped:
                 continue
 
             definition = self._definition_from_line(stripped)
