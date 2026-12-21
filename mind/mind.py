@@ -227,13 +227,6 @@ class Mind:
             plan.setdefault("discourse_context", {})
             plan["discourse_context"]["place"] = str(getattr(discourse_place, "lemma", "") or "")
         self.response_plan = plan
-        if self.current is not None:
-            self.current.decision.setdefault("clause_response_plans", []).append({
-                "text": (text or "")[:500],
-                "strategy": plan.get("strategy", "neutral"),
-                "response_thought": plan.get("response_thought") or {},
-                "dialogue_link": plan.get("dialogue_link") or {},
-            })
 
 
     def _sync_autobiographical_outcome(self, action: Action) -> None:
@@ -847,6 +840,20 @@ class Mind:
             return reply
 
         result = self._shape_learning_reply(frame, source_text, reply)
+        if isinstance(decision, dict):
+            # Отмечаю часть завершённой только после реального вызова
+            # вербализатора. Само предварительное планирование не означает,
+            # что Understanding действительно сформировал ответ по этой части.
+            plans = decision.setdefault("clause_response_plans", [])
+            plan = self.response_plan if isinstance(self.response_plan, dict) else {}
+            record = {
+                "text": source[:500],
+                "strategy": plan.get("strategy", "neutral"),
+                "response_thought": plan.get("response_thought") or {},
+                "dialogue_link": plan.get("dialogue_link") or {},
+            }
+            if not any(item.get("text") == record["text"] for item in plans if isinstance(item, dict)):
+                plans.append(record)
         if source and result != reply and isinstance(decision, dict):
             if source not in shaped_sources:
                 shaped_sources.append(source[:500])
