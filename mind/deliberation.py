@@ -1034,6 +1034,11 @@ class Deliberation:
                         assessment = "conditional_scope_not_comparable_to_unqualified_memory"
                     elif has_explicit_time_scope:
                         assessment = "temporal_scope_not_comparable_to_untimed_memory"
+                    elif has_modal_scope and any(
+                        item.get("kind") == "embedded_predicate"
+                        for item in modal_context if isinstance(item, dict)
+                    ):
+                        assessment = "embedded_predicate_scope_not_comparable_to_plain_memory"
                     elif has_modal_scope:
                         assessment = "modal_scope_not_comparable_to_plain_memory"
                     elif not operator_scope_complete:
