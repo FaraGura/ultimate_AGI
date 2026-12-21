@@ -9,6 +9,7 @@ class DatabaseManager:
     def __init__(self):
         self.logger = get_logger("DB")
         self.lock = threading.RLock()
+        self._managed_transaction = False
         self.conn = sqlite3.connect(DATABASE_FILE, check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=5000")
@@ -120,9 +121,10 @@ class DatabaseManager:
         with self.lock:
             if self.conn is None:
                 raise RuntimeError("База данных уже закрыта")
-            if self.conn.in_transaction:
-                raise RuntimeError("Вложенная транзакция не поддерживается")
+            if self._managed_transaction or self.conn.in_transaction:
+                raise RuntimeError("Нельзя начать транзакцию поверх незавершённой операции")
             self.conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+            self._managed_transaction = True
             try:
                 yield self
             except Exception:
@@ -130,12 +132,15 @@ class DatabaseManager:
                 raise
             else:
                 self.conn.commit()
+            finally:
+                self._managed_transaction = False
 
     def execute(self, query, params=()):
         with self.lock:
             cur = self.conn.cursor()
+            managed = self._managed_transaction
             cur.execute(query, params)
-            if not self.conn.in_transaction:
+            if not managed:
                 self.conn.commit()
             return cur
 
@@ -155,8 +160,9 @@ class DatabaseManager:
         """Пакетная запись (используется EpisodicMemory для сброса буфера)."""
         with self.lock:
             cur = self.conn.cursor()
+            managed = self._managed_transaction
             cur.executemany(query, params_seq)
-            if not self.conn.in_transaction:
+            if not managed:
                 self.conn.commit()
             return cur
 
