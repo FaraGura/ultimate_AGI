@@ -8,7 +8,6 @@ v1.6: receive() получил необязательный параметр fas
 import json
 import copy
 from typing import Optional, Union
-from sqlite3 import OperationalError
 from echo_core.belief import Belief
 from echo_core.conflict import Conflict
 from echo_core.guardian import Guardian
