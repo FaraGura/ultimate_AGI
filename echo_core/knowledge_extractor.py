@@ -177,9 +177,12 @@ class KnowledgeExtractor:
                 ):
                     continue
                 if relation == "IS_A" and re.search(r":|[—–-]", candidate):
+                    explicit_copula = bool(re.search(r"\bэто\b", candidate, re.IGNORECASE))
                     obj = re.sub(r"^это\s+", "", obj, count=1, flags=re.IGNORECASE)
-                    inferred_relation, _ = self._classify_list_item(obj)
-                    if inferred_relation in {"IS_A", "HAS_PROPERTY", "CAN_DO", "CAUSES", "LOCATED_IN"}:
+                    if not explicit_copula:
+                        inferred_relation, _ = self._classify_list_item(obj)
+                        if inferred_relation not in {"IS_A", "HAS_PROPERTY", "CAN_DO", "CAUSES", "LOCATED_IN"}:
+                            continue
                         relation = inferred_relation
                 return {
                     "subject": subject,
