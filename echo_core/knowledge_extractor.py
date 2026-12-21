@@ -217,7 +217,7 @@ class KnowledgeExtractor:
         fence_char = None
         fence_length = 0
         for line in lines:
-            indent = len(line) - len(line.lstrip(" \\t"))
+            indent = len(line) - len(line.lstrip(" \t"))
             stripped = line.strip()
             fence = re.match(r"^(`{3,}|~{3,})", stripped)
             if fence_char is not None:
