@@ -198,10 +198,6 @@ class KnowledgeExtractor:
         text = self._clean_response(self._preprocess_text(text.strip()))
         lines = text.splitlines()
 
-        negative = self._extract_negation(text)
-        if negative:
-            return [negative]
-
         facts: List[Dict[str, Any]] = []
         current_subject = None
         list_section = True
@@ -232,6 +228,14 @@ class KnowledgeExtractor:
                 fence_length = len(fence.group(1))
                 continue
             if not stripped:
+                continue
+
+            # Negation is evaluated per statement, never as a document-wide
+            # short-circuit that could discard facts on neighboring lines.
+            statement = re.sub(r"^(?:[*+-]|\\d+[.)])\\s+", "", stripped)
+            negative = self._extract_negation(statement)
+            if negative:
+                facts.append(negative)
                 continue
 
             definition = self._definition_from_line(stripped)
