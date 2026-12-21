@@ -105,13 +105,13 @@ class KnowledgeExtractor:
             object_text = remainder if negative and lemma in {"мочь", "уметь"} else positive_text
         elif lemma in property_predicates:
             relation = "IS_A" if lemma == "являться" else "HAS_PROPERTY"
-            object_text = remainder if negative and remainder else positive_text
+            object_text = remainder or positive_text
         elif lemma in function_predicates:
             relation, object_text = "CAN_DO", positive_text
         elif lemma in location_predicates:
-            relation, object_text = "LOCATED_IN", positive_text
+            relation, object_text = "LOCATED_IN", remainder or positive_text
         elif lemma in cause_predicates:
-            relation, object_text = "CAUSES", positive_text
+            relation, object_text = "CAUSES", remainder or positive_text
         else:
             grammemes = best.tag.grammemes
             if {"ADJF", "ADJS", "PRTF", "PRTS"} & grammemes:
