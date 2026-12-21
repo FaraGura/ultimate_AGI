@@ -1357,11 +1357,9 @@ class EchoCore:
             self._remember_episode(user_text, response, frame, act)
             return response
 
-        # Извлечение знаний допустимо только когда старый фреймовый разбор действительно выделил структуру сообщения.
-        frame_is_empty = not (
-            frame and (frame.get("action") or (frame.get("actor") and frame.get("object")))
-        )
-        if (not frame_is_empty and not user_text.strip().endswith("?")
+        # Фрейм событий не является условием обучения: определения и свойства
+        # часто не содержат действия, но всё равно имеют ясную структуру знания.
+        if (not user_text.strip().endswith("?")
             and act not in ("QUESTION", "REFLECTION")):
             saved = []
             for extracted in self.knowledge_extractor.extract_all(user_text):
