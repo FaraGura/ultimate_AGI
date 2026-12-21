@@ -1385,8 +1385,6 @@ class EchoCore:
                 positives = [f for f in saved if not f["relation"].startswith("NOT_")]
                 if positives:
                     self._last_statement = dict(positives[0])
-                    for fact in positives:
-                        self.awareness.contradiction_note(fact)
                 self._note(
                     "learning",
                     detail=f"Извлечено и сохранено утверждений: {len(saved)}",
