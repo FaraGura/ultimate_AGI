@@ -1008,6 +1008,14 @@ class Deliberation:
                 assertion_structure = u.sem.operator_expression(previous_echo_frame)
                 self_review["assertion_structure"] = self._journal_safe(assertion_structure)
                 own_props = u.sem.props(previous_echo_frame) or []
+                subclauses = assertion_structure.get("subclauses", {}) if isinstance(assertion_structure, dict) else {}
+                condition_context = subclauses.get("condition") if isinstance(subclauses, dict) else None
+                has_condition_scope = bool(condition_context) or str(assertion_structure.get("mood", "")) == "conditional"
+                has_explicit_time_scope = bool(
+                    getattr(previous_echo_frame, "time", None)
+                    or temporal_frame.get("explicit_time")
+                )
+                operator_scope_complete = bool(assertion_structure.get("scope_complete", False))
                 for prop in own_props[:4]:
                     subject = normalize(getattr(prop, "s", "") or "")
                     relation = str(getattr(prop, "rel", "") or "")
@@ -1020,7 +1028,13 @@ class Deliberation:
                         if hasattr(self.aw, "conflicting_evidence") else None
                     )
                     known, path, inferred = self.aw.judge(subject, relation, target)
-                    if conflict:
+                    if has_condition_scope:
+                        assessment = "conditional_scope_not_comparable_to_unqualified_memory"
+                    elif has_explicit_time_scope:
+                        assessment = "temporal_scope_not_comparable_to_untimed_memory"
+                    elif not operator_scope_complete:
+                        assessment = "operator_scope_incomplete"
+                    elif conflict:
                         assessment = "conflicting_memory_evidence"
                     elif known is None:
                         assessment = "no_direct_verdict"
@@ -1079,18 +1093,29 @@ class Deliberation:
                         "negated": negated,
                         "proposition_time": str(getattr(prop, "time", "") or ""),
                         "assessment": assessment,
+                        "context_applicability": {
+                            "conditional_context_present": has_condition_scope,
+                            "condition_structure": condition_context,
+                            "explicit_time_context_present": has_explicit_time_scope,
+                            "operator_scope_complete": operator_scope_complete,
+                            "memory_verdict_suppressed": bool(
+                                has_condition_scope or has_explicit_time_scope or not operator_scope_complete
+                            ),
+                        },
                         "memory_path": list(path or []),
                         "memory_is_inferred": bool(inferred),
                         "evidence_records": evidence_records,
                         "comparison_limits": {
                             "meaning": "compared_by_normalized_subject_relation_target_only",
                             "scope_and_conditions": (
-                                "captured_in_assertion_structure_but_not_yet_used_to_filter_evidence"
-                                if self_review.get("assertion_structure")
-                                else "not_available"
+                                "condition_context_blocks_unqualified_memory_verdict"
+                                if has_condition_scope
+                                else "captured_but_not_fully_evaluated"
                             ),
                             "time": (
-                                "elapsed_since_previous_echo_turn_available"
+                                "explicit_time_context_blocks_untimed_memory_verdict"
+                                if has_explicit_time_scope
+                                else "elapsed_since_previous_echo_turn_available"
                                 if elapsed_since_previous_echo is not None
                                 else "previous_utterance_timestamp_unavailable"
                             ),
