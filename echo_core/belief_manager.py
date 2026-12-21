@@ -167,23 +167,16 @@ class BeliefManager:
         belief.id = edge_id
 
     def _persist_conflict(self, conflict: Conflict) -> None:
-        try:
-            existing = self.db.fetchone(
-                "SELECT id FROM graph_conflicts WHERE belief_a_id = ? AND belief_b_id = ?",
-                (conflict.belief_a_id, conflict.belief_b_id)
-            )
-            if existing:
-                conflict.id = existing[0]
-                return
+        existing = self.db.fetchone(
+            "SELECT id FROM graph_conflicts WHERE belief_a_id = ? AND belief_b_id = ?",
+            (conflict.belief_a_id, conflict.belief_b_id)
+        )
+        if existing:
+            conflict.id = existing[0]
+            return
 
-            self.db.execute(
-                "INSERT INTO graph_conflicts (belief_a_id, belief_b_id, conflict_type, resolution_status) VALUES (?, ?, ?, ?)",
-                (conflict.belief_a_id, conflict.belief_b_id, conflict.conflict_type, conflict.resolution_status)
-            )
-            row = self.db.fetchone("SELECT last_insert_rowid()")
-            if row:
-                conflict.id = row[0]
-        except OperationalError:
-            print("[BeliefManager] Не удалось сохранить конфликт: таблица graph_conflicts может отсутствовать")
-
-
+        cursor = self.db.execute(
+            "INSERT INTO graph_conflicts (belief_a_id, belief_b_id, conflict_type, resolution_status) VALUES (?, ?, ?, ?)",
+            (conflict.belief_a_id, conflict.belief_b_id, conflict.conflict_type, conflict.resolution_status)
+        )
+        conflict.id = cursor.lastrowid
