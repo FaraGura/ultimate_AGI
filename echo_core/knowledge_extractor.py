@@ -69,7 +69,8 @@ class KnowledgeExtractor:
         if not morph:
             return text
         parts = text.split(maxsplit=1)
-        if len(parts) == 2 and "PREP" in morph.parse(parts[0])[0].tag:
+        parses = morph.parse(parts[0]) if len(parts) == 2 else []
+        if parses and "PREP" in parses[0].tag:
             return parts[1]
         return text
 
@@ -429,23 +430,26 @@ class KnowledgeExtractor:
             top = morph.parse(adj_word)[0].tag
             if not ({"ADJF", "ADJS"} & top.grammemes):
                 continue  # «кит» формально бывает кратким прилагательным, но это существительное
-            for np_ in morph.parse(noun_word):
-                if "NOUN" not in np_.tag:
-                    continue
-                for ap in morph.parse(adj_word):
-                    tag = ap.tag
-                    if not ({"ADJF", "ADJS"} & tag.grammemes) or {"Apro", "Anum"} & tag.grammemes:
-                        continue
-                    if tag.number != np_.tag.number:
-                        continue
-                    if tag.number == "sing" and tag.gender != np_.tag.gender:
-                        continue
-                    if "ADJF" in tag and tag.case != np_.tag.case:
-                        continue
-                    if "ADJS" in tag and np_.tag.case != "nomn":
-                        continue
-                    return {"subject": np_.normal_form, "relation": "HAS_PROPERTY",
-                            "object": ap.normal_form, "type": "property", "confidence": 0.6}
+            noun_parses = morph.parse(noun_word)
+            adjective_parses = morph.parse(adj_word)
+            if not noun_parses or not adjective_parses:
+                continue
+            noun_parse, adjective_parse = noun_parses[0], adjective_parses[0]
+            noun_tag, adjective_tag = noun_parse.tag, adjective_parse.tag
+            if "NOUN" not in noun_tag:
+                continue
+            if not ({"ADJF", "ADJS"} & adjective_tag.grammemes) or {"Apro", "Anum"} & adjective_tag.grammemes:
+                continue
+            if adjective_tag.number != noun_tag.number:
+                continue
+            if adjective_tag.number == "sing" and adjective_tag.gender != noun_tag.gender:
+                continue
+            if "ADJF" in adjective_tag and adjective_tag.case != noun_tag.case:
+                continue
+            if "ADJS" in adjective_tag and noun_tag.case != "nomn":
+                continue
+            return {"subject": noun_parse.normal_form, "relation": "HAS_PROPERTY",
+                    "object": adjective_parse.normal_form, "type": "property", "confidence": 0.6}
         return None
 
     # ── Глагольные факты и отрицания ────────────────────────────
@@ -463,19 +467,19 @@ class KnowledgeExtractor:
         first = morph.parse(words[0])[0]
         if first.normal_form in ("мочь", "уметь") and len(words) > 1:
             return self._verb_to_action(words[1:])  # «могут двигаться» → «двигаться»
-        for p in morph.parse(words[0]):
-            if "VERB" in p.tag and ("pres" in p.tag or "past" in p.tag or "futr" in p.tag) \
-                    and p.tag.person not in ("1per", "2per") and p.normal_form not in ("быть", "являться", "иметь"):
-                return " ".join([p.normal_form] + [w.lower() for w in words[1:]])
-            if "INFN" in p.tag:
-                return " ".join(w.lower() for w in words)
+        if "VERB" in first.tag and ("pres" in first.tag or "past" in first.tag or "futr" in first.tag) \
+                and first.tag.person not in ("1per", "2per") and first.normal_form not in ("быть", "являться", "иметь"):
+            return " ".join([first.normal_form] + [w.lower() for w in words[1:]])
+        if "INFN" in first.tag:
+            return " ".join(w.lower() for w in words)
         return None
 
     def _is_subject_noun(self, word: str) -> bool:
         morph = self._get_morph()
         if not morph or word.lower() in self.SUBJECT_STOP_WORDS:
             return False
-        return any("NOUN" in p.tag and p.tag.case == "nomn" for p in morph.parse(word))
+        parses = morph.parse(word)
+        return bool(parses and "NOUN" in parses[0].tag and parses[0].tag.case == "nomn")
 
     def _extract_verb_action(self, text: str) -> Optional[Dict[str, Any]]:
         """«Млекопитающие дышат воздухом» → (млекопитающее CAN_DO дышать воздухом)."""
