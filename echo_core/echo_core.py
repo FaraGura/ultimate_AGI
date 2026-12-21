@@ -1057,6 +1057,14 @@ class EchoCore:
                     self.understanding.observe_dialogue_context(user_text)
             except Exception as e:
                 self.logger.debug(f"[Контекст диалога] ранний ответ Mind: {e}")
+            # Ранний ответ не должен отменять обычное обучение из самой реплики.
+            # Тихий проход сохраняет только утверждения и события, не подменяя
+            # уже выбранный Mind ответ и не обрабатывая вопросы второй раз.
+            try:
+                if self.understanding is not None and not self._teaching_by_ai:
+                    self.understanding.handle(user_text, learn_only=True)
+            except Exception as e:
+                self.logger.debug(f"[Обучение] тихий проход после раннего ответа Mind: {e}")
             # Ранний ответ Mind проходит через тот же журнал эпизодов и автобиографический индекс, что и обычный ответ.
             self._remember_episode(user_text, early, None, "MIND_EARLY")
             # Ранний ответ Mind тоже завершает ход диалога: синхронизируем историю и тему Understanding так же, как на…
