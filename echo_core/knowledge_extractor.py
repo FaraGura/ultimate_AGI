@@ -43,6 +43,8 @@ class KnowledgeExtractor:
         for line in text.splitlines():
             line = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
             line = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", line)
+            line = re.sub(r"__(.*?)__", r"\1", line)
+            line = re.sub(r"(?<!_)_([^_]+)_(?!_)", r"\1", line)
             lines.append(line)
         return "\n".join(lines)
 
