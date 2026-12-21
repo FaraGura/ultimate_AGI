@@ -78,13 +78,12 @@ class BeliefManager:
         )
 
         if winner == "old":
-            self._persist_in_transaction(belief, old_id, is_superseded=False)
-            return "conflicted"
-        else:
-            self._persist_in_transaction(belief, old_id, is_superseded=True)
-            return "active"
+            persisted = self._persist_in_transaction(belief, old_id, is_superseded=False)
+            return "conflicted" if persisted else "error"
+        persisted = self._persist_in_transaction(belief, old_id, is_superseded=True)
+        return "active" if persisted else "error"
 
-    def _persist_in_transaction(self, belief: Belief, old_id: str, is_superseded: bool) -> None:
+    def _persist_in_transaction(self, belief: Belief, old_id: str, is_superseded: bool) -> bool:
         try:
             with self.db.transaction():
                 self._persist_raw(belief)
@@ -103,10 +102,12 @@ class BeliefManager:
                     self.db.execute("UPDATE graph_edges SET status = 'superseded' WHERE edge_id = ?", (old_id,))
                 else:
                     self.db.execute("UPDATE graph_edges SET status = 'conflicted' WHERE edge_id = ?", (old_id,))
+            return True
         except Exception as e:
             print(f"[BeliefManager] Ошибка в конфликтной транзакции: {e}")
             belief.status = "error"
             belief.context_flags["persist_error"] = str(e)
+            return False
 
     def _persist(self, belief: Belief) -> None:
         try:
