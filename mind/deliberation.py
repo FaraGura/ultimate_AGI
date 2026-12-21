@@ -211,6 +211,7 @@ class Deliberation:
         # Это связь между речевыми ходами, а не перенос фактов из одной реплики в другую.
         previous_echo_frame = None
         previous_echo_text = ""
+        previous_echo_speech_act = {}
         if u is not None:
             previous_echo = next(
                 (item[1] for item in reversed(history)
@@ -226,8 +227,28 @@ class Deliberation:
                 ).strip()
                 try:
                     previous_echo_frame = u.sem.parser.parse(previous_echo_text)
+                    if previous_echo_frame is not None:
+                        previous_act = getattr(previous_echo_frame, "act", None) or "statement"
+                        previous_mood = getattr(previous_echo_frame, "mood", None) or "indicative"
+                        previous_echo_speech_act = {
+                            "speaker": "echo",
+                            "act": previous_act,
+                            "predicate": normalize(getattr(previous_echo_frame, "pred", "") or ""),
+                            "subject": normalize(getattr(getattr(previous_echo_frame, "subj", None), "lemma", "") or ""),
+                            "object": normalize(getattr(getattr(previous_echo_frame, "obj", None), "lemma", "") or ""),
+                            "experiencer": normalize(getattr(getattr(previous_echo_frame, "experiencer", None), "lemma", "") or ""),
+                            "mood": previous_mood,
+                            "negated": bool(getattr(previous_echo_frame, "neg", False)),
+                            "epistemic_status": (
+                                "open_question" if previous_act == "question"
+                                else "hypothetical_utterance" if previous_mood == "conditional"
+                                else "uttered_unverified"
+                            ),
+                            "text": previous_echo_text[:500],
+                        }
                 except Exception:
                     previous_echo_frame = None
+                    previous_echo_speech_act = {}
 
         dialogue_link = {"kind": "none", "confidence": 0.0, "evidence": []}
         if previous_echo_frame is not None and frame is not None:
@@ -962,6 +983,7 @@ class Deliberation:
                 "candidate_scores": scores, "explicit_goal": act in ("question", "command"),
                 "history_size": len(history), "context_overlap": round(overlap, 3),
                 "dialogue_link": self._journal_safe(dialogue_link),
+                "previous_echo_speech_act": self._journal_safe(previous_echo_speech_act),
                 "response_intent": self._journal_safe(response_intent),
                 "question_focus": self._journal_safe(question_focus),
                 "hypothetical": hypothetical,
