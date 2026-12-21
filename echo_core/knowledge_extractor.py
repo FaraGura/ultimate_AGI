@@ -443,6 +443,15 @@ class KnowledgeExtractor:
                 relation, obj = "NOT_CAN_DO", action
             elif len(rest_words) == 1 and {"ADJF", "ADJS"} & parse.tag.grammemes:
                 relation, obj = "NOT_HAS_PROPERTY", parse.normal_form
+            elif len(rest_words) <= 5 and all(
+                    ({"ADJF", "ADJS", "PRTF", "PRTS", "ADVB"} & morph.parse(w)[0].tag.grammemes)
+                    or "CONJ" in morph.parse(w)[0].tag.grammemes
+                    for w in rest_words):
+                relation, obj = "NOT_HAS_PROPERTY", " ".join(
+                    morph.parse(w)[0].normal_form if "CONJ" not in morph.parse(w)[0].tag.grammemes
+                    else w.lower()
+                    for w in rest_words
+                )
             elif "NOUN" in parse.tag:
                 relation, obj = "NOT_IS_A", " ".join(rest_words)
             elif len(rest_words) <= 3 and "NOUN" in morph.parse(rest_words[-1])[0].tag and all(
