@@ -69,10 +69,12 @@ class KnowledgeExtractor:
 
         morph = self._get_morph()
         if not morph:
-            # Without morphology, retain the previous conservative default.
-            return "HAS_PROPERTY", text
+            # Do not invent a relation when the required morphology engine fails.
+            return "", ""
 
-        first_word = re.match(r"[А-Яа-яЁё-]+", text)
+        negative = bool(re.match(r"^не\s+", text, re.IGNORECASE))
+        positive_text = re.sub(r"^не\s+", "", text, count=1, flags=re.IGNORECASE) if negative else text
+        first_word = re.match(r"[А-Яа-яЁё-]+", positive_text)
         if not first_word:
             return "", ""
 
@@ -81,6 +83,7 @@ class KnowledgeExtractor:
             return "", ""
         best = parses[0]
         lemma = best.normal_form
+        remainder = positive_text[first_word.end():].strip()
 
         # These predicates express possession, composition or classification,
         # not an action the subject is capable of performing.
@@ -89,26 +92,36 @@ class KnowledgeExtractor:
             "характеризоваться",
         }
         function_predicates = {
-            "служить", "использоваться", "предназначаться",
+            "служить", "использоваться", "предназначаться", "предназначить",
         }
-        capability_predicates = {"мочь", "уметь", "способный"}
+        capability_predicates = {"мочь", "уметь", "способный", "можно"}
 
         if lemma in capability_predicates:
-            return "CAN_DO", text
-        if lemma in property_predicates:
-            return "HAS_PROPERTY", text
-        if lemma in function_predicates:
-            return "CAN_DO", text
+            relation = "CAN_DO"
+            object_text = remainder if negative and lemma in {"мочь", "уметь"} else positive_text
+        elif lemma in property_predicates:
+            relation = "IS_A" if lemma == "являться" else "HAS_PROPERTY"
+            object_text = remainder if negative and remainder else positive_text
+        elif lemma in function_predicates:
+            relation, object_text = "CAN_DO", positive_text
+        else:
+            grammemes = best.tag.grammemes
+            if {"ADJF", "ADJS", "PRTF", "PRTS"} & grammemes:
+                relation, object_text = "HAS_PROPERTY", positive_text
+            elif "NOUN" in grammemes:
+                relation, object_text = "IS_A", positive_text
+            elif {"VERB", "INFN"} & grammemes:
+                relation, object_text = "CAN_DO", positive_text
+            else:
+                return "", ""
 
-        grammemes = best.tag.grammemes
-        if {"ADJF", "ADJS", "PRTF", "PRTS"} & grammemes:
-            return "HAS_PROPERTY", text
-        if "NOUN" in grammemes:
-            return "IS_A", text
-        if {"VERB", "INFN"} & grammemes:
-            return "CAN_DO", text
-
-        return "", ""
+        if negative:
+            relation = {
+                "IS_A": "NOT_IS_A",
+                "HAS_PROPERTY": "NOT_HAS_PROPERTY",
+                "CAN_DO": "NOT_CAN_DO",
+            }.get(relation, "")
+        return relation, object_text
 
     def _definition_from_line(self, line: str) -> Optional[Dict[str, str]]:
         """Extract one explicit definition without crossing a Markdown line."""
