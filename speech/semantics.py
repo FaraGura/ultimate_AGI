@@ -326,6 +326,15 @@ class Semantics:
                 "anchor": self.node(anchor) if anchor is not None and anchor.kind != "wh" else None,
                 "target": self.node(target) if target is not None and target.kind != "wh" else None,
             })
+        subclauses = {}
+        for role, child in (getattr(f, "sub", {}) or {}).items():
+            if child is None:
+                continue
+            try:
+                subclauses[str(role)] = self.operator_expression(child)
+            except Exception:
+                subclauses[str(role)] = {"kind": "unavailable_clause"}
+
         return {
             "kind": "proposition",
             "subject": self.node(f.subj) if f.subj is not None and f.subj.kind != "wh" else None,
@@ -340,6 +349,7 @@ class Semantics:
                 for prop, negated in (getattr(f, "nominal_properties", []) or [])
             ],
             "adjuncts": adjuncts,
+            "subclauses": subclauses,
             "mood": getattr(f, "mood", "indicative"),
             "modality": modality,
             "expression": expression,
