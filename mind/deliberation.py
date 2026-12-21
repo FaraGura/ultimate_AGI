@@ -1257,6 +1257,17 @@ class Deliberation:
                 in (getattr(candidate_frame, "adjuncts", []) or [])
                 if role in ("time", "temporal", "duration", "frequency")
             ]
+            def remove_surface_positions(value):
+                if isinstance(value, dict):
+                    return {
+                        key: remove_surface_positions(item)
+                        for key, item in value.items()
+                        if key != "surface" and not key.endswith("_index")
+                    }
+                if isinstance(value, list):
+                    return [remove_surface_positions(item) for item in value]
+                return value
+
             descriptor = {
                 "mood": getattr(candidate_frame, "mood", "indicative"),
                 "time": str(getattr(candidate_frame, "time", "") or ""),
@@ -1268,7 +1279,7 @@ class Deliberation:
                 "temporal_adjuncts": temporal_adjuncts,
             }
             return json.dumps(
-                self._journal_safe(descriptor),
+                self._journal_safe(remove_surface_positions(descriptor)),
                 ensure_ascii=False, sort_keys=True, separators=(",", ":"),
             )
 
