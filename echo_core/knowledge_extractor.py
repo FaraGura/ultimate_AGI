@@ -54,7 +54,6 @@ class KnowledgeExtractor:
         lines = text.split('\n')
         cleaned = []
         for line in lines:
-            indent = len(line) - len(line.lstrip(" \\t"))
             stripped = line.strip()
             if re.match(r'^(Analyze|Here\'s a thinking|Note:|Thinking)', stripped, re.IGNORECASE): continue
             # Keep Markdown separators: the structural parser uses them as boundaries.
@@ -218,6 +217,7 @@ class KnowledgeExtractor:
         fence_char = None
         fence_length = 0
         for line in lines:
+            indent = len(line) - len(line.lstrip(" \\t"))
             stripped = line.strip()
             fence = re.match(r"^(`{3,}|~{3,})", stripped)
             if fence_char is not None:
