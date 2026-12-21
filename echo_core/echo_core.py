@@ -1088,9 +1088,21 @@ class EchoCore:
         u = getattr(self, "understanding", None)
         if self._teaching_by_ai or u is None:
             return self._respond(user_text)
-        # Активное объяснение — отдельный диалоговый контекст.
-        if self.dialogue_controller.pending_teach.is_active():
-            return self._respond(user_text)
+        # Ответ на вопрос о неизвестном слове сначала проходит через
+        # механизм активного обучения, а не теряется в общем семантическом разборе.
+        pending_teach = self.dialogue_controller.pending_teach
+        if pending_teach.is_active():
+            try:
+                act = self.episode_builder.speech_act.classify(user_text)
+                teaching_reply = pending_teach.handle_response(user_text, act)
+            except Exception as e:
+                self.logger.debug(f"[DUL] Обработка объяснения слова: {e}")
+                teaching_reply = None
+            if teaching_reply is not None:
+                self._remember_episode(user_text, teaching_reply, None, "ACTIVE_LEARNING")
+                if not defer_post:
+                    self._safe_post(user_text, teaching_reply)
+                return teaching_reply
         if unknown_word is None:
             unknown_word = self._find_unknown_word(user_text)
         self._current_user_text = user_text.strip()
