@@ -41,10 +41,10 @@ class KnowledgeExtractor:
         # Markdown is normalized line by line so emphasis cannot cross list boundaries.
         lines = []
         for line in text.splitlines():
-            line = re.sub(r"\\*\\*(.*?)\\*\\*", r"\\1", line)
-            line = re.sub(r"(?<!\\*)\\*([^*]+)\\*(?!\\*)", r"\\1", line)
+            line = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
+            line = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", line)
             lines.append(line)
-        return "\\n".join(lines)
+        return "\n".join(lines)
 
     def _clean_response(self, text: str) -> str:
         lines = text.split('\n')
@@ -109,7 +109,7 @@ class KnowledgeExtractor:
                         continue
                     subject = match.group(1).strip().rstrip(".,!?;:")
                     obj = match.group(2).strip().rstrip(".,!?;:")
-                    if re.match(r"^не\\s", obj, re.IGNORECASE):
+                    if re.match(r"^не\s", obj, re.IGNORECASE):
                         break
                     if len(subject) > 1 and len(obj) > 1 and subject.lower() not in self.SUBJECT_STOP_WORDS:
                         main_subject = subject
@@ -127,18 +127,18 @@ class KnowledgeExtractor:
                 if index <= first_line_index:
                     continue
                 stripped = line.strip()
-                if not stripped or re.match(r"^(?:\\*{3,}|#{1,6}\\s*)$", stripped):
+                if not stripped or re.match(r"^(?:\*{3,}|#{1,6}\s*)$", stripped):
                     continue
 
                 # Only explicit line-leading Markdown list markers count.
-                item_match = re.match(r"^(?:\\*|-|\\d+[.)])\\s+(.+)$", stripped)
+                item_match = re.match(r"^(?:\*|-|\d+[.)])\s+(.+)$", stripped)
                 if not item_match:
                     continue
                 content = item_match.group(1).strip()
                 if not content:
                     continue
                 if re.match(
-                    r"^(свойства|свойство|функции|действия|характеристики|особенности|что умеет|что может)[:\\s]*$",
+                    r"^(свойства|свойство|функции|действия|характеристики|особенности|что умеет|что может)[:\s]*$",
                     content.lower(),
                 ):
                     continue
