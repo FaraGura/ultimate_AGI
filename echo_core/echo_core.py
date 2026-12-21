@@ -1462,9 +1462,12 @@ class EchoCore:
 
         if "safety" in sources:
             return "[СОВЕТНИК] Обнаружен критический запрос. Пожалуйста, обратитесь к специалисту."
-        if "template" in sources:
+        if "template" in sources and self.is_greeting(user_text):
             greeting = self.get_greeting_response()
             return f"[{self.state.cognitive.mode.upper()}] {greeting}"
+        # Слабая классификация в template не превращает произвольную реплику
+        # в приветствие: при отсутствии распознанного речевого акта продолжаем
+        # обычный путь и доходим до содержательного/уточняющего ответа.
         if "memory" in sources:
             recalled = self._recall_episodes(user_text)
             if recalled:
