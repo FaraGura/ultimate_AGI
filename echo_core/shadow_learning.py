@@ -248,7 +248,7 @@ class ShadowLearning:
     def _save_observation(self, payload, candidates, status, error_text=""):
         now = time.time()
         self.db.execute(
-            """INSERT INTO shadow_observations
+            """INSERT OR IGNORE INTO shadow_observations
                (source_text, candidates_json, context_json, status, created_at, analyzed_at,
                 source_kind, source_role, modality, confidence_basis, error_text, turn_id)
                VALUES (?, ?, ?, ?, ?, ?, 'dialogue_turn', 'interlocutor',
@@ -334,6 +334,9 @@ class ShadowLearning:
         return reflections
 
     def _save_reflections(self, task_id, reflections):
+        # Повторный запуск незавершённой задачи заменяет её результат,
+        # а не размножает одинаковые размышления.
+        self.db.execute("DELETE FROM shadow_reflections WHERE task_id=?", (task_id,))
         now = time.time()
         for item in reflections:
             self.db.execute(
