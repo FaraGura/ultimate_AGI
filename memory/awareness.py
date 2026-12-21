@@ -128,15 +128,20 @@ class MemoryAwareness:
             "VALUES (?, ?, ?, ?, ?, 'active', ?, ?)",
             (subject, relation, obj, method, (source_text or "")[:300], now, now))
 
-    def observations(self, subject: str, relation: str, obj: str,
+    def observations(self, subject: str, relation: str, obj: Optional[str] = None,
                      limit: int = 12) -> List[Dict]:
-        """Исходные свидетельства факта в хронологическом порядке, новые первыми."""
-        rows = self.db.fetchall(
+        """Исходные свидетельства факта или отношения; новые записи первыми."""
+        query = (
             "SELECT method, source_text, created FROM evidence_observations "
-            "WHERE subject=? AND relation=? AND object=? "
-            "ORDER BY created DESC LIMIT ?",
-            (normalize(subject), relation, normalize(obj), max(1, int(limit))),
+            "WHERE subject=? AND relation=?"
         )
+        params = [normalize(subject), relation]
+        if obj is not None:
+            query += " AND object=?"
+            params.append(normalize(obj))
+        query += " ORDER BY created DESC LIMIT ?"
+        params.append(max(1, int(limit)))
+        rows = self.db.fetchall(query, tuple(params))
         return [
             {"method": method or "", "source_text": source_text or "",
              "created": float(created) if created is not None else None}
