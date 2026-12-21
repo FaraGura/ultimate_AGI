@@ -5,7 +5,8 @@ class KnowledgeExtractor:
     PATTERNS = [
         ("definition", "IS_A", [
             r"\*{0,2}([A-ZА-ЯЁ][^:]+?)\*{0,2}:\s*(.+?)(?:\.|$)",
-            r"\b(.+?)\s*[—–-]\s*это\s+(.+)", r"\b(.+?)\s+это\s+(.+)",
+            r"\b(.+?)\s*[—–-]\s*это\s+(.+)",
+            r"\b(.+?)\s*[—–-]\s+(?!это\b)(.+)", r"\b(.+?)\s+это\s+(.+)",
             r"\b(.+?)\s+означает\s+(.+)", r"\b(.+?)\s+является\s+(.+)",
         ]),
         ("cause", "CAUSES", [r"\b(.+?)\s+вызывает\s+(.+)", r"\b(.+?)\s+приводит к\s+(.+)", r"\bесли\s+(.+?)\s*,\s*то\s+(.+)"]),
@@ -175,6 +176,14 @@ class KnowledgeExtractor:
                     or not self._is_concept_subject(subject)
                 ):
                     continue
+                if (
+                    relation == "IS_A"
+                    and re.search(r":|[—–-]", candidate)
+                    and not re.match(r"^это\s", obj, re.IGNORECASE)
+                ):
+                    inferred_relation, _ = self._classify_list_item(obj)
+                    if inferred_relation in {"IS_A", "HAS_PROPERTY", "CAN_DO"}:
+                        relation = inferred_relation
                 return {
                     "subject": subject,
                     "relation": relation,
