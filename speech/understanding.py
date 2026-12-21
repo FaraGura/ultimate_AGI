@@ -678,10 +678,11 @@ class Understanding:
         t = text.strip()
         if not t or not self.morph:
             return None, None
-        # Один шаг времени на обычный ход; ранний путь Mind учитывается отдельно
-        # через observe_dialogue_context(), чтобы возраст референтов не замирал.
-        self._dialogue_turn += 1
-        self.affect.tick()
+        # Ранний Mind уже обновил контекст и время хода; learn_only
+        # не должен продвигать их второй раз.
+        if not learn_only:
+            self._dialogue_turn += 1
+            self.affect.tick()
         low = t.lower().strip()
         # Речевой акт имеет область действия внутри предложения, а не всей
         # пользовательской реплики. Иначе одно «по-моему» в начале сообщения
