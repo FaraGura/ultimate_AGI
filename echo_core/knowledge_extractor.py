@@ -202,6 +202,8 @@ class KnowledgeExtractor:
         current_subject = None
         current_heading_level = None
         list_section = True
+        last_list_indent = -1
+        last_list_item_is_section = True
         accepted_sections = {
             "свойства", "свойство", "функции", "действия",
             "характеристики", "особенности", "что умеет", "что может",
@@ -241,6 +243,8 @@ class KnowledgeExtractor:
                 current_subject = negative["subject"]
                 current_heading_level = None
                 list_section = True
+                last_list_indent = -1
+                last_list_item_is_section = True
                 continue
 
             definition = self._definition_from_line(stripped)
@@ -249,6 +253,8 @@ class KnowledgeExtractor:
                 current_heading_level = None
                 facts.append({**definition, "confidence": 0.6})
                 list_section = True
+                last_list_indent = -1
+                last_list_item_is_section = True
                 continue
 
             if re.match(r"^(?:\*{3,}|_{3,}|-{3,})$", stripped):
@@ -279,11 +285,17 @@ class KnowledgeExtractor:
                     current_subject = section_text
                     current_heading_level = heading_level
                     list_section = True
+                    last_list_indent = -1
+                    last_list_item_is_section = True
                 else:
                     list_section = section_text in accepted_sections
+                    last_list_indent = -1
+                    last_list_item_is_section = True
                 continue
             if is_label:
                 list_section = section_text in accepted_sections
+                last_list_indent = -1
+                last_list_item_is_section = True
                 continue
 
             if not current_subject or not list_section:
@@ -297,13 +309,19 @@ class KnowledgeExtractor:
                 continue
 
             content = item_match.group(1).strip()
-            if not content or indent > 0:
+            if not content:
                 continue
 
-            # A bullet ending in a colon is a nested section label, not a fact.
+            # A bullet ending in a colon opens a section; its first nested list
+            # level belongs to that section, while deeper nesting stays separate.
             if content.endswith(":"):
                 section_name = content.strip("*_ ").rstrip(":").strip().lower()
                 list_section = section_name in accepted_sections
+                last_list_indent = indent
+                last_list_item_is_section = True
+                continue
+
+            if indent > last_list_indent and not last_list_item_is_section:
                 continue
 
             relation, object_text = self._classify_list_item(content)
@@ -316,6 +334,8 @@ class KnowledgeExtractor:
                     "type": "list_item",
                     "confidence": 0.5,
                 })
+                last_list_indent = indent
+                last_list_item_is_section = False
 
         if not facts:
             adj_fact = self._extract_adjective_property(text)
