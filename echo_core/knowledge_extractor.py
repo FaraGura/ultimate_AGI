@@ -143,12 +143,13 @@ class KnowledgeExtractor:
     def _definition_from_line(self, line: str) -> Optional[Dict[str, str]]:
         """Extract one explicit definition without crossing a Markdown line."""
         candidate = re.sub(r"^#{1,6}\s*", "", line.strip()).strip()
-        if not candidate:
+        if not candidate or re.match(r"^(?:[*+-]|\d+[.)])\s+", candidate):
             return None
 
         section_labels = {
             "свойства", "свойство", "функции", "действия", "характеристики",
             "особенности", "дополнительно", "описание", "примечание",
+            "определение", "применение", "использование", "пример", "примеры",
         }
         for knowledge_type, relation, patterns in self.PATTERNS:
             for pattern in patterns:
