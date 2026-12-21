@@ -1236,12 +1236,22 @@ class Deliberation:
 
         def scope_signature(candidate_frame):
             candidate_expression = u.sem.operator_expression(candidate_frame)
+            if not candidate_expression.get("scope_complete", True):
+                return None
             temporal_adjuncts = [
                 {
                     "role": role,
                     "preposition": prep,
-                    "anchor": u.sem.node(anchor) if anchor is not None else None,
-                    "target": u.sem.node(target) if target is not None else None,
+                    "anchor": (
+                        u.sem.node(anchor)
+                        if anchor is not None and getattr(anchor, "kind", None) != "wh"
+                        else None
+                    ),
+                    "target": (
+                        u.sem.node(target)
+                        if target is not None and getattr(target, "kind", None) != "wh"
+                        else None
+                    ),
                 }
                 for role, prep, anchor, target
                 in (getattr(candidate_frame, "adjuncts", []) or [])
@@ -1253,6 +1263,7 @@ class Deliberation:
                 "modality": candidate_expression.get("modality", []),
                 "subclauses": candidate_expression.get("subclauses", {}),
                 "operator_scope": candidate_expression.get("operator_scope", []),
+                "scope_complete": candidate_expression.get("scope_complete", True),
                 "expression": candidate_expression.get("expression", {}),
                 "temporal_adjuncts": temporal_adjuncts,
             }
@@ -1288,7 +1299,9 @@ class Deliberation:
                 try:
                     remembered_frame = u.sem.parser.parse(source_text)
                     if remembered_frame is not None:
-                        parsed_signatures.append(scope_signature(remembered_frame))
+                        remembered_signature = scope_signature(remembered_frame)
+                        if remembered_signature is not None:
+                            parsed_signatures.append(remembered_signature)
                 except Exception:
                     continue
             if parsed_signatures:
