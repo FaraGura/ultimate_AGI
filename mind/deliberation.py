@@ -1341,6 +1341,8 @@ class Deliberation:
                     known, path, inferred = self.aw.judge(
                         subject, relation, target
                     )
+                    if inferred and not comparison_safe:
+                        known = None
                     expected = not proposition["negated"]
                     if known is not None and bool(known) != expected:
                         result.setdefault("disagreements", []).append({
@@ -1488,6 +1490,11 @@ class Deliberation:
                     evidence_target = normalize(evidence.get("target", ""))
                     if not evidence_target:
                         continue
+                    if not proposition_scope_matches_memory(
+                        subject, base_relation, evidence_target,
+                        not evidence_polarity,
+                    ):
+                        continue
                     differs = (
                         evidence_target != target
                         or evidence_polarity != current_polarity
@@ -1599,6 +1606,12 @@ class Deliberation:
                 )
                 if not remembered_facts:
                     continue
+                remembered_relation = "NOT_" + relation if current_polarity else relation
+                remembered_source = str(conflict.get("node") or subject)
+                if not proposition_scope_matches_memory(
+                    remembered_source, remembered_relation, target, False
+                ):
+                    continue
                 already_added = any(
                     item.get("subject") == subject
                     and item.get("relation") == relation
@@ -1688,6 +1701,10 @@ class Deliberation:
                             continue
                         target = normalize(fact.get("target", "") or "")
                         if not target:
+                            continue
+                        if not proposition_scope_matches_memory(
+                            holder, relation, target, relation.startswith("NOT_")
+                        ):
                             continue
                         key = (relation, target)
                         if key in seen_candidates:
