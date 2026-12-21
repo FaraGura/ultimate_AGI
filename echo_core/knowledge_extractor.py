@@ -54,7 +54,7 @@ class KnowledgeExtractor:
         for line in lines:
             stripped = line.strip()
             if re.match(r'^(Analyze|Here\'s a thinking|Note:|Thinking)', stripped, re.IGNORECASE): continue
-            if re.match(r'^(\*{3,}|#{3,})$', stripped): continue
+            # Keep Markdown separators: the structural parser uses them as boundaries.
             cleaned.append(line)
         return '\n'.join(cleaned)
 
