@@ -875,7 +875,7 @@ class Understanding:
         for fr, ct, frame_act in frames:
             self._current_turn_act = frame_act
             try:
-                r = self._interpret(fr, ct)
+                r = self._interpret(fr, ct, learn_only=learn_only)
             except Exception as e:
                 self.core.logger.error(f"[Понимание] {ct!r}: {e}", exc_info=True)
                 r = None
@@ -897,18 +897,18 @@ class Understanding:
         rest = " ".join(leftovers)
         return self._done(" ".join(x for x in parts + replies if x)), (rest or None)
 
-    def _interpret(self, f, text: str) -> Optional[str]:
+    def _interpret(self, f, text: str, learn_only: bool = False) -> Optional[str]:
         """Смысл → действие. Вопрос о моих действиях — разуму; вопрос/просьба — поиск
         ответа; утверждение — в память."""
         mind = getattr(self.core, "mind", None)
         mark = mind.mark() if mind else 0
-        if mind and f.act == "statement":
+        if mind and f.act == "statement" and not learn_only:
             # Планирую реакцию до записи текущего утверждения: иначе повторная
             # проверка памяти увидит только что выученную реплику как старое знание
             # и заменит исходное несогласие ложным совпадением.
             mind.prepare_clause_response(f, text)
-        r = self._interpret_inner(f, text)
-        if mind and f.act == "statement":
+        r = self._interpret_inner(f, text, learn_only=learn_only)
+        if mind and f.act == "statement" and not learn_only:
             if r is not None:
                 r = mind.shape_learning_reply(f, text, r)
             else:
@@ -922,11 +922,11 @@ class Understanding:
                     "possible_answer_to_echo_question",
                 }:
                     r = mind.shape_learning_reply(f, text, "")
-        if r is not None and mind and not mind.noted_since(mark):
+        if r is not None and mind and not learn_only and not mind.noted_since(mark):
             mind.note("learning" if f.act == "statement" else "core")
         return r
 
-    def _interpret_inner(self, f, text: str) -> Optional[str]:
+    def _interpret_inner(self, f, text: str, learn_only: bool = False) -> Optional[str]:
         # Предположение и личная позиция не становятся подтверждённым фактом,
         # но и не исчезают из диалога. Сохраняем извлечённые пропозиции отдельно,
         # а затем передаём их обычному механизму построения ответа: он может
@@ -970,7 +970,7 @@ class Understanding:
 
         sem = self.sem
         mind = getattr(self.core, "mind", None)
-        if mind is not None:
+        if mind is not None and not learn_only:
             r = mind.reflect(f, text)
             if r is not None:
                 return r
@@ -991,7 +991,7 @@ class Understanding:
         )
         if conditional_statement or nested_negation:
             expression = sem.operator_expression(f)
-            if mind is not None and mind.current is not None:
+            if mind is not None and mind.current is not None and not learn_only:
                 mind.current.decision["operator_expression"] = expression
                 if conditional_statement:
                     reason = "Условное высказывание"
