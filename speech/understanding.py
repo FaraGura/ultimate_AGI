@@ -736,29 +736,36 @@ class Understanding:
         self._current_turn_act = "UNKNOWN"
         bare = low.rstrip(".!?, ")
         core = self.core
-        if core.dialogue_controller.has_pending_expectation() or core.review.pending:
+        # Тихий проход не отвечает пользователю и не должен терять утверждения
+        # из-за ожидания отдельной реплики в основном диалоге.
+        # Ожидающее подтверждение факта остаётся защитным барьером.
+        if core.review.pending or (
+            not learn_only and core.dialogue_controller.has_pending_expectation()
+        ):
             return None, None
         from echo_core.echo_core import FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE
-        if bare in FEEDBACK_POSITIVE | FEEDBACK_NEGATIVE and not self.pending:
-            return None, None
-        if re.match(r"^\s*(а\s+)?(откуда|что ты (запомнила|не знаешь)|чего ты не знаешь)\b", low):
-            return None, None       # метапамять ядра
-        answer = self._answer_pending(t)
-        if answer:
-            self.core._note("pending_fill")
-            return self._done(answer), None
+        if not learn_only:
+            if bare in FEEDBACK_POSITIVE | FEEDBACK_NEGATIVE and not self.pending:
+                return None, None
+            if re.match(r"^\s*(а\s+)?(откуда|что ты (запомнила|не знаешь)|чего ты не знаешь)\b", low):
+                return None, None       # метапамять ядра
+            answer = self._answer_pending(t)
+            if answer:
+                self.core._note("pending_fill")
+                return self._done(answer), None
         if self.persons:
             self.persons.touch()
         self._turn_neg = set()
 
         parts, consumed = [], set()
-        for sentence_index, (clauses, _suffix) in enumerate(sentence_entries):
-            for clause_index, clause in enumerate(clauses):
-                gesture = self._social(clause)
-                if gesture:
-                    self.core._note("social", detail=gesture)
-                    parts.append(self._react_social(gesture))
-                    consumed.add((sentence_index, clause_index))
+        if not learn_only:
+            for sentence_index, (clauses, _suffix) in enumerate(sentence_entries):
+                for clause_index, clause in enumerate(clauses):
+                    gesture = self._social(clause)
+                    if gesture:
+                        self.core._note("social", detail=gesture)
+                        parts.append(self._react_social(gesture))
+                        consumed.add((sentence_index, clause_index))
 
         # Каждое самостоятельное предложение получает собственный Frame.
         # Иначе два простых предложения с одинаковым речевым актом склеиваются
