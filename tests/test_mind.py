@@ -20,6 +20,7 @@ memory_db.DATABASE_FILE = os.path.join(tempfile.mkdtemp(prefix="echo_mind_"), "t
 
 from echo_core.echo_core import EchoCore
 from mind.consequences import Reliability, decide
+from mind.actions import Action
 
 BIRDS = ["Птицы летают", "Пингвин это птица", "Пингвин не летает", "Страус это птица", "Воробей это птица"]
 
@@ -147,10 +148,38 @@ def test_short_topic_said_at_once():
     close(core)
 
 
+def test_replayed_turn_reuses_mind_action_and_speech_samples():
+    core = new_core()
+    turn_id = "mind-retry-regression"
+    first = Action(user_text="Кошка это животное", turn_id=turn_id)
+    first_id = core.mind.log.save(first)
+    retry = Action(user_text="Кошка это животное", turn_id=turn_id)
+    retry_id = core.mind.log.save(retry)
+    assert first_id == retry_id
+    assert core.db.fetchone(
+        "SELECT COUNT(*) FROM mind_actions WHERE turn_id=?", (turn_id,)
+    )[0] == 1
+
+    learner = core.mind.expression_learning
+    first_sample = learner.record_text(
+        "Кошка это животное", "user", author="tester", action_id=first_id
+    )
+    retry_sample = learner.record_text(
+        "Кошка это животное", "user", author="tester", action_id=retry_id
+    )
+    assert first_sample == retry_sample
+    assert core.db.fetchone(
+        "SELECT COUNT(*) FROM speech_realizations WHERE action_id=? AND source='user'",
+        (first_id,),
+    )[0] == 1
+    close(core)
+
+
 if __name__ == "__main__":
     for t in (test_knows_what_why_how, test_decision_depends_on_reliability_and_energy,
               test_inner_dialogue_and_learning_from_consequences, test_fast_answer_and_checking_on_doubt,
-              test_explanation_plan, test_short_topic_said_at_once):
+              test_explanation_plan, test_short_topic_said_at_once,
+              test_replayed_turn_reuses_mind_action_and_speech_samples):
         t()
         print(f"✅ {t.__name__}")
     print("\n=== Эхо понимает свои действия, думает о последствиях и планирует ===")
