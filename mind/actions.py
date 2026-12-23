@@ -115,33 +115,49 @@ class ActionLog:
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
                    ts REAL, person TEXT, user_text TEXT, reply TEXT,
                    intent TEXT, mechanism TEXT, steps TEXT, mode TEXT,
-                   confidence REAL, decision TEXT, thoughts TEXT, outcome TEXT)""")
+                   confidence REAL, decision TEXT, thoughts TEXT, outcome TEXT,
+                   turn_id TEXT)""")
+        try:
+            self.db.execute("ALTER TABLE mind_actions ADD COLUMN turn_id TEXT")
+        except Exception:
+            pass
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_mind_actions_turn "
+            "ON mind_actions(turn_id) WHERE turn_id IS NOT NULL AND turn_id<>''"
+        )
 
     def save(self, a: Action) -> int:
         steps = json.dumps([{"mechanism": s.mechanism, "claims": s.claims, "detail": s.detail} for s in a.steps],
                            ensure_ascii=False)
         args = (a.ts, a.person, a.user_text, a.reply, a.intent, a.mechanism, steps, a.mode, a.confidence,
                 json.dumps(a.decision, ensure_ascii=False), json.dumps(a.thoughts, ensure_ascii=False), a.outcome)
+        if a.id is None and a.turn_id:
+            existing = self.db.fetchone(
+                "SELECT id FROM mind_actions WHERE turn_id=? LIMIT 1", (str(a.turn_id),)
+            )
+            if existing:
+                a.id = int(existing[0])
         if a.id is None:
             self.db.execute("INSERT INTO mind_actions (ts, person, user_text, reply, intent, mechanism, steps, mode, "
-                            "confidence, decision, thoughts, outcome) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", args)
+                            "confidence, decision, thoughts, outcome, turn_id) "
+                            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", args + (a.turn_id,))
             a.id = self.db.fetchone("SELECT MAX(id) FROM mind_actions")[0]
         else:
             self.db.execute("UPDATE mind_actions SET ts=?, person=?, user_text=?, reply=?, intent=?, mechanism=?, "
-                            "steps=?, mode=?, confidence=?, decision=?, thoughts=?, outcome=? WHERE id=?",
-                            args + (a.id,))
+                            "steps=?, mode=?, confidence=?, decision=?, thoughts=?, outcome=?, turn_id=? WHERE id=?",
+                            args + (a.turn_id, a.id))
         return a.id
 
     def last(self, skip_reflection: bool = True) -> Optional[Action]:
         rows = self.db.fetchall("SELECT id, ts, person, user_text, reply, steps, mode, confidence, decision, "
-                                "thoughts, outcome, mechanism FROM mind_actions ORDER BY id DESC LIMIT 10")
+                                "thoughts, outcome, mechanism, turn_id FROM mind_actions ORDER BY id DESC LIMIT 10")
         for r in rows:
             if skip_reflection and r[11] == "reflection":
                 continue
             steps = [Step(s["mechanism"], s.get("claims") or [], s.get("detail", "")) for s in json.loads(r[5] or "[]")]
             return Action(user_text=r[3], reply=r[4], person=r[2], steps=steps, mode=r[6], confidence=r[7],
                           decision=json.loads(r[8] or "{}"), thoughts=json.loads(r[9] or "[]"), outcome=r[10],
-                          id=r[0], ts=r[1])
+                          id=r[0], ts=r[1], turn_id=r[12])
         return None
 
     def count(self) -> int:
