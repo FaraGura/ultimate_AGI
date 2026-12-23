@@ -60,11 +60,13 @@ def test_markdown_facts_survive_restart():
 ***"""])
     core = EchoCore()
     result = core.memory.query("яблоко", query_type="fact") or {}
-    facts = [
-        (f.get("source"), f.get("relation"), f.get("target"))
+    facts = {
+        (f.get("source"), f.get("relation"), f.get("target")): set(
+            (f.get("store") or "").split("+")
+        )
         for f in result.get("facts", [])
         if f.get("source") == "яблоко"
-    ]
+    }
     core.shutdown()
     expected = {
         ("яблоко", "IS_A", "фрукт"),
@@ -74,6 +76,8 @@ def test_markdown_facts_survive_restart():
         ("яблоко", "CAN_DO", "служит для питания"),
     }
     assert expected.issubset(set(facts)), facts
+    for fact in expected:
+        assert {"causal_edges", "graph_edges"}.issubset(facts[fact]), (fact, facts[fact])
 
 
 def test_rejected_fact_is_forgotten():
