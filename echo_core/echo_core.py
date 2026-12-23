@@ -1736,7 +1736,8 @@ class EchoCore:
         if actor and target:
             self.hypothesis_engine.add_observation(
                 concept_a=actor, concept_b=target,
-                relation_type="personal_experience", context=user_text[:200]
+                relation_type="personal_experience", context=user_text[:200],
+                evidence_id=getattr(self, "_current_turn_id", None),
             )
         return frame
 
