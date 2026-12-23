@@ -1192,10 +1192,23 @@ class EchoCore:
             if part.strip()
         ]
         fallback_replies = []
+        previous_turn_id = self._current_turn_id
+        previous_defer_episodes = getattr(self, "_defer_episode_recording", False)
+        previous_deferred_frames = getattr(self, "_deferred_episode_frames", None)
+        if not previous_defer_episodes:
+            self._deferred_episode_frames = []
+        self._defer_episode_recording = True
         self._defer_unknown_word_prompt = bool(unknown_word)
         try:
-            for fallback_text in fallback_texts:
-                fallback_response = self._respond(fallback_text)
+            for index, fallback_text in enumerate(fallback_texts, 1):
+                # Каждый фрагмент получает собственный ключ доказательства:
+                # иначе разные события одного сообщения схлопнутся в одну запись.
+                if previous_turn_id:
+                    self._current_turn_id = f"{previous_turn_id}:fragment:{index}"
+                try:
+                    fallback_response = self._respond(fallback_text)
+                finally:
+                    self._current_turn_id = previous_turn_id
                 # Mind заранее собрал смысловой кандидат ответа.
                 mind = getattr(self, "mind", None)
                 if mind is not None:
@@ -1230,6 +1243,10 @@ class EchoCore:
                     self.logger.error(f"[Понимание] repair: {e}")
                 fallback_replies.append(fallback_response)
         finally:
+            self._current_turn_id = previous_turn_id
+            self._defer_episode_recording = previous_defer_episodes
+            if previous_defer_episodes:
+                self._deferred_episode_frames = previous_deferred_frames
             self._defer_unknown_word_prompt = False
         response = " ".join(fallback_replies)
         if reply:
@@ -1753,6 +1770,10 @@ class EchoCore:
         return frame
 
     def _remember_episode(self, user_text: str, response: str, frame: Optional[dict], act: str) -> None:
+        if getattr(self, "_defer_episode_recording", False):
+            if frame and frame.get("action") and act != "REFLECTION":
+                self._deferred_episode_frames.append((frame, act))
+            return
         importance = self._episode_importance(frame, act)
         episode_id = self.memory.remember_episode(
             user_text, response, importance=importance,
@@ -1813,6 +1834,16 @@ class EchoCore:
                 self._trigger_induction(frame)
             except Exception as e:
                 self.logger.debug(f"Индукция не запущена ({e})")
+        # Части резервного ответа уже сохранили собственные события и доказательства,
+        # но один входящий ход остаётся одним полным эпизодом.
+        deferred_frames = getattr(self, "_deferred_episode_frames", None) or []
+        self._deferred_episode_frames = []
+        for deferred_frame, deferred_act in deferred_frames:
+            if deferred_frame and deferred_frame.get("action") and deferred_act != "REFLECTION":
+                try:
+                    self._trigger_induction(deferred_frame)
+                except Exception as e:
+                    self.logger.debug(f"Индукция фрагмента не запущена ({e})")
 
     def _episode_importance(self, frame: Optional[dict], act: str) -> float:
         base = 0.4
