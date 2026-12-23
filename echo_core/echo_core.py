@@ -399,6 +399,14 @@ class EchoCore:
         source_tag = "ai_teacher" if method == "ai_teacher" else "user_teaching"
         if relation.startswith("NOT_"):
             return self._learn_negation(subj, relation, target, method, confidence)
+        turn_id = getattr(self, "_current_turn_id", None)
+        evidence_already_recorded = False
+        if turn_id:
+            evidence_already_recorded = self.db.fetchone(
+                "SELECT 1 FROM turn_fact_evidence WHERE turn_id=? AND source_concept=? "
+                "AND target_concept=? AND relation_type=?",
+                (str(turn_id), subj, target, relation),
+            ) is not None
         # Противоположное свидетельство не удаляется автоматически.
         # Обе полярности должны оставаться доступными для оценки конфликта.
         payload = {"value": subj, "taught_at": str(time.time())}
@@ -461,7 +469,10 @@ class EchoCore:
         self.awareness.record(subj, relation, target, method, self._current_user_text)
         if getattr(self, "levels", None) is not None:
             self.levels.tag(subj, relation, target, method)
-        if getattr(self, "understanding", None) is not None:
+        if (
+            not evidence_already_recorded
+            and getattr(self, "understanding", None) is not None
+        ):
             self.understanding.on_learned(method)
         self.logger.info(f"[ОБУЧЕНИЕ] {subj} --{relation}--> {target}")
         return fact
