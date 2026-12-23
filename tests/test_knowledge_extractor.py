@@ -42,3 +42,8 @@ def test_extract_all_collects_bulleted_properties_and_actions():
         for fact in facts
     )
     assert not any(fact["object"] == "Свойства" for fact in facts)
+    assert any(
+        fact["subject"] == "Яблоко" and fact["relation"] == "IS_A" and fact["object"] == "фрукт"
+        for fact in facts
+    )
+    assert len(facts) == 5
