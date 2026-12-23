@@ -206,7 +206,8 @@ class TimeSense:
         row = self.db.fetchone(
             "SELECT last_sequence FROM temporal_state WHERE id=1"
         )
-        sequence = (int(row[0]) if row else 0) + 1
+        stored = self.db.fetchone("SELECT COALESCE(MAX(sequence), 0) FROM temporal_events")
+        sequence = max(int(row[0]) if row else 0, int(stored[0]) if stored else 0) + 1
         cursor = self.db.execute(
             """INSERT OR IGNORE INTO temporal_events
                (sequence, description, occurred_at_utc, recorded_at_utc, source, event_id)
