@@ -47,8 +47,17 @@ class TimeSense:
                    description TEXT NOT NULL,
                    occurred_at_utc TEXT NOT NULL,
                    recorded_at_utc TEXT NOT NULL,
-                   source TEXT NOT NULL
+                   source TEXT NOT NULL,
+                   event_id TEXT
                )"""
+        )
+        try:
+            self.db.execute("ALTER TABLE temporal_events ADD COLUMN event_id TEXT")
+        except Exception:
+            pass
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_temporal_event_id "
+            "ON temporal_events(event_id) WHERE event_id IS NOT NULL AND event_id<>''"
         )
         # Структурированные наблюдения отделены от свободных событий:
         # один факт можно искать по объекту/свойству и сопоставлять во времени.
@@ -69,6 +78,14 @@ class TimeSense:
                    source_text TEXT NOT NULL DEFAULT '',
                    event_id TEXT
                )"""
+        )
+        try:
+            self.db.execute("ALTER TABLE temporal_observations ADD COLUMN event_id TEXT")
+        except Exception:
+            pass
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_temporal_observation_event "
+            "ON temporal_observations(event_id) WHERE event_id IS NOT NULL AND event_id<>''"
         )
         # Each occurrence is a distinct happening, even when its event type
         # and participants match an earlier occurrence. Never deduplicate by text.
@@ -166,25 +183,46 @@ class TimeSense:
             return None
         return (_utc_now() - past).total_seconds()
 
-    def record_event(self, description, occurred_at=None, source="observation"):
-        """Append a dated event; event time and ingestion time remain distinct."""
+    def record_event(self, description, occurred_at=None, source="observation", event_id=None):
+        """Append a dated event; a supplied ID makes retries idempotent."""
         description = str(description or "").strip()
         if not description:
             return None
+        event_id = str(event_id).strip() if event_id is not None else None
+        event_id = event_id or None
         occurred = _parse_utc(occurred_at) if occurred_at else _utc_now()
         if occurred is None:
             return None
+        if event_id:
+            existing = self.db.fetchone(
+                "SELECT sequence, description, occurred_at_utc, recorded_at_utc, source "
+                "FROM temporal_events WHERE event_id=?", (event_id,)
+            )
+            if existing:
+                return {"sequence": existing[0], "description": existing[1],
+                        "occurred_at": existing[2], "recorded_at": existing[3],
+                        "source": existing[4]}
         recorded = _utc_now()
         row = self.db.fetchone(
             "SELECT last_sequence FROM temporal_state WHERE id=1"
         )
         sequence = (int(row[0]) if row else 0) + 1
         self.db.execute(
-            """INSERT INTO temporal_events
-               (sequence, description, occurred_at_utc, recorded_at_utc, source)
-               VALUES (?, ?, ?, ?, ?)""",
-            (sequence, description, _iso(occurred), _iso(recorded), str(source or "unspecified")),
+            """INSERT OR IGNORE INTO temporal_events
+               (sequence, description, occurred_at_utc, recorded_at_utc, source, event_id)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (sequence, description, _iso(occurred), _iso(recorded),
+             str(source or "unspecified"), event_id),
         )
+        if event_id:
+            existing = self.db.fetchone(
+                "SELECT sequence, description, occurred_at_utc, recorded_at_utc, source "
+                "FROM temporal_events WHERE event_id=?", (event_id,)
+            )
+            if existing and existing[0] != sequence:
+                return {"sequence": existing[0], "description": existing[1],
+                        "occurred_at": existing[2], "recorded_at": existing[3],
+                        "source": existing[4]}
         # last_seen_utc — отметка контрольной точки сессии, а не
         # время последнего события. Иначе любое событие внутри работы
         # подменяет границу между запусками и искажает оценку перерыва.
@@ -203,7 +241,8 @@ class TimeSense:
     def record_observation(self, subject, predicate, value="", occurred_at=None,
                            occurred_until=None, time_precision="moment",
                            source="user_statement", confidence=0.5,
-                           status="reported", source_text="", polarity=True):
+                           status="reported", source_text="", polarity=True,
+                           event_id=None):
         """Store a typed, time-bound claim without treating every claim as verified.
 
         status is one of observed/reported/hypothesis/confirmed. Source records
@@ -229,16 +268,32 @@ class TimeSense:
         precision = str(time_precision or "moment").lower()
         if precision not in {"moment", "duration", "day", "approximate"}:
             precision = "moment"
+        event_id = str(event_id).strip() if event_id is not None else None
+        event_id = event_id or None
         recorded = _utc_now()
         cur = self.db.execute(
-            """INSERT INTO temporal_observations
+            """INSERT OR IGNORE INTO temporal_observations
                (subject, predicate, value, polarity, occurred_at_utc, occurred_until_utc,
-                time_precision, recorded_at_utc, source, confidence, status, source_text)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                time_precision, recorded_at_utc, source, confidence, status, source_text, event_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (subject, predicate, value, 1 if polarity else 0, _iso(occurred),
              _iso(occurred_end) if occurred_end else None, precision, _iso(recorded),
-             str(source or "unspecified"), confidence, status, str(source_text or "")),
+             str(source or "unspecified"), confidence, status, str(source_text or ""), event_id),
         )
+        row = None
+        if event_id and cur.rowcount == 0:
+            row = self.db.fetchone(
+                "SELECT id, subject, predicate, value, polarity, occurred_at_utc, "
+                "occurred_until_utc, time_precision, recorded_at_utc, source, confidence, status "
+                "FROM temporal_observations WHERE event_id=?", (event_id,)
+            )
+        if row:
+            return {
+                "id": int(row[0]), "subject": row[1], "predicate": row[2], "value": row[3],
+                "polarity": bool(row[4]), "occurred_at": row[5], "occurred_until": row[6],
+                "time_precision": row[7], "recorded_at": row[8], "source": row[9],
+                "confidence": row[10], "status": row[11],
+            }
         return {
             "id": int(cur.lastrowid), "subject": subject, "predicate": predicate,
             "value": value, "polarity": bool(polarity), "occurred_at": _iso(occurred),
