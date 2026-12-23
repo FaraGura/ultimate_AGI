@@ -1727,7 +1727,10 @@ class EchoCore:
                 self.logger.debug(f"Временное событие не сохранено: {e}")
         if actor and target and actor != target:
             try:
-                self.causal.add_edge(actor, target, relation="personal_experience", confidence=0.3)
+                self.causal.add_edge(
+                    actor, target, relation="personal_experience", confidence=0.3,
+                    evidence_id=getattr(self, "_current_turn_id", None),
+                )
             except Exception as e:
                 self.logger.debug(f"CausalGraph: не записано personal_experience ({e})")
         if actor and target:
