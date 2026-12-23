@@ -422,7 +422,13 @@ class EchoCore:
         # Второе независимое подтверждение того же факта самим пользователем
         # повышает уверенность до 1.0. Повторная обработка в том же ходе
         # подтверждением не считается; записи учителя не считаются голосом пользователя.
-        if method == "user" and source_record["turn_id"]:
+        current_name = (
+            self.persons.name_of(self.persons.current)
+            if getattr(self, "persons", None) and getattr(self.persons, "current", None)
+            else None
+        )
+        is_sema = normalize(current_name or "") in {"сёма", "сема"}
+        if method == "user" and is_sema and source_record["turn_id"]:
             previous = self.db.fetchone(
                 "SELECT provenance FROM graph_edges WHERE source_node_id=? AND target_node_id=? "
                 "AND relation_type=? AND (status IS NULL OR status NOT IN ('rejected','outdated','superseded')) LIMIT 1",
