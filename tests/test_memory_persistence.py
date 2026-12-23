@@ -100,6 +100,18 @@ def test_replayed_fact_in_same_turn_counts_once():
 
 
 
+def test_replayed_fact_does_not_repeat_learning_fatigue():
+    core = EchoCore()
+    core._current_turn_id = "stable-fatigue-turn"
+    core._current_user_text = "Кедр это дерево"
+    fatigue_events = []
+    core.understanding.on_learned = lambda method: fatigue_events.append(method)
+    core._learn_fact("Кедр", "IS_A", "дерево", method="user")
+    core._learn_fact("Кедр", "IS_A", "дерево", method="user")
+    core.shutdown()
+    assert fatigue_events == ["user"], fatigue_events
+
+
 def test_replayed_temporal_occurrence_counts_once():
     core = EchoCore()
     for _ in range(2):
@@ -218,7 +230,7 @@ def test_imported_laws_load_once():
 
 
 if __name__ == "__main__":
-    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
               test_adjective_property_is_learned, test_imported_laws_load_once):
         t()
         print(f"✅ {t.__name__}")
