@@ -212,10 +212,20 @@ def test_temporal_event_replay_returns_original_after_stale_sequence():
         "SELECT description FROM temporal_events WHERE event_id=?",
         ("stale-sequence-event",),
     )[0]
+    next_event = core.time_sense.record_event(
+        "Новое событие после восстановления счётчика",
+        event_id="event-after-stale-sequence",
+    )
+    next_stored = core.db.fetchone(
+        "SELECT sequence FROM temporal_events WHERE event_id=?",
+        ("event-after-stale-sequence",),
+    )
     core.shutdown()
     assert replay["sequence"] == first["sequence"], replay
     assert replay["description"] == "Первоначальное описание", replay
     assert stored == "Первоначальное описание", stored
+    assert next_stored and next_event["sequence"] == next_stored[0], next_event
+    assert next_event["sequence"] > first["sequence"], next_event
 
 
 def test_rejected_fact_is_forgotten():
