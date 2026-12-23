@@ -115,6 +115,29 @@ def test_replayed_temporal_occurrence_counts_once():
     assert row and row[0] == 1, row
 
 
+def test_replayed_temporal_events_and_observations_count_once():
+    core = EchoCore()
+    for _ in range(2):
+        core.time_sense.record_event(
+            "Пользователь сообщил о событии", source="user_statement",
+            event_id="stable-event-turn",
+        )
+        core.time_sense.record_observation(
+            subject="солнце", predicate="APPEARS", value="яркое",
+            source="user_statement", source_text="Солнце яркое",
+            event_id="stable-observation-turn",
+        )
+    event_count = core.db.fetchone(
+        "SELECT COUNT(*) FROM temporal_events WHERE event_id='stable-event-turn'"
+    )[0]
+    observation_count = core.db.fetchone(
+        "SELECT COUNT(*) FROM temporal_observations WHERE event_id='stable-observation-turn'"
+    )[0]
+    core.shutdown()
+    assert event_count == 1, event_count
+    assert observation_count == 1, observation_count
+
+
 def test_rejected_fact_is_forgotten():
     a = session(["Луна это звезда", "Нет", "Что такое луна?"])
     assert "звезда" not in a[2], a[2]
@@ -149,7 +172,7 @@ def test_imported_laws_load_once():
 
 
 if __name__ == "__main__":
-    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_temporal_occurrence_counts_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_temporal_occurrence_counts_once, test_replayed_temporal_events_and_observations_count_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
               test_adjective_property_is_learned, test_imported_laws_load_once):
         t()
         print(f"✅ {t.__name__}")
