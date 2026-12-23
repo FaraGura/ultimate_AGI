@@ -44,6 +44,16 @@ class CausalGraph:
         except Exception:
             pass
 
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS turn_fact_evidence (
+                turn_id TEXT NOT NULL,
+                source_concept TEXT NOT NULL,
+                target_concept TEXT NOT NULL,
+                relation_type TEXT NOT NULL,
+                PRIMARY KEY (turn_id, source_concept, target_concept, relation_type)
+            )"""
+        )
+
         # Миграция: добавляем колонку confidence, если её ещё нет
         try:
             self.db.execute(
@@ -70,25 +80,42 @@ class CausalGraph:
         relation: str,
         confidence: float = 0.5,
         provenance_source: str = "causal_graph",
+        evidence_id: Optional[str] = None,
     ):
         source_norm = normalize(source)
         target_norm = normalize(target)
         relation = relation or "causal"
         confidence = max(0.0, min(1.0, float(confidence)))
 
-        self.db.execute(
-            """INSERT OR REPLACE INTO causal_edges
-               (source_concept, target_concept, relation_type, confidence,
-                evidence_count, last_updated)
-               VALUES (?, ?, ?, ?,
-                COALESCE((SELECT evidence_count + 1 FROM causal_edges
-                          WHERE source_concept = ? AND target_concept = ?
-                          AND relation_type = ?), 1), ?)""",
-            (
-                source_norm, target_norm, relation, confidence,
-                source_norm, target_norm, relation, str(datetime.now()),
-            ),
-        )
+        def save_edge():
+            if evidence_id is not None:
+                recorded = self.db.execute(
+                    """INSERT OR IGNORE INTO turn_fact_evidence
+                       (turn_id, source_concept, target_concept, relation_type)
+                       VALUES (?, ?, ?, ?)""",
+                    (str(evidence_id), source_norm, target_norm, relation),
+                )
+                if recorded.rowcount == 0:
+                    return
+            self.db.execute(
+                """INSERT OR REPLACE INTO causal_edges
+                   (source_concept, target_concept, relation_type, confidence,
+                    evidence_count, last_updated)
+                   VALUES (?, ?, ?, ?,
+                    COALESCE((SELECT evidence_count + 1 FROM causal_edges
+                              WHERE source_concept = ? AND target_concept = ?
+                              AND relation_type = ?), 1), ?)""",
+                (
+                    source_norm, target_norm, relation, confidence,
+                    source_norm, target_norm, relation, str(datetime.now()),
+                ),
+            )
+
+        if evidence_id is None:
+            save_edge()
+        else:
+            with self.db.transaction():
+                save_edge()
 
     def update_confidence(self, source: str, target: str, relation: str, delta: float):
         source_norm = normalize(source)
