@@ -97,10 +97,17 @@ class MemoryAwareness:
     def record(self, subject: str, relation: str, obj: str, method: str, source_text: Optional[str]):
         now = time.time()
         row = self.db.fetchone(
-            "SELECT id FROM learning_journal WHERE subject=? AND relation=? AND object=? AND status='active'",
+            "SELECT id, method FROM learning_journal WHERE subject=? AND relation=? AND object=? AND status='active'",
             (subject, relation, obj))
         if row:
-            self.db.execute("UPDATE learning_journal SET updated=? WHERE id=?", (now, row[0]))
+            if method == "user" and row[1] == "ai_teacher":
+                # Подтверждение человеком сохраняет происхождение от ИИ-учителя,
+                # но снимает факт из списка непроверенных знаний.
+                self.db.execute(
+                    "UPDATE learning_journal SET method='confirmed_ai', updated=? WHERE id=?",
+                    (now, row[0]))
+            else:
+                self.db.execute("UPDATE learning_journal SET updated=? WHERE id=?", (now, row[0]))
             return
         self.db.execute(
             "INSERT INTO learning_journal (subject, relation, object, method, source_text, status, created, updated) "
@@ -507,12 +514,12 @@ class MemoryAwareness:
         key = self._lemma_key(obj)
         positive_rel = relation[4:] if relation.startswith("NOT_") else relation
         rows = self.db.fetchall(
-            "SELECT relation, object, method, source_text, created FROM learning_journal "
+            "SELECT relation, object, method, source_text, created, updated FROM learning_journal "
             "WHERE subject=? AND status='active' ORDER BY created DESC", (subj,))
-        for rel, o, method, src, created in rows:
+        for rel, o, method, src, created, updated in rows:
             if rel == relation and self._lemma_key(o) == key:
                 if method == "confirmed_ai":
-                    return f"Сначала это рассказал ИИ-учитель, а ты подтвердил(а) {self._when(created)}. Теперь я в этом уверена."
+                    return f"Сначала это рассказал ИИ-учитель, а ты подтвердил(а) {self._when(updated or created)}. Теперь я в этом уверена."
                 if method == "ai_teacher":
                     self.core._last_statement = {"source": subj, "target": o, "relation": rel}
                     return (f"Это мне рассказал ИИ-учитель {self._when(created)}. "
