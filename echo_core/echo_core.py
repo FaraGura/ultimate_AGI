@@ -410,7 +410,10 @@ class EchoCore:
                 "VALUES (?, 'concept', ?, ?, 0, 0)",
                 (subj, json.dumps(payload, ensure_ascii=False), source_tag)
             )
-            self.causal.add_edge(subj, target, relation, confidence=confidence)
+            self.causal.add_edge(
+                subj, target, relation, confidence=confidence,
+                evidence_id=getattr(self, "_current_turn_id", None),
+            )
         except Exception as e:
             self.logger.error(f"Не удалось сохранить факт {subj} {relation} {target}: {e}")
             return None
@@ -469,7 +472,10 @@ class EchoCore:
         positive = relation[4:]
         existing = self.causal.get_edges(source=subj, target=target, relation=positive)
         confidence = USER_TEACH_CONFIDENCE if confidence is None else confidence
-        self.causal.add_edge(subj, target, relation, confidence=confidence)
+        self.causal.add_edge(
+            subj, target, relation, confidence=confidence,
+            evidence_id=getattr(self, "_current_turn_id", None),
+        )
         # Не объявляю прежнее положительное знание ошибочным только из-за
         # нового отрицательного сообщения. Сохраняю оба свидетельства;
         # их совместимость оценивается при запросе, с учётом области действия.
