@@ -207,7 +207,7 @@ class TimeSense:
             "SELECT last_sequence FROM temporal_state WHERE id=1"
         )
         sequence = (int(row[0]) if row else 0) + 1
-        self.db.execute(
+        cursor = self.db.execute(
             """INSERT OR IGNORE INTO temporal_events
                (sequence, description, occurred_at_utc, recorded_at_utc, source, event_id)
                VALUES (?, ?, ?, ?, ?, ?)""",
@@ -219,17 +219,24 @@ class TimeSense:
                 "SELECT sequence, description, occurred_at_utc, recorded_at_utc, source "
                 "FROM temporal_events WHERE event_id=?", (event_id,)
             )
-            if existing and existing[0] != sequence:
+            if existing:
+                if cursor.rowcount == 1:
+                    # last_seen_utc — граница сессии, а не время события.
+                    self.db.execute(
+                        "UPDATE temporal_state SET last_sequence=? WHERE id=1",
+                        (max(sequence, int(existing[0])),),
+                    )
                 return {"sequence": existing[0], "description": existing[1],
                         "occurred_at": existing[2], "recorded_at": existing[3],
                         "source": existing[4]}
         # last_seen_utc — отметка контрольной точки сессии, а не
         # время последнего события. Иначе любое событие внутри работы
         # подменяет границу между запусками и искажает оценку перерыва.
-        self.db.execute(
-            "UPDATE temporal_state SET last_sequence=? WHERE id=1",
-            (sequence,),
-        )
+        if cursor.rowcount == 1:
+            self.db.execute(
+                "UPDATE temporal_state SET last_sequence=? WHERE id=1",
+                (sequence,),
+            )
         return {
             "sequence": sequence,
             "description": description,
