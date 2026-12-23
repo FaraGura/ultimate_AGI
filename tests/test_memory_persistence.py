@@ -228,6 +228,54 @@ def test_temporal_event_replay_returns_original_after_stale_sequence():
     assert next_event["sequence"] > first["sequence"], next_event
 
 
+
+def test_multi_part_fallback_keeps_one_complete_episode():
+    core = EchoCore()
+    core._current_turn_id = "multi-part-turn"
+    core.mind = None
+    core._find_unknown_word = lambda _text: None
+    core.understanding.resolve = lambda value: value
+    core.understanding.handle = lambda _text: (None, "Первая мысль. Вторая мысль.")
+    core._trigger_induction = lambda _frame: None
+
+    recorded_turn_ids = []
+    original_remember = core._remember_episode
+
+    def capture_episode_turn(user_text, response, frame, act):
+        recorded_turn_ids.append(core._current_turn_id)
+        return original_remember(user_text, response, frame, act)
+
+    core._remember_episode = capture_episode_turn
+
+    def respond(fragment):
+        answer = f"Ответ: {fragment}"
+        core._remember_episode(
+            fragment, answer, {"action": "сказать", "actor": "user"}, "STATEMENT"
+        )
+        return answer
+
+    core._respond = respond
+    user_text = "Первая мысль. Вторая мысль."
+    try:
+        response = core._understand_and_respond(user_text)
+        core.episodic.flush()
+        rows = core.db.fetchall(
+            "SELECT user_text, echo_response FROM life_history WHERE user_text=?",
+            (user_text,),
+        )
+        assert len(rows) == 1, rows
+        assert "Ответ: Первая мысль." in rows[0][1], rows
+        assert "Ответ: Вторая мысль." in rows[0][1], rows
+        assert recorded_turn_ids == [
+            "multi-part-turn:fragment:1",
+            "multi-part-turn:fragment:2",
+            "multi-part-turn",
+        ], recorded_turn_ids
+        assert response == "Ответ: Первая мысль. Ответ: Вторая мысль.", response
+    finally:
+        core.shutdown()
+
+
 def test_rejected_fact_is_forgotten():
     a = session(["Луна это звезда", "Нет", "Что такое луна?"])
     assert "звезда" not in a[2], a[2]
