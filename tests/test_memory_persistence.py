@@ -146,6 +146,21 @@ def test_replayed_frame_side_effects_count_once():
     assert occurrences == 1, occurrences
 
 
+def test_self_state_snapshot_is_idempotent_per_episode():
+    core = EchoCore()
+    episode_id = "stable-self-state-episode"
+    for _ in range(2):
+        core.self_model.record_self_state_observation(
+            source="dialogue_episode", episode_id=episode_id, force_boundary=True
+        )
+    rows = [
+        item for item in core.self_model._data.get("self_state_history", [])
+        if str(item.get("episode_id") or "") == episode_id
+    ]
+    core.shutdown()
+    assert len(rows) == 1, rows
+
+
 def test_replayed_temporal_events_and_observations_count_once():
     core = EchoCore()
     for _ in range(2):
@@ -203,7 +218,7 @@ def test_imported_laws_load_once():
 
 
 if __name__ == "__main__":
-    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_replayed_temporal_events_and_observations_count_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
               test_adjective_property_is_learned, test_imported_laws_load_once):
         t()
         print(f"✅ {t.__name__}")
