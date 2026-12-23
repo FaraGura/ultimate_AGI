@@ -99,6 +99,22 @@ def test_replayed_fact_in_same_turn_counts_once():
     assert recorded and recorded[0] == 1, recorded
 
 
+
+def test_replayed_temporal_occurrence_counts_once():
+    core = EchoCore()
+    for _ in range(2):
+        core.time_sense.record_occurrence(
+            subject="echo", action="dialogue_turn", object="STATEMENT",
+            source="internal_dialogue", status="observed",
+            source_text="episode:stable", event_id="stable-episode:echo",
+        )
+    row = core.db.fetchone(
+        "SELECT COUNT(*) FROM temporal_occurrences WHERE event_id='stable-episode:echo'"
+    )
+    core.shutdown()
+    assert row and row[0] == 1, row
+
+
 def test_rejected_fact_is_forgotten():
     a = session(["Луна это звезда", "Нет", "Что такое луна?"])
     assert "звезда" not in a[2], a[2]
@@ -133,7 +149,7 @@ def test_imported_laws_load_once():
 
 
 if __name__ == "__main__":
-    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_temporal_occurrence_counts_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
               test_adjective_property_is_learned, test_imported_laws_load_once):
         t()
         print(f"✅ {t.__name__}")
