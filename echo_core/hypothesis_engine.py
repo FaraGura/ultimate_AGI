@@ -22,8 +22,18 @@ class HypothesisEngine:
                 concept_b TEXT NOT NULL,
                 relation_type TEXT NOT NULL,
                 timestamp REAL,
-                context TEXT
+                context TEXT,
+                turn_id TEXT
             )"""
+        )
+        try:
+            self.db.execute("ALTER TABLE observations ADD COLUMN turn_id TEXT")
+        except Exception:
+            pass
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_turn "
+            "ON observations(turn_id, concept_a, concept_b, relation_type) "
+            "WHERE turn_id IS NOT NULL AND turn_id<>''"
         )
         self.db.execute(
             """CREATE TABLE IF NOT EXISTS hypotheses (
@@ -47,15 +57,19 @@ class HypothesisEngine:
         concept_b: str,
         relation_type: str = "enables",
         context: str = "",
+        evidence_id: Optional[str] = None,
     ):
         now = datetime.now().timestamp()
-        self.db.execute(
-            """INSERT INTO observations
-               (concept_a, concept_b, relation_type, timestamp, context)
-               VALUES (?, ?, ?, ?, ?)""",
-            (concept_a, concept_b, relation_type, now, context),
+        turn_id = str(evidence_id).strip() if evidence_id is not None else None
+        turn_id = turn_id or None
+        cur = self.db.execute(
+            """INSERT OR IGNORE INTO observations
+               (concept_a, concept_b, relation_type, timestamp, context, turn_id)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (concept_a, concept_b, relation_type, now, context, turn_id),
         )
-        self._update_hypothesis(concept_a, concept_b, relation_type)
+        if cur.rowcount == 1:
+            self._update_hypothesis(concept_a, concept_b, relation_type)
 
     def _count_observations(self, concept_a: str, concept_b: str,
                             relation_type: str) -> int:
