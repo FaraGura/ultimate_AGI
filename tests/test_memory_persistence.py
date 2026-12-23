@@ -196,6 +196,28 @@ def test_replayed_temporal_events_and_observations_count_once():
     assert observation_count == 1, observation_count
 
 
+def test_temporal_event_replay_returns_original_after_stale_sequence():
+    core = EchoCore()
+    first = core.time_sense.record_event(
+        "Первоначальное описание", event_id="stale-sequence-event"
+    )
+    core.db.execute(
+        "UPDATE temporal_state SET last_sequence=? WHERE id=1",
+        (first["sequence"] - 1,),
+    )
+    replay = core.time_sense.record_event(
+        "Изменённое описание при повторе", event_id="stale-sequence-event"
+    )
+    stored = core.db.fetchone(
+        "SELECT description FROM temporal_events WHERE event_id=?",
+        ("stale-sequence-event",),
+    )[0]
+    core.shutdown()
+    assert replay["sequence"] == first["sequence"], replay
+    assert replay["description"] == "Первоначальное описание", replay
+    assert stored == "Первоначальное описание", stored
+
+
 def test_rejected_fact_is_forgotten():
     a = session(["Луна это звезда", "Нет", "Что такое луна?"])
     assert "звезда" not in a[2], a[2]
@@ -230,7 +252,7 @@ def test_imported_laws_load_once():
 
 
 if __name__ == "__main__":
-    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_temporal_event_replay_returns_original_after_stale_sequence, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
               test_adjective_property_is_learned, test_imported_laws_load_once):
         t()
         print(f"✅ {t.__name__}")
