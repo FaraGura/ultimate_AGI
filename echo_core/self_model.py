@@ -262,6 +262,10 @@ class SelfModel:
         now = time.time()
         with self._lock:
             history = self._data.setdefault("self_state_history", [])
+            if episode_id is not None:
+                episode_key = str(episode_id)
+                if any(str(item.get("episode_id") or "") == episode_key for item in history):
+                    return False
             previous = history[-1] if history else None
             if previous and previous.get("signature") == signature and not force_boundary:
                 return False
