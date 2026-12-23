@@ -86,7 +86,11 @@ class Mind:
         # Не позволяем связать действие с эпизодом предыдущего хода.
         self.core._last_episode_id = None
         u = self.u
-        self.current = Action(user_text=text.strip(), person=u.user_node if u is not None else "")
+        self.current = Action(
+            user_text=text.strip(),
+            person=u.user_node if u is not None else "",
+            turn_id=getattr(self.core, "_current_turn_id", None),
+        )
         self._contradicted = False
         self._hedged = False
         # Сначала разрешаю доступные ссылки на участников предыдущих реплик.
