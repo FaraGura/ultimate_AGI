@@ -66,7 +66,8 @@ class TimeSense:
                    source TEXT NOT NULL,
                    confidence REAL NOT NULL DEFAULT 0.5,
                    status TEXT NOT NULL DEFAULT 'reported',
-                   source_text TEXT NOT NULL DEFAULT ''
+                   source_text TEXT NOT NULL DEFAULT '',
+                   event_id TEXT
                )"""
         )
         # Each occurrence is a distinct happening, even when its event type
@@ -86,6 +87,14 @@ class TimeSense:
                    status TEXT NOT NULL DEFAULT 'reported',
                    source_text TEXT NOT NULL DEFAULT ''
                )"""
+        )
+        try:
+            self.db.execute("ALTER TABLE temporal_occurrences ADD COLUMN event_id TEXT")
+        except Exception:
+            pass
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_temporal_occurrence_event "
+            "ON temporal_occurrences(event_id) WHERE event_id IS NOT NULL"
         )
         self.db.execute(
             "CREATE INDEX IF NOT EXISTS idx_temporal_occurrence_lookup "
@@ -241,7 +250,7 @@ class TimeSense:
     def record_occurrence(self, subject, action, object="", occurred_at=None,
                           occurred_until=None, time_precision="moment",
                           source="user_statement", confidence=0.5,
-                          status="reported", source_text=""):
+                          status="reported", source_text="", event_id=None):
         """Append one event instance. Identical repetitions remain separate rows."""
         subject = str(subject or "").strip().lower()
         action = str(action or "").strip().lower()
@@ -265,16 +274,24 @@ class TimeSense:
             status = "reported"
         recorded = _utc_now()
         cur = self.db.execute(
-            """INSERT INTO temporal_occurrences
+            """INSERT OR IGNORE INTO temporal_occurrences
                (subject, action, object, occurred_at_utc, occurred_until_utc,
-                time_precision, recorded_at_utc, source, confidence, status, source_text)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                time_precision, recorded_at_utc, source, confidence, status, source_text, event_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (subject, action, object, _iso(occurred) if occurred else None,
              _iso(occurred_end) if occurred_end else None, precision, _iso(recorded),
-             str(source or "unspecified"), confidence, status, str(source_text or "")),
+             str(source or "unspecified"), confidence, status, str(source_text or ""),
+             str(event_id) if event_id is not None else None),
         )
-        return {"id": int(cur.lastrowid), "subject": subject, "action": action,
-                "object": object, "occurred_at": _iso(occurred) if occurred else None,
+        occurrence_id = cur.lastrowid
+        if not occurrence_id and event_id is not None:
+            row = self.db.fetchone(
+                "SELECT id FROM temporal_occurrences WHERE event_id=?", (str(event_id),)
+            )
+            occurrence_id = row[0] if row else None
+        return {"id": int(occurrence_id) if occurrence_id else None,
+                "subject": subject, "action": action, "object": object,
+                "occurred_at": _iso(occurred) if occurred else None,
                 "occurred_until": _iso(occurred_end) if occurred_end else None,
                 "time_precision": precision, "recorded_at": _iso(recorded),
                 "source": str(source or "unspecified"), "confidence": confidence,
