@@ -142,13 +142,30 @@ class ExpressionLearning:
             form = self._form(frame, text)
             meaning_json = self._json(meaning)
             meaning_key = self._json(meaning)
+            form_json = self._json(form)
+            if action_id is not None:
+                existing = self.db.fetchone(
+                    "SELECT id FROM speech_realizations WHERE action_id=? AND source=? "
+                    "ORDER BY id LIMIT 1",
+                    (int(action_id), source),
+                )
+                if existing:
+                    self.db.execute(
+                        """UPDATE speech_realizations
+                           SET author=?, source_ref=?, text=?, meaning_key=?,
+                               meaning_json=?, form_json=?
+                           WHERE id=?""",
+                        (str(author or ""), str(source_ref or ""), text,
+                         meaning_key, meaning_json, form_json, int(existing[0])),
+                    )
+                    return int(existing[0])
             cursor = self.db.execute(
                 """INSERT INTO speech_realizations
                    (occurred_at, source, author, source_ref, text, meaning_key,
                     meaning_json, form_json, action_id)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (time.time(), source, str(author or ""), str(source_ref or ""),
-                 text, meaning_key, meaning_json, self._json(form), action_id)
+                 text, meaning_key, meaning_json, form_json, action_id)
             )
             return int(cursor.lastrowid) if cursor.lastrowid is not None else None
         except Exception as exc:
