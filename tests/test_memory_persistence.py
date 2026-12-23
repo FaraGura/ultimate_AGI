@@ -48,6 +48,34 @@ def test_memory_survives_restart():
     assert "Квазар это ядро галактики" in a[5], a[5]
 
 
+
+def test_markdown_facts_survive_restart():
+    session(["""Яблоко — это фрукт.
+
+**Свойства:**
+* Сладкое и сочное.
+- Красное.
+1. Может быть съедено.
+* Служит для питания.
+***"""])
+    core = EchoCore()
+    result = core.memory.query("яблоко", query_type="fact") or {}
+    facts = [
+        (f.get("source"), f.get("relation"), f.get("target"))
+        for f in result.get("facts", [])
+        if f.get("source") == "яблоко"
+    ]
+    core.shutdown()
+    expected = {
+        ("яблоко", "IS_A", "фрукт"),
+        ("яблоко", "HAS_PROPERTY", "сладкое и сочное"),
+        ("яблоко", "HAS_PROPERTY", "красное"),
+        ("яблоко", "CAN_DO", "может быть съедено"),
+        ("яблоко", "CAN_DO", "служит для питания"),
+    }
+    assert expected.issubset(set(facts)), facts
+
+
 def test_rejected_fact_is_forgotten():
     a = session(["Луна это звезда", "Нет", "Что такое луна?"])
     assert "звезда" not in a[2], a[2]
@@ -82,7 +110,7 @@ def test_imported_laws_load_once():
 
 
 if __name__ == "__main__":
-    for t in (test_memory_survives_restart, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
               test_adjective_property_is_learned, test_imported_laws_load_once):
         t()
         print(f"✅ {t.__name__}")
