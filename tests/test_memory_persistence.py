@@ -80,6 +80,25 @@ def test_markdown_facts_survive_restart():
         assert {"causal_edges", "graph_edges"}.issubset(facts[fact]), (fact, facts[fact])
 
 
+
+def test_replayed_fact_in_same_turn_counts_once():
+    core = EchoCore()
+    core._current_turn_id = "stable-test-turn"
+    core._current_user_text = "Кедр это дерево"
+    core._learn_fact("Кедр", "IS_A", "дерево", method="user")
+    core._learn_fact("Кедр", "IS_A", "дерево", method="user")
+    row = core.db.fetchone(
+        "SELECT evidence_count FROM causal_edges "
+        "WHERE source_concept='кедр' AND target_concept='дерево' AND relation_type='IS_A'"
+    )
+    recorded = core.db.fetchone(
+        "SELECT COUNT(*) FROM turn_fact_evidence WHERE turn_id='stable-test-turn'"
+    )
+    core.shutdown()
+    assert row and row[0] == 1, row
+    assert recorded and recorded[0] == 1, recorded
+
+
 def test_rejected_fact_is_forgotten():
     a = session(["Луна это звезда", "Нет", "Что такое луна?"])
     assert "звезда" not in a[2], a[2]
@@ -114,7 +133,7 @@ def test_imported_laws_load_once():
 
 
 if __name__ == "__main__":
-    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
               test_adjective_property_is_learned, test_imported_laws_load_once):
         t()
         print(f"✅ {t.__name__}")
