@@ -78,8 +78,8 @@ class Action:
     thoughts: List[str] = field(default_factory=list)
     outcome: str = "pending"           # pending / unresolved / ok / confirmed / corrected
     id: Optional[int] = None
-    turn_id: Optional[str] = None
     ts: float = field(default_factory=time.time)
+    turn_id: Optional[str] = None
 
     @property
     def primary(self) -> Optional[Step]:
