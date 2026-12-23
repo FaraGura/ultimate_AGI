@@ -1721,6 +1721,7 @@ class EchoCore:
                     confidence=USER_TEACH_CONFIDENCE,
                     status="reported",
                     source_text=user_text[:1000],
+                    event_id=f"{getattr(self, '_current_turn_id', '')}:reported_occurrence",
                 )
             except Exception as e:
                 self.logger.debug(f"Временное событие не сохранено: {e}")
@@ -1759,6 +1760,7 @@ class EchoCore:
                     confidence=1.0,
                     status="observed",
                     source_text=f"episode:{episode_id}",
+                    event_id=f"{episode_id}:echo",
                 )
                 # Отдельно отмечаем сам факт общения со стороны собеседника.
                 clock.record_occurrence(
@@ -1771,6 +1773,7 @@ class EchoCore:
                     confidence=1.0,
                     status="observed",
                     source_text=f"episode:{episode_id}",
+                    event_id=f"{episode_id}:user",
                 )
             except Exception as e:
                 self.logger.debug(f"Временная запись диалога не добавлена ({e})")
