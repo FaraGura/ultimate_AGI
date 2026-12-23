@@ -414,9 +414,38 @@ class EchoCore:
         except Exception as e:
             self.logger.error(f"Не удалось сохранить факт {subj} {relation} {target}: {e}")
             return None
+        source_record = {
+            "engine": "local_llm_teacher" if method == "ai_teacher" else "user_teaching",
+            "method": method,
+            "turn_id": getattr(self, "_current_turn_id", None),
+        }
+        # Второе независимое подтверждение того же факта самим пользователем
+        # повышает уверенность до 1.0. Повторная обработка в том же ходе
+        # подтверждением не считается; записи учителя не считаются голосом пользователя.
+        if method == "user" and source_record["turn_id"]:
+            previous = self.db.fetchone(
+                "SELECT provenance FROM graph_edges WHERE source_node_id=? AND target_node_id=? "
+                "AND relation_type=? AND (status IS NULL OR status NOT IN ('rejected','outdated','superseded')) LIMIT 1",
+                (subj, target, relation),
+            )
+            if previous and previous[0]:
+                try:
+                    provenance = json.loads(previous[0])
+                except (TypeError, ValueError):
+                    provenance = {}
+                sources = provenance.get("sources", [provenance] if provenance else [])
+                prior_user_turns = {
+                    item.get("turn_id") for item in sources
+                    if isinstance(item, dict) and item.get("method") == "user" and item.get("turn_id")
+                }
+                prior_user_evidence = any(
+                    isinstance(item, dict) and item.get("method") == "user"
+                    for item in sources
+                )
+                if prior_user_evidence and source_record["turn_id"] not in prior_user_turns:
+                    confidence = 1.0
         self._bridge_fact_to_belief_graph(
-            subj, target, relation, confidence,
-            {"engine": "local_llm_teacher" if method == "ai_teacher" else "user_teaching", "method": method}
+            subj, target, relation, confidence, source_record
         )
         fact = {"source": subj, "target": target, "relation": relation}
         self._last_statement = dict(fact)
