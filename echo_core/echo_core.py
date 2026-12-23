@@ -1444,7 +1444,7 @@ class EchoCore:
             saved = []
             for extracted in self.knowledge_extractor.extract_all(user_text):
                 fact = self._learn_fact(extracted["subject"], extracted["relation"],
-                                        extracted["object"], method="statement")
+                                        extracted["object"], method="user")
                 if fact:
                     saved.append(fact)
             if saved:
