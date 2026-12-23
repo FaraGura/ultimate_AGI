@@ -120,7 +120,7 @@ class MemoryAwareness:
         query = (
             "SELECT method, source_text, created FROM learning_journal "
             "WHERE subject=? AND relation=? AND status IN ('active','confirmed') "
-            "AND method IN ('user','ai_teacher','tester')"
+            "AND method IN ('user','ai_teacher','confirmed_ai','tester')"
         )
         params = [normalize(subject), relation]
         if obj is not None:
