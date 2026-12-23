@@ -115,6 +115,37 @@ def test_replayed_temporal_occurrence_counts_once():
     assert row and row[0] == 1, row
 
 
+def test_replayed_frame_side_effects_count_once():
+    core = EchoCore()
+    turn_id = "stable-frame-turn"
+    core._current_turn_id = turn_id
+    core.conceptual.extract_event_frame = lambda _text: {
+        "actor": "user", "action": "walk", "object": "park"
+    }
+    for _ in range(2):
+        core._extract_and_link_frame("Я гуляю в парке", act="STATEMENT")
+    edge = core.db.fetchone(
+        "SELECT evidence_count FROM causal_edges "
+        "WHERE source_concept='user' AND target_concept='park' "
+        "AND relation_type='personal_experience'"
+    )
+    observations = core.db.fetchone(
+        "SELECT COUNT(*) FROM observations WHERE turn_id=? "
+        "AND concept_a='user' AND concept_b='park' "
+        "AND relation_type='personal_experience'",
+        (turn_id,),
+    )[0]
+    occurrences = core.db.fetchone(
+        "SELECT COUNT(*) FROM temporal_occurrences "
+        "WHERE event_id=?",
+        (f"{turn_id}:reported_occurrence",),
+    )[0]
+    core.shutdown()
+    assert edge and edge[0] == 1, edge
+    assert observations == 1, observations
+    assert occurrences == 1, occurrences
+
+
 def test_replayed_temporal_events_and_observations_count_once():
     core = EchoCore()
     for _ in range(2):
@@ -172,7 +203,7 @@ def test_imported_laws_load_once():
 
 
 if __name__ == "__main__":
-    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_temporal_occurrence_counts_once, test_replayed_temporal_events_and_observations_count_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_replayed_temporal_events_and_observations_count_once, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
               test_adjective_property_is_learned, test_imported_laws_load_once):
         t()
         print(f"✅ {t.__name__}")
