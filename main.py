@@ -588,7 +588,7 @@ class AssistantGUI:
                 self.root.after(0, lambda: self.crystal_button.set_enabled(True, "💎 Кристаллизация"))
                 self.root.after(0, self.refresh_panel)
 
-        threading.Thread(target=run, daemon=True).start()
+        self._start_background_worker(run, name="echo-crystallization")
 
     def start_sleep(self):
         self.append_chat("💤 Эхо засыпает: снимок памяти, уборка, проверка, поиск закономерностей…")
@@ -604,7 +604,7 @@ class AssistantGUI:
                 self.root.after(0, lambda: self.sleep_button.set_enabled(True, "💤 Сон"))
                 self.root.after(0, self.refresh_panel)
 
-        threading.Thread(target=run, daemon=True).start()
+        self._start_background_worker(run, name="echo-sleep")
 
     def toggle_teaching_mode(self):
         """Режим, в котором Эхо учит другой ИИ: всё, что пишется в чат, разбирается
@@ -635,8 +635,7 @@ class AssistantGUI:
             finally:
                 self.root.after(0, self._on_llm_learning_finished)
 
-        self.llm_thread = threading.Thread(target=run, daemon=True)
-        self.llm_thread.start()
+        self.llm_thread = self._start_background_worker(run, name="echo-llm-teacher")
 
     def _on_llm_learning_finished(self):
         self.llm_button.set_enabled(True, "🤖  Обучение от ИИ (LM Studio)")
@@ -948,8 +947,7 @@ class ClassWindow:
             finally:
                 self.win.after(0, self._finished)
 
-        self.thread = threading.Thread(target=run, daemon=True)
-        self.thread.start()
+        self.thread = self.app._start_background_worker(run, name="echo-class-lesson")
 
     def _finished(self):
         self.app._in_lesson = False
