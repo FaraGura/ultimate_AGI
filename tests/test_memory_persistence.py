@@ -523,6 +523,9 @@ def test_finalized_episode_exposes_delivered_response_without_rewriting_history(
     episodic.flush()
     assert episodic.finalize_episode(episode_id, delivered_reply)
     assert episodic.finalize_episode(episode_id, delivered_reply)
+    assert episodic.finalize_episode(episode_id, "Промежуточная новая версия.")
+    assert episodic.finalize_episode(episode_id, delivered_reply)
+    assert episodic.finalize_episode(episode_id, delivered_reply)
 
     preserved = core.db.fetchone(
         "SELECT echo_response FROM life_history WHERE episode_key=?",
@@ -546,7 +549,7 @@ def test_finalized_episode_exposes_delivered_response_without_rewriting_history(
     core.shutdown()
 
     assert preserved == original_reply, preserved
-    assert finalizations == 1, finalizations
+    assert finalizations == 3, finalizations
     assert indexed == delivered_reply, indexed
     assert by_key["echo_response"] == delivered_reply, by_key
     assert recent["echo_response"] == delivered_reply, recent
