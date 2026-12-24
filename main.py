@@ -441,6 +441,8 @@ class AssistantGUI:
 
     def _recover_dialogue_turns(self):
         """Восстанавливает входящие реплики и готовые ответы после перезапуска."""
+        if self._closing:
+            return
         try:
             turns = self.core.recover_dialogue_turns()
         except Exception as exc:
