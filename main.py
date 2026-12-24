@@ -311,7 +311,7 @@ class AssistantGUI:
 
     def append_chat(self, text):
         """Для фоновых процессов (сон, LM Studio): короткие служебные строки."""
-        self.root.after(0, lambda: self._system(text.strip()))
+        self._schedule_background_callback(self._system, text.strip())
 
     def clear_chat(self):
         self.chat.delete("1.0", tk.END)
