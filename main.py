@@ -701,7 +701,11 @@ class AssistantGUI:
             if self._closing:
                 return None
             self._background_threads.add(worker)
-        worker.start()
+            try:
+                worker.start()
+            except Exception:
+                self._background_threads.discard(worker)
+                raise
         return worker
 
     def _schedule_background_callback(self, callback, *args):
@@ -737,9 +741,10 @@ class AssistantGUI:
 
     def on_close(self):
         """Не закрывает БД, пока принятые сообщения ещё обрабатываются."""
-        if self._closing:
-            return
-        self._closing = True
+        with self._background_threads_lock:
+            if self._closing:
+                return
+            self._closing = True
         self.send_btn.set_enabled(False)
         try:
             if self.llm_thread and self.llm_thread.is_alive():
