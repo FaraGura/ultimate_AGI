@@ -82,8 +82,11 @@ class EpisodicMemory:
                    finalized_at TEXT NOT NULL
                )"""
         )
+        # Версии ответа могут возвращаться к прежней формулировке (A → B → A).
+        # Дедуплицируем только подряд идущие одинаковые финализации.
+        self.db.execute("DROP INDEX IF EXISTS idx_episode_finalizations_hash")
         self.db.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_episode_finalizations_hash "
+            "CREATE INDEX IF NOT EXISTS idx_episode_finalizations_hash "
             "ON episode_finalizations(episode_key, response_hash)"
         )
         self.db.execute(
@@ -181,12 +184,18 @@ class EpisodicMemory:
         response_hash = self._response_hash(response)
         now_iso = datetime.now().isoformat()
         try:
-            self.db.execute(
-                "INSERT OR IGNORE INTO episode_finalizations "
-                "(episode_key, echo_response, response_hash, finalized_at) "
-                "VALUES (?, ?, ?, ?)",
-                (str(episode_key), response, response_hash, now_iso),
+            latest = self.db.fetchone(
+                "SELECT response_hash FROM episode_finalizations "
+                "WHERE episode_key=? ORDER BY id DESC LIMIT 1",
+                (str(episode_key),),
             )
+            if not latest or latest[0] != response_hash:
+                self.db.execute(
+                    "INSERT INTO episode_finalizations "
+                    "(episode_key, echo_response, response_hash, finalized_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (str(episode_key), response, response_hash, now_iso),
+                )
             # episodic_log is a rebuildable working index, not the immutable source.
             self.db.execute(
                 "UPDATE episodic_log SET echo_response=? WHERE episode_key=?",
