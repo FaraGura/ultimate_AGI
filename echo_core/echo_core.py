@@ -1060,6 +1060,7 @@ class EchoCore:
     ) -> str:
         """Обрабатывает один ход в явно заданном либо текущем режиме источника."""
         previous_mode = self._teaching_by_ai
+        previous_turn_id = self._current_turn_id
         if teaching_mode is not None:
             self._teaching_by_ai = teaching_mode
         try:
@@ -1069,6 +1070,7 @@ class EchoCore:
             # Снимок уже поставлен в очередь внутри Mind.finish(); здесь не дублируем реплику и не ждём фонового анализа.
             return response
         finally:
+            self._current_turn_id = previous_turn_id
             self._teaching_by_ai = previous_mode
 
     def _generate_response_impl(
