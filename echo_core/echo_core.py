@@ -1061,6 +1061,8 @@ class EchoCore:
         """Обрабатывает один ход в явно заданном либо текущем режиме источника."""
         previous_mode = self._teaching_by_ai
         previous_turn_id = self._current_turn_id
+        previous_user_text = self._current_user_text
+        previous_statement_snapshot = getattr(self, "_turn_last_statement_before", None)
         if teaching_mode is not None:
             self._teaching_by_ai = teaching_mode
         try:
@@ -1071,6 +1073,8 @@ class EchoCore:
             return response
         finally:
             self._current_turn_id = previous_turn_id
+            self._current_user_text = previous_user_text
+            self._turn_last_statement_before = previous_statement_snapshot
             self._teaching_by_ai = previous_mode
 
     def _generate_response_impl(
@@ -1081,6 +1085,7 @@ class EchoCore:
         необходимости обдумывает ответ и записывает действие в журнал."""
         # Стабильный ID на весь входящий ход: если один обработчик вызовется повторно, событие не будет записано второй раз.
         self._current_turn_id = str(turn_id or uuid.uuid4().hex)
+        self._current_user_text = str(user_text or "").strip()
         # Снимок нужен, чтобы post() отличал факт текущего хода от _last_statement, оставшегося после предыдущего…
         self._turn_last_statement_before = self._last_statement
         mind = getattr(self, "mind", None)
