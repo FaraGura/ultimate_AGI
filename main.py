@@ -605,7 +605,8 @@ class AssistantGUI:
         def run():
             try:
                 report = self.core.run_sleep_phase()
-                self.root.after(0, self._show_report, report)
+                if not self._closing:
+                    self.root.after(0, self._show_report, report)
             except Exception as e:
                 self.append_chat(f"❌ Ошибка сна: {e}")
             finally:
@@ -813,8 +814,8 @@ class ClassWindow:
         self.win.geometry("1100x720")
         self.win.configure(bg=C["bg"])
         self.session = TeacherSession(self.core, on_turn=self._on_turn_threadsafe,
-                                      on_status=lambda st: self.win.after(0, self._show_status, st),
-                                      on_stream=lambda ph, th, tx: self.win.after(0, self._on_stream, ph, th, tx))
+                                      on_status=lambda st: self._schedule_window_callback(self._show_status, st),
+                                      on_stream=lambda ph, th, tx: self._schedule_window_callback(self._on_stream, ph, th, tx))
         self.thread = None
 
         top = tk.Frame(self.win, bg=C["panel"], height=58)
@@ -887,19 +888,34 @@ class ClassWindow:
         self._refresh_topics()
         self._sys("Эхо задаёт вопросы, учитель (модель в LM Studio) отвечает короткими фактами, "
                   "потом экзамен. Всё выученное помечено «от ИИ» и попадает в память Эхо.")
-        threading.Thread(target=self._probe, daemon=True).start()
+        self.app._start_background_worker(self._probe, name="echo-class-probe")
+
+    def _schedule_window_callback(self, callback, *args):
+        if self.app._closing:
+            return
+        try:
+            if self.win.winfo_exists():
+                self.win.after(0, callback, *args)
+        except tk.TclError:
+            pass
 
     def _probe(self):
         ok, info = self.session.check_teacher()
-        self.win.after(0, lambda: self.teacher_lbl.config(
-            text=f"учитель: {info}" if ok else info, fg=C["ok"] if ok else C["bad"]))
+        self._schedule_window_callback(self._set_teacher_status, ok, info)
+
+    def _set_teacher_status(self, ok, info):
+        if self.win.winfo_exists():
+            self.teacher_lbl.config(
+                text=f"учитель: {info}" if ok else info,
+                fg=C["ok"] if ok else C["bad"],
+            )
 
     def _sys(self, text):
         self.log.insert(tk.END, text + "\n", "sys")
         self.log.see(tk.END)
 
     def _on_turn_threadsafe(self, who, text):
-        self.win.after(0, self._on_turn, who, text)
+        self._schedule_window_callback(self._on_turn, who, text)
 
     def _on_turn(self, who, text):
         if not self.win.winfo_exists():
