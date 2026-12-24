@@ -606,7 +606,10 @@ class AssistantGUI:
             try:
                 report = self.core.run_sleep_phase()
                 if not self._closing:
-                    self.root.after(0, self._show_report, report)
+                    try:
+                        self.root.after(0, self._show_report, report)
+                    except tk.TclError:
+                        pass
             except Exception as e:
                 self.append_chat(f"❌ Ошибка сна: {e}")
             finally:
@@ -620,6 +623,8 @@ class AssistantGUI:
         self._start_background_worker(run, name="echo-sleep")
 
     def toggle_teaching_mode(self):
+        if self._closing:
+            return
         """Режим, в котором Эхо учит другой ИИ: всё, что пишется в чат, разбирается
         как пакет фактов (с пониженным доверием источнику «local_llm_teacher»)."""
         on = not self.core._teaching_by_ai
@@ -666,6 +671,8 @@ class AssistantGUI:
         self._echo_msg(body, label, color)
 
     def purge_facts(self):
+        if self._closing:
+            return
         if not messagebox.askyesno("Стереть знания от ИИ?",
                                    "Будут удалены все факты, полученные от локальной LLM и кристаллизации,\n"
                                    "в том числе ВСЁ, что Эхо выучила в Классе у ИИ-учителя.\n"
@@ -795,6 +802,8 @@ class AssistantGUI:
 
 
     def open_class(self):
+        if self._closing:
+            return
         if getattr(self, "_class_win", None) and self._class_win.win.winfo_exists():
             self._class_win.win.lift()
             return
