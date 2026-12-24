@@ -253,6 +253,16 @@ class EpisodicMemory:
         )
         episode = (episode_key, user_text or "", echo_response or "", importance)
 
+        # Повторная запись того же хода не должна создавать второй буферный
+        # элемент или повторно запускать счётчик консолидации.
+        if turn_id:
+            existing = self.db.fetchone(
+                "SELECT 1 FROM life_history WHERE episode_key=? LIMIT 1",
+                (episode_key,),
+            )
+            if existing:
+                return episode_key
+
         # Сначала синхронно фиксируем оригинал в append-only журнале.
         # RAM-буфер и фоновый writer остаются только рабочим поисковым индексом:
         # аварийное завершение до flush не должно терять последний разговор.
