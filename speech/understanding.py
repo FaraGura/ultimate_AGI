@@ -734,6 +734,7 @@ class Understanding:
                 ]
             sentence_entries.append((clauses, suffix))
         self._current_turn_act = "UNKNOWN"
+        self._current_clause_id = None
         bare = low.rstrip(".!?, ")
         core = self.core
         # Тихий проход не отвечает пользователю и не должен терять утверждения
@@ -865,20 +866,23 @@ class Understanding:
                 if (parsed_frame.pred or parsed_frame.nominal or parsed_frame.nominal_properties
                         or parsed_frame.adjuncts or parsed_frame.wh
                         or parsed_frame.act in ("question", "command")):
-                    frames.append((parsed_frame, resolved_clause, frame_act))
+                    frames.append((parsed_frame, resolved_clause, frame_act, f"{sentence_index}:{clause_index}"))
                 else:
                     # Не распознанная часть не должна исчезать, если соседняя
                     # часть уже дала ответ. Передаю её в резервный разбор целиком.
                     unframed_clauses.append(clause_text)
 
         replies, leftovers = [], list(unframed_clauses)
-        for fr, ct, frame_act in frames:
+        for fr, ct, frame_act, clause_id in frames:
             self._current_turn_act = frame_act
+            self._current_clause_id = clause_id
             try:
                 r = self._interpret(fr, ct, learn_only=learn_only)
             except Exception as e:
                 self.core.logger.error(f"[Понимание] {ct!r}: {e}", exc_info=True)
                 r = None
+            finally:
+                self._current_clause_id = None
             if r is None:
                 leftovers.append(ct)
             elif r:
@@ -1123,9 +1127,19 @@ class Understanding:
 
             if allowed_relations:
                 props = self.sem.props(f)
-                for prop in props:
+                turn_id = getattr(self.core, "_current_turn_id", None)
+                clause_id = getattr(self, "_current_clause_id", None)
+                evidence_prefix = (
+                    f"{turn_id}:semantic:{clause_id}"
+                    if turn_id and clause_id is not None else None
+                )
+                for prop_index, prop in enumerate(props, 1):
                     if prop.rel not in allowed_relations:
                         continue
+                    event_id = (
+                        f"{evidence_prefix}:claim:{prop_index}"
+                        if evidence_prefix else None
+                    )
                     if prop.rel in ("EVENT", "PROCESS"):
                         saved = self.temporal_reasoner.time_sense.record_occurrence(
                             subject=prop.s,
@@ -1138,6 +1152,7 @@ class Understanding:
                             confidence=temporal_confidence,
                             status=temporal_status,
                             source_text=text,
+                            event_id=event_id,
                         )
                         if future_temporal_claim and saved:
                             future_hypothesis_stored = True
@@ -1154,13 +1169,15 @@ class Understanding:
                         status=temporal_status,
                         source_text=text,
                         polarity=not prop.neg,
+                        event_id=event_id,
                     )
                     if future_temporal_claim and saved:
                         future_hypothesis_stored = True
                 if (temporal and temporal["direction"] in ("past", "present")
                         and temporal["precision"] != "day"):
                     self.temporal_reasoner.time_sense.record_event(
-                        text, occurred_at=temporal["anchor_utc"], source="user_statement"
+                        text, occurred_at=temporal["anchor_utc"], source="user_statement",
+                        event_id=f"{evidence_prefix}:event" if evidence_prefix else None,
                     )
 
         # Конкретные события сохраняются в эпизодической памяти отдельно
