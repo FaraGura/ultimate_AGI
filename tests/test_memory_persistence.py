@@ -420,6 +420,57 @@ def test_multi_part_fallback_keeps_one_complete_episode():
         core.shutdown()
 
 
+def test_dialogue_outbox_does_not_return_unsaved_response():
+    core = EchoCore()
+    core.generate_response = lambda *_args, **_kwargs: "Сформированный ответ"
+    turn_id = core.enqueue_dialogue_turn("Проверка отказа записи")
+    original_execute = core.db.execute
+    attempts = []
+
+    def fail_ready_write(query, params=()):
+        if "SET status='ready'" in query:
+            attempts.append(query)
+            raise OSError("эмулированная ошибка диска")
+        return original_execute(query, params)
+
+    core.db.execute = fail_ready_write
+    try:
+        try:
+            core.process_dialogue_turn(turn_id)
+        except RuntimeError as exc:
+            assert "не сохранён" in str(exc), exc
+        else:
+            raise AssertionError("Нельзя возвращать ответ, который не закреплён в outbox")
+        assert len(attempts) == 3, len(attempts)
+        row = core.db.fetchone(
+            "SELECT status, response FROM dialogue_outbox WHERE turn_id=?",
+            (turn_id,),
+        )
+        assert row == ("processing", None), row
+    finally:
+        core.db.execute = original_execute
+        core.shutdown()
+
+
+def test_dialogue_callback_schedule_failure_releases_shutdown_barrier():
+    class BrokenRoot:
+        def after(self, *_args):
+            raise RuntimeError("Tk event loop unavailable")
+
+    app = AssistantGUI.__new__(AssistantGUI)
+    app.root = BrokenRoot()
+    app._dialogue_queue_lock = threading.Lock()
+    app._pending_response_callbacks = 1
+    app.core = SimpleNamespace(
+        logger=SimpleNamespace(error=lambda *_args, **_kwargs: None)
+    )
+
+    scheduled = app._schedule_dialogue_callback(lambda: None)
+
+    assert scheduled is False
+    assert app._pending_response_callbacks == 0
+
+
 def test_dialogue_outbox_processes_once_and_acknowledges_delivery():
     core = EchoCore()
     calls = []
@@ -830,6 +881,8 @@ if __name__ == "__main__":
               test_gui_waits_for_pending_core_sensitive_callback,
               test_gui_does_not_start_new_worker_after_close_begins,
               test_episodic_stop_waits_for_writer_before_returning,
+              test_dialogue_outbox_does_not_return_unsaved_response,
+              test_dialogue_callback_schedule_failure_releases_shutdown_barrier,
               test_dialogue_outbox_processes_once_and_acknowledges_delivery,
               test_dialogue_outbox_recovers_processing_and_preserves_ready_responses,
               test_pending_teach_early_return_finalizes_episode,
