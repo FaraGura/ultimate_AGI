@@ -1169,6 +1169,7 @@ class EchoCore:
                     episodic.finalize_episode(episode_id, final_response)
             except Exception as e:
                 self.logger.error(f"[Автобиография] итог ответа не закреплён: {e}")
+        self._last_episode_id = None
         # История должна содержать именно ту формулировку, которую увидел собеседник, уже после всех изменений Mind.
         self._safe_post(user_text, final_response)
         return final_response
