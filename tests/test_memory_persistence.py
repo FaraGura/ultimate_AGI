@@ -416,6 +416,60 @@ def test_multi_part_fallback_keeps_one_complete_episode():
         core.shutdown()
 
 
+def test_dialogue_outbox_processes_once_and_acknowledges_delivery():
+    core = EchoCore()
+    calls = []
+
+    def generate(text, teaching_mode=None, turn_id=None):
+        calls.append((text, teaching_mode, turn_id))
+        return "Сохранённый ответ"
+
+    core.generate_response = generate
+    turn_id = core.enqueue_dialogue_turn("Проверка очереди", teaching_mode=False)
+    first = core.process_dialogue_turn(turn_id)
+    second = core.process_dialogue_turn(turn_id)
+    ready = core.db.fetchone(
+        "SELECT status, response FROM dialogue_outbox WHERE turn_id=?",
+        (turn_id,),
+    )
+    core.acknowledge_dialogue_delivery(turn_id)
+    core.acknowledge_dialogue_delivery(turn_id)
+    delivered = core.db.fetchone(
+        "SELECT status, response, delivered_at FROM dialogue_outbox WHERE turn_id=?",
+        (turn_id,),
+    )
+    core.shutdown()
+
+    assert first == second == "Сохранённый ответ", (first, second)
+    assert calls == [("Проверка очереди", False, turn_id)], calls
+    assert ready == ("ready", "Сохранённый ответ"), ready
+    assert delivered[0] == "delivered" and delivered[1] == "Сохранённый ответ", delivered
+    assert delivered[2] is not None, delivered
+
+
+def test_dialogue_outbox_recovers_processing_and_preserves_ready_responses():
+    core = EchoCore()
+    processing_id = core.enqueue_dialogue_turn("Незавершённый ход")
+    ready_id = core.enqueue_dialogue_turn("Готовый ход")
+    core.db.execute(
+        "UPDATE dialogue_outbox SET status='processing' WHERE turn_id=?",
+        (processing_id,),
+    )
+    core.db.execute(
+        "UPDATE dialogue_outbox SET status='ready', response=? WHERE turn_id=?",
+        ("Уже готово", ready_id),
+    )
+    recovered = core.recover_dialogue_turns()
+    states = {
+        item["turn_id"]: (item["status"], item["response"])
+        for item in recovered
+    }
+    core.shutdown()
+
+    assert states[processing_id] == ("queued", None), states
+    assert states[ready_id] == ("ready", "Уже готово"), states
+
+
 def test_pending_teach_early_return_finalizes_episode():
     core = EchoCore()
     core.mind = SimpleNamespace()
@@ -616,6 +670,8 @@ def test_imported_laws_load_once():
 
 if __name__ == "__main__":
     for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_turn_identity_is_cleared_after_response_generation, test_shadow_observation_retry_replaces_error_without_duplicate, test_early_response_uses_current_turn_source_text, test_semantic_temporal_evidence_is_idempotent_per_clause, test_temporal_event_replay_returns_original_after_stale_sequence, test_multi_part_fallback_keeps_one_complete_episode, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+              test_dialogue_outbox_processes_once_and_acknowledges_delivery,
+              test_dialogue_outbox_recovers_processing_and_preserves_ready_responses,
               test_pending_teach_early_return_finalizes_episode,
               test_episode_without_mind_is_finalized_and_cleared,
               test_replayed_episode_does_not_duplicate_buffer_or_consolidation_count,
