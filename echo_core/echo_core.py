@@ -316,17 +316,52 @@ class EchoCore:
             self.logger.error(f"[Память] копия базы не сделана: {e}")
 
     def shutdown(self):
-        """Корректное завершение: сбрасывает буфер эпизодов на диск.
-        Вызывается при закрытии окна и автоматически при выходе из процесса."""
+        """Останавливает все DB-worker до финальной фиксации и закрытия SQLite."""
         if getattr(self, "_closed", False):
             return
         self._closed = True
+
+        # Сначала дожидаемся всех внутренних потоков, которые могут писать
+        # в общую БД. Только после этого делаем снимок и закрываем соединение.
+        workers_stopped = True
+        try:
+            shadow = getattr(self, "shadow_learning", None)
+            if shadow is not None and shadow.stop() is False:
+                workers_stopped = False
+        except Exception as e:
+            workers_stopped = False
+            self.logger.error(f"Ошибка остановки теневого обучения: {e}")
+
+        try:
+            episodic = getattr(self, "episodic", None)
+            if episodic is not None:
+                episodic.stop()
+        except Exception as e:
+            workers_stopped = False
+            self.logger.error(f"Ошибка остановки эпизодической памяти: {e}")
+
+        for comp in (getattr(self, "homeostasis", None), getattr(self, "proactive_pulse", None)):
+            try:
+                if comp and hasattr(comp, "stop"):
+                    comp.stop()
+            except Exception as e:
+                self.logger.warning(f"Ошибка остановки фонового компонента: {e}")
+
+        if not workers_stopped:
+            # Не закрываем SQLite, если поток записи не подтвердил остановку:
+            # закрытие соединения под активным worker может повредить текущую операцию.
+            self.logger.critical(
+                "SQLite оставлена открытой: не удалось подтвердить остановку всех DB-worker."
+            )
+            return
+
         try:
             path = self.guard.snapshot_learned("shutdown")
             if path:
                 self.logger.info(f"[MemoryGuard] Снимок выученного: {path}")
         except Exception as e:
             self.logger.error(f"[MemoryGuard] Не удалось сохранить снимок: {e}")
+
         try:
             if getattr(self, "time_sense", None):
                 session_now = self.time_sense.now()
@@ -346,25 +381,9 @@ class EchoCore:
                 self.time_sense.checkpoint()
         except Exception as e:
             self.logger.error(f"Ошибка сохранения временной отметки: {e}")
+
         try:
-            self.episodic.stop()
-        except Exception as e:
-            self.logger.error(f"Ошибка при сохранении эпизодов: {e}")
-        for comp in (getattr(self, "homeostasis", None), getattr(self, "proactive_pulse", None)):
-            try:
-                if comp and hasattr(comp, "stop"):
-                    comp.stop()
-            except Exception:
-                pass
-        try:
-            shadow = getattr(self, "shadow_learning", None)
-            if shadow is not None:
-                # Поток должен дочитать принятую очередь до закрытия общей SQLite.
-                shadow.stop()
-        except Exception as e:
-            self.logger.error(f"Ошибка остановки теневого обучения: {e}")
-        try:
-            self.db.close()           # коммит и закрытие: ядро можно пересоздать в том же процессе
+            self.db.close()  # коммит и закрытие: ядро можно пересоздать в том же процессе
         except Exception as e:
             self.logger.error(f"Ошибка при закрытии БД: {e}")
 
