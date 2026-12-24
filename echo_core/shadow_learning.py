@@ -247,6 +247,35 @@ class ShadowLearning:
 
     def _save_observation(self, payload, candidates, status, error_text=""):
         now = time.time()
+        source_text = str(payload.get("user_text") or "")
+        candidates_json = json.dumps(candidates, ensure_ascii=False)
+        context_json = json.dumps({
+            "echo_reply": payload.get("echo_reply", ""),
+            "initial_thoughts": payload.get("initial_thoughts", []),
+            "action": payload.get("action", {}),
+        }, ensure_ascii=False)
+        turn_id = str(payload.get("turn_id") or "")
+        error_text = str(error_text)[:1000]
+
+        # Один ход — одна запись. При повторном анализе обновляем её:
+        # INSERT OR IGNORE оставлял бы навсегда пустой analysis_error.
+        existing = self.db.fetchone(
+            "SELECT id FROM shadow_observations WHERE turn_id=? AND turn_id<>'' LIMIT 1",
+            (turn_id,),
+        ) if turn_id else None
+        if existing:
+            self.db.execute(
+                """UPDATE shadow_observations
+                   SET source_text=?, candidates_json=?, context_json=?, status=?,
+                       analyzed_at=?, source_kind='dialogue_turn',
+                       source_role='interlocutor', modality='unclassified',
+                       confidence_basis='extractor_heuristic', error_text=?
+                   WHERE id=?""",
+                (source_text, candidates_json, context_json, status, now,
+                 error_text, existing[0]),
+            )
+            return int(existing[0])
+
         self.db.execute(
             """INSERT OR IGNORE INTO shadow_observations
                (source_text, candidates_json, context_json, status, created_at, analyzed_at,
@@ -254,20 +283,11 @@ class ShadowLearning:
                VALUES (?, ?, ?, ?, ?, ?, 'dialogue_turn', 'interlocutor',
                        'unclassified', 'extractor_heuristic', ?, ?)""",
             (
-                str(payload.get("user_text") or ""),
-                json.dumps(candidates, ensure_ascii=False),
-                json.dumps({
-                    "echo_reply": payload.get("echo_reply", ""),
-                    "initial_thoughts": payload.get("initial_thoughts", []),
-                    "action": payload.get("action", {}),
-                }, ensure_ascii=False),
-                status,
-                float(payload.get("created_at") or now),
-                now,
-                str(error_text)[:1000],
-                str(payload.get("turn_id") or ""),
+                source_text, candidates_json, context_json, status,
+                float(payload.get("created_at") or now), now, error_text, turn_id,
             ),
         )
+        return None
 
     @staticmethod
     def _candidate_key(candidate):
@@ -395,7 +415,15 @@ class ShadowLearning:
         except Exception as exc:
             try:
                 payload = json.loads(row[0] or "{}")
-                self._save_observation(payload, [], "analysis_error", str(exc))
+                turn_id = str(payload.get("turn_id") or "")
+                existing_observation = self.db.fetchone(
+                    "SELECT 1 FROM shadow_observations WHERE turn_id=? AND turn_id<>'' LIMIT 1",
+                    (turn_id,),
+                ) if turn_id else None
+                # Не затираем уже извлечённые кандидаты, если ошибка произошла
+                # на более позднем этапе (например, при записи размышлений).
+                if not existing_observation:
+                    self._save_observation(payload, [], "analysis_error", str(exc))
             except Exception:
                 pass
             self.db.execute(
