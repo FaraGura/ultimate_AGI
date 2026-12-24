@@ -623,10 +623,10 @@ class AssistantGUI:
         self._start_background_worker(run, name="echo-sleep")
 
     def toggle_teaching_mode(self):
-        if self._closing:
-            return
         """Режим, в котором Эхо учит другой ИИ: всё, что пишется в чат, разбирается
         как пакет фактов (с пониженным доверием источнику «local_llm_teacher»)."""
+        if self._closing:
+            return
         on = not self.core._teaching_by_ai
         self.core.set_teaching_mode(on)
         self.teach_button.set_enabled(True, f"🎓  Режим «учит другой ИИ»: {'ВКЛ' if on else 'выкл'}")
