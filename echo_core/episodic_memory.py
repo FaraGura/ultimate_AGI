@@ -232,6 +232,17 @@ class EpisodicMemory:
     # ==================================================================
     # Публичный API
     # ==================================================================
+    def has_episode_for_turn(self, turn_id: Optional[str]) -> bool:
+        if not turn_id:
+            return False
+        episode_key = str(uuid.uuid5(
+            uuid.NAMESPACE_URL, f"echo-dialogue-turn:{turn_id}"
+        ))
+        return self.db.fetchone(
+            "SELECT 1 FROM life_history WHERE episode_key=? LIMIT 1",
+            (episode_key,),
+        ) is not None
+
     def record_episode(self, user_text: str, echo_response: str, importance: float = 0.5,
                        turn_id: Optional[str] = None) -> Optional[str]:
         """
