@@ -570,7 +570,8 @@ def test_core_keeps_database_open_if_shadow_worker_did_not_stop():
         warning=lambda *_args: None,
         critical=lambda *_args: events.append("unsafe_close_prevented"),
     )
-    core.shadow_learning = SimpleNamespace(stop=lambda: False)
+    stop_results = iter([False, True])
+    core.shadow_learning = SimpleNamespace(stop=lambda: next(stop_results))
     core.episodic = SimpleNamespace(stop=lambda: events.append("episodic_stop"))
     core.homeostasis = None
     core.proactive_pulse = None
@@ -583,6 +584,11 @@ def test_core_keeps_database_open_if_shadow_worker_did_not_stop():
     assert "unsafe_close_prevented" in events
     assert "snapshot" not in events
     assert "db_close" not in events
+    assert core._closed is False
+
+    core.shutdown()
+    assert events.count("db_close") == 1, events
+    assert core._closed is True
 
 
 def test_gui_background_worker_is_tracked_until_completion():
