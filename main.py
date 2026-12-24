@@ -99,6 +99,7 @@ class AssistantGUI:
         self.llm_stop_event = threading.Event()
         self._background_threads = set()
         self._background_threads_lock = threading.Lock()
+        self._pending_background_callbacks = 0
 
         self.ui = pick_font(["Segoe UI", "Inter", "Noto Sans", "DejaVu Sans", "Arial"])
         self.mono = pick_font(["Cascadia Mono", "Consolas", "DejaVu Sans Mono"])
@@ -702,11 +703,6 @@ class AssistantGUI:
             finally:
                 with self._background_threads_lock:
                     self._background_threads.discard(threading.current_thread())
-                if self._closing:
-                    try:
-                        self.root.after(0, self._finish_close_when_idle)
-                    except tk.TclError:
-                        pass
 
         worker = threading.Thread(target=run, name=name, daemon=True)
         with self._background_threads_lock:
@@ -715,6 +711,33 @@ class AssistantGUI:
             self._background_threads.add(worker)
         worker.start()
         return worker
+
+    def _schedule_background_callback(self, callback, *args):
+        """Учитывает UI-callback до его выполнения, чтобы не закрыть БД раньше него."""
+        with self._background_threads_lock:
+            if self._closing:
+                return False
+            self._pending_background_callbacks += 1
+
+        def invoke():
+            try:
+                if not self._closing:
+                    callback(*args)
+            finally:
+                with self._background_threads_lock:
+                    self._pending_background_callbacks = max(
+                        0, self._pending_background_callbacks - 1
+                    )
+
+        try:
+            self.root.after(0, invoke)
+            return True
+        except tk.TclError:
+            with self._background_threads_lock:
+                self._pending_background_callbacks = max(
+                    0, self._pending_background_callbacks - 1
+                )
+            return False
 
     def _has_active_background_workers(self):
         with self._background_threads_lock:
@@ -745,6 +768,7 @@ class AssistantGUI:
                 or not self._dialogue_queue.empty()
                 or self._pending_response_callbacks > 0
                 or self._has_active_background_workers()
+                or self._pending_background_callbacks > 0
             )
         if active:
             self.root.after(100, self._finish_close_when_idle)
