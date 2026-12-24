@@ -97,6 +97,8 @@ class AssistantGUI:
         self._history, self._hist_pos = [], 0
         self.llm_thread = None
         self.llm_stop_event = threading.Event()
+        self._background_threads = set()
+        self._background_threads_lock = threading.Lock()
 
         self.ui = pick_font(["Segoe UI", "Inter", "Noto Sans", "DejaVu Sans", "Arial"])
         self.mono = pick_font(["Cascadia Mono", "Consolas", "DejaVu Sans Mono"])
@@ -664,6 +666,35 @@ class AssistantGUI:
                          else "❌ Ошибка при очистке.")
         self.refresh_panel()
 
+    def _start_background_worker(self, target, name="echo-worker"):
+        """Учитывает фоновые задачи, которые используют ядро или его SQLite."""
+        if self._closing:
+            return None
+
+        def run():
+            try:
+                target()
+            finally:
+                with self._background_threads_lock:
+                    self._background_threads.discard(threading.current_thread())
+                if self._closing:
+                    try:
+                        self.root.after(0, self._finish_close_when_idle)
+                    except tk.TclError:
+                        pass
+
+        worker = threading.Thread(target=run, name=name, daemon=True)
+        with self._background_threads_lock:
+            if self._closing:
+                return None
+            self._background_threads.add(worker)
+        worker.start()
+        return worker
+
+    def _has_active_background_workers(self):
+        with self._background_threads_lock:
+            return any(worker.is_alive() for worker in self._background_threads)
+
     def on_close(self):
         """Не закрывает БД, пока принятые сообщения ещё обрабатываются."""
         if self._closing:
@@ -685,6 +716,7 @@ class AssistantGUI:
                 self._dialogue_worker_active
                 or not self._dialogue_queue.empty()
                 or self._pending_response_callbacks > 0
+                or self._has_active_background_workers()
             )
         if active:
             self.root.after(100, self._finish_close_when_idle)
