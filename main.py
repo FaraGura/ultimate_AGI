@@ -560,6 +560,8 @@ class AssistantGUI:
 
     # ─── Действия ────────────────────────────────────────────────
     def start_file_learning(self):
+        if self._closing:
+            return
         crys = self.core.crystallization
         files = crys.inbox_files()
         inbox = os.path.abspath(KNOWLEDGE_INPUT_DIR)
@@ -585,12 +587,18 @@ class AssistantGUI:
             except Exception as e:
                 self.append_chat(f"❌ Ошибка кристаллизации: {e}")
             finally:
-                self.root.after(0, lambda: self.crystal_button.set_enabled(True, "💎 Кристаллизация"))
-                self.root.after(0, self.refresh_panel)
+                if not self._closing:
+                    try:
+                        self.root.after(0, lambda: self.crystal_button.set_enabled(True, "💎 Кристаллизация"))
+                        self.root.after(0, self.refresh_panel)
+                    except tk.TclError:
+                        pass
 
         self._start_background_worker(run, name="echo-crystallization")
 
     def start_sleep(self):
+        if self._closing:
+            return
         self.append_chat("💤 Эхо засыпает: снимок памяти, уборка, проверка, поиск закономерностей…")
         self.sleep_button.set_enabled(False, "💤 Спит…")
 
@@ -601,8 +609,12 @@ class AssistantGUI:
             except Exception as e:
                 self.append_chat(f"❌ Ошибка сна: {e}")
             finally:
-                self.root.after(0, lambda: self.sleep_button.set_enabled(True, "💤 Сон"))
-                self.root.after(0, self.refresh_panel)
+                if not self._closing:
+                    try:
+                        self.root.after(0, lambda: self.sleep_button.set_enabled(True, "💤 Сон"))
+                        self.root.after(0, self.refresh_panel)
+                    except tk.TclError:
+                        pass
 
         self._start_background_worker(run, name="echo-sleep")
 
@@ -616,6 +628,8 @@ class AssistantGUI:
                          if on else "🎓 Режим обучения от другого ИИ выключен — обычный разговор.")
 
     def toggle_llm_learning(self):
+        if self._closing:
+            return
         if self.llm_thread and self.llm_thread.is_alive():
             self.append_chat("⏹ Останавливаю обучение…")
             self.llm_stop_event.set()
@@ -633,7 +647,11 @@ class AssistantGUI:
             except Exception as e:
                 self.append_chat(f"❌ Ошибка в потоке обучения: {e}")
             finally:
-                self.root.after(0, self._on_llm_learning_finished)
+                if not self._closing:
+                    try:
+                        self.root.after(0, self._on_llm_learning_finished)
+                    except tk.TclError:
+                        pass
 
         self.llm_thread = self._start_background_worker(run, name="echo-llm-teacher")
 
@@ -703,6 +721,9 @@ class AssistantGUI:
         try:
             if self.llm_thread and self.llm_thread.is_alive():
                 self.llm_stop_event.set()
+            class_window = getattr(self, "_class_win", None)
+            if class_window and class_window.thread and class_window.thread.is_alive():
+                class_window.session.stop_event.set()
         except Exception:
             pass
         self._finish_close_when_idle()
@@ -930,7 +951,7 @@ class ClassWindow:
             self.topics.insert(tk.END, f"{mark} {topic}  {round((score or 0) * 100)}% · уроков {lessons}\n", tag)
 
     def start(self):
-        if self.thread and self.thread.is_alive():
+        if self.app._closing or (self.thread and self.thread.is_alive()):
             return
         try:
             n = max(1, min(50, int(self.lessons.get())))
@@ -945,7 +966,11 @@ class ClassWindow:
             try:
                 self.session.run(lessons=n, wanted=self.topic.get().strip() or None)
             finally:
-                self.win.after(0, self._finished)
+                if not self.app._closing:
+                    try:
+                        self.app.root.after(0, self._finished)
+                    except tk.TclError:
+                        pass
 
         self.thread = self.app._start_background_worker(run, name="echo-class-lesson")
 
