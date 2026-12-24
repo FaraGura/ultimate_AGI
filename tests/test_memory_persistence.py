@@ -416,6 +416,32 @@ def test_multi_part_fallback_keeps_one_complete_episode():
         core.shutdown()
 
 
+def test_pending_teach_early_return_finalizes_episode():
+    core = EchoCore()
+    core.mind = SimpleNamespace()
+    core.dialogue_controller.pending_teach.is_active = lambda: True
+    delivered = "Ответ на объяснение слова."
+
+    def respond(text):
+        core._remember_episode(text, "Черновик ответа", None, "ACTIVE_LEARNING")
+        return delivered
+
+    core._understand_and_respond = respond
+    result = core._generate_response_impl(
+        "Объяснение", turn_id="pending-teach-finalization-turn"
+    )
+    episode_id = core.db.fetchone(
+        "SELECT episode_key FROM life_history WHERE user_text=?",
+        ("Объяснение",),
+    )[0]
+    episode = core.memory.episodic.get_episode_by_key(episode_id)
+    core.shutdown()
+
+    assert result == delivered, result
+    assert episode["echo_response"] == delivered, episode
+    assert core._last_episode_id is None, core._last_episode_id
+
+
 def test_episode_without_mind_is_finalized_and_cleared():
     core = EchoCore()
     core.mind = None
@@ -591,6 +617,7 @@ def test_imported_laws_load_once():
 
 if __name__ == "__main__":
     for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_turn_identity_is_cleared_after_response_generation, test_shadow_observation_retry_replaces_error_without_duplicate, test_early_response_uses_current_turn_source_text, test_semantic_temporal_evidence_is_idempotent_per_clause, test_temporal_event_replay_returns_original_after_stale_sequence, test_multi_part_fallback_keeps_one_complete_episode, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+              test_pending_teach_early_return_finalizes_episode,
               test_episode_without_mind_is_finalized_and_cleared,
               test_replayed_episode_does_not_duplicate_buffer_or_consolidation_count,
               test_echo_core_finalizes_episode_after_mind_changes_reply,
