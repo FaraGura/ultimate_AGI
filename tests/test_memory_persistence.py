@@ -416,6 +416,30 @@ def test_multi_part_fallback_keeps_one_complete_episode():
         core.shutdown()
 
 
+def test_replayed_episode_does_not_duplicate_buffer_or_consolidation_count():
+    core = EchoCore()
+    first = core.memory.remember_episode(
+        "Повторный эпизод", "Первый черновик", turn_id="episode-replay-turn"
+    )
+    second = core.memory.remember_episode(
+        "Повторный эпизод", "Повторный черновик", turn_id="episode-replay-turn"
+    )
+    buffered = len(core.memory.episodic._buffer)
+    counter = core.memory._episode_counter
+    core.memory.episodic.flush()
+    rows = core.db.fetchall(
+        "SELECT episode_key, echo_response FROM life_history WHERE user_text=?",
+        ("Повторный эпизод",),
+    )
+    core.shutdown()
+
+    assert first == second, (first, second)
+    assert buffered == 1, buffered
+    assert counter == 1, counter
+    assert len(rows) == 1 and rows[0][0] == first, rows
+    assert rows[0][1] == "Первый черновик", rows
+
+
 def test_echo_core_finalizes_episode_after_mind_changes_reply():
     core = EchoCore()
     draft = "Черновой ответ."
@@ -534,6 +558,7 @@ def test_imported_laws_load_once():
 
 if __name__ == "__main__":
     for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_turn_identity_is_cleared_after_response_generation, test_shadow_observation_retry_replaces_error_without_duplicate, test_early_response_uses_current_turn_source_text, test_semantic_temporal_evidence_is_idempotent_per_clause, test_temporal_event_replay_returns_original_after_stale_sequence, test_multi_part_fallback_keeps_one_complete_episode, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+              test_replayed_episode_does_not_duplicate_buffer_or_consolidation_count,
               test_echo_core_finalizes_episode_after_mind_changes_reply,
               test_finalized_episode_exposes_delivered_response_without_rewriting_history,
               test_adjective_property_is_learned, test_imported_laws_load_once):
