@@ -724,7 +724,7 @@ class AssistantGUI:
         try:
             self.root.after(0, invoke)
             return True
-        except tk.TclError:
+        except Exception:
             with self._background_threads_lock:
                 self._pending_background_callbacks = max(
                     0, self._pending_background_callbacks - 1
