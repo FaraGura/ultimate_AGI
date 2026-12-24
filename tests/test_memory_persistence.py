@@ -7,6 +7,8 @@ import os
 import sys
 import tempfile
 import logging
+import threading
+import time
 from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -20,6 +22,8 @@ TMP_DB = os.path.join(tempfile.mkdtemp(prefix="echo_test_"), "test_memory.db")
 memory_db.DATABASE_FILE = TMP_DB
 
 from echo_core.echo_core import EchoCore
+from echo_core.episodic_memory import EpisodicMemory
+from main import AssistantGUI
 
 
 def session(lines):
@@ -470,6 +474,71 @@ def test_dialogue_outbox_recovers_processing_and_preserves_ready_responses():
     assert states[ready_id] == ("ready", "Уже готово"), states
 
 
+def test_gui_background_worker_is_tracked_until_completion():
+    app = AssistantGUI.__new__(AssistantGUI)
+    app._closing = False
+    app._background_threads = set()
+    app._background_threads_lock = threading.Lock()
+    started = threading.Event()
+    release = threading.Event()
+
+    def work():
+        started.set()
+        release.wait(timeout=3)
+
+    worker = app._start_background_worker(work, name="test-echo-worker")
+    assert worker is not None
+    assert started.wait(timeout=1)
+    assert app._has_active_background_workers()
+    release.set()
+    worker.join(timeout=2)
+
+    assert not worker.is_alive()
+    assert not app._has_active_background_workers()
+
+
+def test_gui_does_not_start_new_worker_after_close_begins():
+    app = AssistantGUI.__new__(AssistantGUI)
+    app._closing = True
+    app._background_threads = set()
+    app._background_threads_lock = threading.Lock()
+
+    worker = app._start_background_worker(lambda: None, name="late-echo-worker")
+
+    assert worker is None
+    assert not app._background_threads
+
+
+def test_episodic_stop_waits_for_writer_before_returning():
+    started = threading.Event()
+    release = threading.Event()
+
+    def writer_work():
+        started.set()
+        release.wait(timeout=3)
+
+    worker = threading.Thread(target=writer_work, name="test-episodic-writer")
+    worker.start()
+    assert started.wait(timeout=1)
+
+    episodic = EpisodicMemory.__new__(EpisodicMemory)
+    episodic._stop_event = threading.Event()
+    episodic._writer_thread = worker
+    episodic._decay_thread = None
+    episodic.flush = lambda: 0
+    episodic.logger = SimpleNamespace(info=lambda *_args: None)
+
+    stopper = threading.Thread(target=episodic.stop, name="test-episodic-stop")
+    stopper.start()
+    time.sleep(0.05)
+    assert stopper.is_alive(), "stop() вернулся до завершения writer"
+
+    release.set()
+    stopper.join(timeout=2)
+    assert not stopper.is_alive()
+    assert episodic._writer_thread is None
+
+
 def test_pending_teach_early_return_finalizes_episode():
     core = EchoCore()
     core.mind = SimpleNamespace()
@@ -670,6 +739,9 @@ def test_imported_laws_load_once():
 
 if __name__ == "__main__":
     for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_turn_identity_is_cleared_after_response_generation, test_shadow_observation_retry_replaces_error_without_duplicate, test_early_response_uses_current_turn_source_text, test_semantic_temporal_evidence_is_idempotent_per_clause, test_temporal_event_replay_returns_original_after_stale_sequence, test_multi_part_fallback_keeps_one_complete_episode, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+              test_gui_background_worker_is_tracked_until_completion,
+              test_gui_does_not_start_new_worker_after_close_begins,
+              test_episodic_stop_waits_for_writer_before_returning,
               test_dialogue_outbox_processes_once_and_acknowledges_delivery,
               test_dialogue_outbox_recovers_processing_and_preserves_ready_responses,
               test_pending_teach_early_return_finalizes_episode,
