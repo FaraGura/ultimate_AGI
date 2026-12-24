@@ -1056,12 +1056,16 @@ class EchoCore:
                 if attempt < 2:
                     time.sleep(0.15 * (attempt + 1))
         if save_error is not None:
-            # Даже если диск/SQLite временно недоступен, не выбрасываем уже сформированный ответ: показываем его сейчас.
+            # Нельзя выдавать результат за долговечно сохранённый: outbox остаётся
+            # в processing и будет восстановлен как queued при следующем запуске.
             self.logger.error(
                 f"[Диалог] Ответ {turn_id} не удалось закрепить в outbox "
                 f"после 3 попыток: {save_error}",
                 exc_info=True,
             )
+            raise RuntimeError(
+                f"Ответ сформирован, но не сохранён в очереди диалога: {save_error}"
+            ) from save_error
         return response
 
     def acknowledge_dialogue_delivery(self, turn_id: str):
