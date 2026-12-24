@@ -511,7 +511,6 @@ def test_echo_core_finalizes_episode_after_mind_changes_reply():
 
     def finish(_text, reply):
         assert reply == draft, reply
-        core._last_episode_id = None
         return delivered
 
     core.mind = SimpleNamespace(
