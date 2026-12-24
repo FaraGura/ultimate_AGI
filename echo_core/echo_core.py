@@ -1104,7 +1104,17 @@ class EchoCore:
             return response
         # Ответ на вопрос Эхо о незнакомом слове должен попасть в PendingTeach.
         if self.dialogue_controller.pending_teach.is_active():
-            return self._understand_and_respond(user_text)
+            response = self._understand_and_respond(user_text)
+            episode_id = getattr(self, "_last_episode_id", None)
+            if episode_id is not None:
+                try:
+                    episodic = getattr(self.memory, "episodic", None)
+                    if episodic is not None:
+                        episodic.finalize_episode(episode_id, response)
+                except Exception as e:
+                    self.logger.error(f"[Автобиография] итог ответа обучения не закреплён: {e}")
+            self._last_episode_id = None
+            return response
         # Запоминаем кандидата до ранней реакции Mind, чтобы она не скрыла неизвестную лексику от механизма обучения.
         unknown_word = self._find_unknown_word(user_text)
         try:
