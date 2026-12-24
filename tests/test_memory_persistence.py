@@ -422,7 +422,13 @@ def test_multi_part_fallback_keeps_one_complete_episode():
 
 def test_dialogue_outbox_does_not_return_unsaved_response():
     core = EchoCore()
-    core.generate_response = lambda *_args, **_kwargs: "Сформированный ответ"
+    generated = []
+
+    def generate(*_args, **_kwargs):
+        generated.append("generated")
+        return "Сформированный ответ"
+
+    core.generate_response = generate
     turn_id = core.enqueue_dialogue_turn("Проверка отказа записи")
     original_execute = core.db.execute
     attempts = []
@@ -447,9 +453,21 @@ def test_dialogue_outbox_does_not_return_unsaved_response():
             (turn_id,),
         )
         assert row == ("processing", None), row
+        core.acknowledge_dialogue_delivery(turn_id)
+        assert core.db.fetchone(
+            "SELECT status FROM dialogue_outbox WHERE turn_id=?", (turn_id,)
+        )[0] == "processing"
     finally:
         core.db.execute = original_execute
-        core.shutdown()
+
+    recovered = core.recover_dialogue_turns()
+    assert any(item["turn_id"] == turn_id and item["status"] == "queued" for item in recovered), recovered
+    assert core.process_dialogue_turn(turn_id) == "Сформированный ответ"
+    assert len(generated) == 2, generated
+    assert core.db.fetchone(
+        "SELECT status, response FROM dialogue_outbox WHERE turn_id=?", (turn_id,)
+    ) == ("ready", "Сформированный ответ")
+    core.shutdown()
 
 
 def test_dialogue_callback_schedule_failure_releases_shutdown_barrier():
