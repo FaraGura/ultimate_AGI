@@ -197,6 +197,36 @@ def test_replayed_temporal_events_and_observations_count_once():
     assert observation_count == 1, observation_count
 
 
+def test_turn_identity_is_cleared_after_response_generation():
+    core = EchoCore()
+    seen = []
+
+    def fake_generate(_text, turn_id=None):
+        core._current_turn_id = turn_id or "generated-turn"
+        seen.append(core._current_turn_id)
+        return "ответ"
+
+    core._generate_response_impl = fake_generate
+    result = core.generate_response("проверка", turn_id="scoped-turn")
+    assert result == "ответ", result
+    assert seen == ["scoped-turn"], seen
+    assert core._current_turn_id is None, core._current_turn_id
+
+    def failing_generate(_text, turn_id=None):
+        core._current_turn_id = turn_id or "generated-turn"
+        raise RuntimeError("ожидаемая ошибка теста")
+
+    core._generate_response_impl = failing_generate
+    try:
+        core.generate_response("ошибка", turn_id="failed-turn")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Ожидалось исключение")
+    assert core._current_turn_id is None, core._current_turn_id
+    core.shutdown()
+
+
 def test_semantic_temporal_evidence_is_idempotent_per_clause():
     core = EchoCore()
     turn_id = "stable-semantic-turn"
@@ -363,7 +393,7 @@ def test_imported_laws_load_once():
 
 
 if __name__ == "__main__":
-    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_semantic_temporal_evidence_is_idempotent_per_clause, test_temporal_event_replay_returns_original_after_stale_sequence, test_multi_part_fallback_keeps_one_complete_episode, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_turn_identity_is_cleared_after_response_generation, test_semantic_temporal_evidence_is_idempotent_per_clause, test_temporal_event_replay_returns_original_after_stale_sequence, test_multi_part_fallback_keeps_one_complete_episode, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
               test_adjective_property_is_learned, test_imported_laws_load_once):
         t()
         print(f"✅ {t.__name__}")
