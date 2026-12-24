@@ -386,6 +386,25 @@ class AssistantGUI:
         self.chat.see(tk.END)
         self._set_busy(True)
 
+    def _schedule_dialogue_callback(self, callback, *args):
+        """Планирует callback диалога; при ошибке Tk освобождает барьер закрытия."""
+        try:
+            self.root.after(0, callback, *args)
+            return True
+        except Exception as exc:
+            with self._dialogue_queue_lock:
+                self._pending_response_callbacks = max(
+                    0, self._pending_response_callbacks - 1
+                )
+            try:
+                self.core.logger.error(
+                    f"[Диалог] Не удалось запланировать callback: {exc}",
+                    exc_info=True,
+                )
+            except Exception:
+                pass
+            return False
+
     def _process_dialogue_queue(self):
         """Последовательно обрабатывает все принятые сообщения без потери порядка."""
         while True:
@@ -402,7 +421,7 @@ class AssistantGUI:
                     else:
                         schedule_idle = False
                 if schedule_idle:
-                    self.root.after(0, self._deliver_dialogue_idle)
+                    self._schedule_dialogue_callback(self._deliver_dialogue_idle)
                     return
                 continue
             try:
@@ -415,8 +434,8 @@ class AssistantGUI:
                 self._dialogue_queue.task_done()
             with self._dialogue_queue_lock:
                 self._pending_response_callbacks += 1
-            self.root.after(
-                0, self._deliver_queued_response, response, teaching_mode, turn_id
+            self._schedule_dialogue_callback(
+                self._deliver_queued_response, response, teaching_mode, turn_id
             )
 
     def _deliver_queued_response(self, response, teaching_mode, turn_id):
