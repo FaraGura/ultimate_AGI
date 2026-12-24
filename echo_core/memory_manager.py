@@ -211,11 +211,14 @@ class MemoryManager:
     def remember_episode(self, user_text: str, echo_response: str, importance: float = 0.5,
                          turn_id: Optional[str] = None) -> Optional[str]:
         """Сохраняет эпизод диалога и возвращает его стабильный ключ."""
+        replay = self.episodic.has_episode_for_turn(turn_id)
         episode_key = self.episodic.record_episode(
             user_text, echo_response, importance=importance, turn_id=turn_id
         )
         if episode_key is None:
             return None
+        if replay:
+            return episode_key
         with self._counter_lock:
             self._episode_counter += 1
             should_consolidate = self._episode_counter >= self._consolidation_threshold
