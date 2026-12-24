@@ -557,6 +557,31 @@ def test_gui_background_worker_is_tracked_until_completion():
     assert not app._has_active_background_workers()
 
 
+def test_gui_waits_for_pending_core_sensitive_callback():
+    class FakeRoot:
+        def __init__(self):
+            self.callbacks = []
+
+        def after(self, _delay, callback):
+            self.callbacks.append(callback)
+
+    app = AssistantGUI.__new__(AssistantGUI)
+    app._closing = False
+    app._background_threads = set()
+    app._background_threads_lock = threading.Lock()
+    app._pending_background_callbacks = 0
+    app.root = FakeRoot()
+    calls = []
+
+    assert app._schedule_background_callback(lambda: calls.append("ran"))
+    assert app._pending_background_callbacks == 1
+    app._closing = True
+    app.root.callbacks[0]()
+
+    assert calls == [], calls
+    assert app._pending_background_callbacks == 0
+
+
 def test_gui_does_not_start_new_worker_after_close_begins():
     app = AssistantGUI.__new__(AssistantGUI)
     app._closing = True
@@ -802,6 +827,7 @@ if __name__ == "__main__":
               test_core_shutdown_stops_db_workers_before_snapshot_and_close,
               test_core_keeps_database_open_if_shadow_worker_did_not_stop,
               test_gui_background_worker_is_tracked_until_completion,
+              test_gui_waits_for_pending_core_sensitive_callback,
               test_gui_does_not_start_new_worker_after_close_begins,
               test_episodic_stop_waits_for_writer_before_returning,
               test_dialogue_outbox_processes_once_and_acknowledges_delivery,
