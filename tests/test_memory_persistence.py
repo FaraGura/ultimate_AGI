@@ -474,6 +474,66 @@ def test_dialogue_outbox_recovers_processing_and_preserves_ready_responses():
     assert states[ready_id] == ("ready", "Уже готово"), states
 
 
+def test_core_shutdown_stops_db_workers_before_snapshot_and_close():
+    core = EchoCore.__new__(EchoCore)
+    events = []
+    core._closed = False
+    core.logger = SimpleNamespace(
+        info=lambda *_args: None,
+        error=lambda *_args: None,
+        warning=lambda *_args: None,
+        critical=lambda *_args: None,
+    )
+    core.shadow_learning = SimpleNamespace(stop=lambda: events.append("shadow_stop") or True)
+    core.episodic = SimpleNamespace(stop=lambda: events.append("episodic_stop"))
+    core.homeostasis = SimpleNamespace(stop=lambda: events.append("homeostasis_stop"))
+    core.proactive_pulse = SimpleNamespace(stop=lambda: events.append("proactive_stop"))
+    core.guard = SimpleNamespace(snapshot_learned=lambda *_args: events.append("snapshot"))
+    core.time_sense = SimpleNamespace(
+        now=lambda: events.append("time_now") or {
+            "utc": "2026-12-24T00:00:00Z", "session_elapsed_seconds": 3,
+        },
+        record_event=lambda *_args, **_kwargs: events.append("time_event"),
+        checkpoint=lambda: events.append("checkpoint"),
+    )
+    core.self_model = SimpleNamespace(
+        set_identity_note=lambda *_args, **_kwargs: events.append("identity")
+    )
+    core.db = SimpleNamespace(close=lambda: events.append("db_close"))
+
+    core.shutdown()
+
+    assert events.index("shadow_stop") < events.index("snapshot"), events
+    assert events.index("episodic_stop") < events.index("snapshot"), events
+    assert events.index("snapshot") < events.index("time_event") < events.index("db_close"), events
+    assert events[-1] == "db_close", events
+
+
+def test_core_keeps_database_open_if_shadow_worker_did_not_stop():
+    core = EchoCore.__new__(EchoCore)
+    events = []
+    core._closed = False
+    core.logger = SimpleNamespace(
+        info=lambda *_args: None,
+        error=lambda *_args: None,
+        warning=lambda *_args: None,
+        critical=lambda *_args: events.append("unsafe_close_prevented"),
+    )
+    core.shadow_learning = SimpleNamespace(stop=lambda: False)
+    core.episodic = SimpleNamespace(stop=lambda: events.append("episodic_stop"))
+    core.homeostasis = None
+    core.proactive_pulse = None
+    core.guard = SimpleNamespace(snapshot_learned=lambda *_args: events.append("snapshot"))
+    core.db = SimpleNamespace(close=lambda: events.append("db_close"))
+
+    core.shutdown()
+
+    assert "episodic_stop" in events
+    assert "unsafe_close_prevented" in events
+    assert "snapshot" not in events
+    assert "db_close" not in events
+
+
 def test_gui_background_worker_is_tracked_until_completion():
     app = AssistantGUI.__new__(AssistantGUI)
     app._closing = False
@@ -739,6 +799,8 @@ def test_imported_laws_load_once():
 
 if __name__ == "__main__":
     for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_turn_identity_is_cleared_after_response_generation, test_shadow_observation_retry_replaces_error_without_duplicate, test_early_response_uses_current_turn_source_text, test_semantic_temporal_evidence_is_idempotent_per_clause, test_temporal_event_replay_returns_original_after_stale_sequence, test_multi_part_fallback_keeps_one_complete_episode, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+              test_core_shutdown_stops_db_workers_before_snapshot_and_close,
+              test_core_keeps_database_open_if_shadow_worker_did_not_stop,
               test_gui_background_worker_is_tracked_until_completion,
               test_gui_does_not_start_new_worker_after_close_begins,
               test_episodic_stop_waits_for_writer_before_returning,
