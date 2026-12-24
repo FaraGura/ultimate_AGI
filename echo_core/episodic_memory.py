@@ -563,11 +563,13 @@ class EpisodicMemory:
         self.logger.info("EpisodicMemory запущена (writer + decay потоки).")
 
     def stop(self) -> None:
-        """Останавливает фоновые потоки и сбрасывает буфер."""
+        """Дожидается writer/decay перед flush и закрытием общей SQLite."""
         self._stop_event.set()
         for t in (self._writer_thread, self._decay_thread):
             if t and t.is_alive() and t is not threading.current_thread():
-                t.join(timeout=2.0)
+                # Тайм-аут здесь опасен: EchoCore может закрыть SQLite, пока
+                # поток ещё выполняет flush или пакетный перерасчёт весов.
+                t.join()
         self._writer_thread = None
         self._decay_thread = None
         self.flush()
