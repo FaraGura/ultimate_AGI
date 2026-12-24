@@ -319,7 +319,6 @@ class EchoCore:
         """Останавливает все DB-worker до финальной фиксации и закрытия SQLite."""
         if getattr(self, "_closed", False):
             return
-        self._closed = True
 
         # Сначала дожидаемся всех внутренних потоков, которые могут писать
         # в общую БД. Только после этого делаем снимок и закрываем соединение.
@@ -386,6 +385,8 @@ class EchoCore:
             self.db.close()  # коммит и закрытие: ядро можно пересоздать в том же процессе
         except Exception as e:
             self.logger.error(f"Ошибка при закрытии БД: {e}")
+            return
+        self._closed = True
 
     # ─── Обучение из чата: единая точка записи факта ─────────────
     def _canonical_concept(self, text: str) -> str:
