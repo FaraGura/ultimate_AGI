@@ -1339,13 +1339,13 @@ class EchoCore:
                 fact = self._learn_fact(name, "CAN_DO", aff, method="command")
                 response = (f"Хорошо: {fact['source']} может {fact['target']}."
                             if fact else "Не получилось сохранить. Формат: научи: птица - летать")
-                self.memory.remember_episode(user_text, response, importance=0.9)
+                self._remember_episode(user_text, response, None, "TEACHING_COMMAND")
                 return response
 
         # Имя собеседника — помним между сессиями
         user_name_reply = self._handle_user_name(user_text)
         if user_name_reply:
-            self.memory.remember_episode(user_text, user_name_reply, importance=0.9)
+            self._remember_episode(user_text, user_name_reply, None, "USER_NAME")
             return user_name_reply
         if inp.startswith('почему'):
             target = inp[6:].strip()
