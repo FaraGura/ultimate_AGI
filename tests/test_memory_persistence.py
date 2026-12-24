@@ -197,6 +197,32 @@ def test_replayed_temporal_events_and_observations_count_once():
     assert observation_count == 1, observation_count
 
 
+def test_shadow_observation_retry_replaces_error_without_duplicate():
+    core = EchoCore()
+    shadow = core.shadow_learning
+    payload = {
+        "turn_id": "shadow-retry-turn",
+        "user_text": "Кедр растёт в лесу",
+        "echo_reply": "Поняла.",
+        "created_at": 100.0,
+    }
+    shadow._save_observation(payload, [], "analysis_error", "temporary extractor error")
+    shadow._save_observation(
+        payload,
+        [{"subject": "кедр", "relation": "LOCATED_IN", "object": "лес"}],
+        "candidate",
+    )
+    rows = core.db.fetchall(
+        "SELECT status, candidates_json, error_text FROM shadow_observations WHERE turn_id=?",
+        ("shadow-retry-turn",),
+    )
+    core.shutdown()
+    assert len(rows) == 1, rows
+    assert rows[0][0] == "candidate", rows
+    assert "кедр" in rows[0][1] and "лес" in rows[0][1], rows
+    assert rows[0][2] == "", rows
+
+
 def test_turn_identity_is_cleared_after_response_generation():
     core = EchoCore()
     seen = []
@@ -424,7 +450,7 @@ def test_imported_laws_load_once():
 
 
 if __name__ == "__main__":
-    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_turn_identity_is_cleared_after_response_generation, test_early_response_uses_current_turn_source_text, test_semantic_temporal_evidence_is_idempotent_per_clause, test_temporal_event_replay_returns_original_after_stale_sequence, test_multi_part_fallback_keeps_one_complete_episode, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
+    for t in (test_memory_survives_restart, test_markdown_facts_survive_restart, test_replayed_fact_in_same_turn_counts_once, test_replayed_fact_does_not_repeat_learning_fatigue, test_replayed_temporal_occurrence_counts_once, test_replayed_frame_side_effects_count_once, test_self_state_snapshot_is_idempotent_per_episode, test_replayed_temporal_events_and_observations_count_once, test_turn_identity_is_cleared_after_response_generation, test_shadow_observation_retry_replaces_error_without_duplicate, test_early_response_uses_current_turn_source_text, test_semantic_temporal_evidence_is_idempotent_per_clause, test_temporal_event_replay_returns_original_after_stale_sequence, test_multi_part_fallback_keeps_one_complete_episode, test_rejected_fact_is_forgotten, test_no_duplicate_edges,
               test_adjective_property_is_learned, test_imported_laws_load_once):
         t()
         print(f"✅ {t.__name__}")
