@@ -1132,12 +1132,22 @@ class EchoCore:
             response = self._understand_and_respond(
                 user_text, unknown_word=unknown_word, defer_post=True
             )
+        # Mind.finish очищает ссылку на последний эпизод, поэтому сохраняю её
+        # до завершения раздумья и связываю с реально выданной формулировкой.
+        episode_id = getattr(self, "_last_episode_id", None)
         try:
             final_response = mind.finish(user_text, response)
         except Exception as e:
             self.logger.error(f"[Разум] finish: {e}", exc_info=True)
             mind.current = None
             final_response = response
+        if episode_id is not None:
+            try:
+                episodic = getattr(self.memory, "episodic", None)
+                if episodic is not None:
+                    episodic.finalize_episode(episode_id, final_response)
+            except Exception as e:
+                self.logger.error(f"[Автобиография] итог ответа не закреплён: {e}")
         # История должна содержать именно ту формулировку, которую увидел собеседник, уже после всех изменений Mind.
         self._safe_post(user_text, final_response)
         return final_response
