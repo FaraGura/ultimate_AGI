@@ -588,12 +588,7 @@ class AssistantGUI:
             except Exception as e:
                 self.append_chat(f"❌ Ошибка кристаллизации: {e}")
             finally:
-                if not self._closing:
-                    try:
-                        self.root.after(0, lambda: self.crystal_button.set_enabled(True, "💎 Кристаллизация"))
-                        self.root.after(0, self.refresh_panel)
-                    except tk.TclError:
-                        pass
+                self._schedule_background_callback(self._finish_crystallization_ui)
 
         self._start_background_worker(run, name="echo-crystallization")
 
@@ -606,20 +601,11 @@ class AssistantGUI:
         def run():
             try:
                 report = self.core.run_sleep_phase()
-                if not self._closing:
-                    try:
-                        self.root.after(0, self._show_report, report)
-                    except tk.TclError:
-                        pass
+                self._schedule_background_callback(self._show_report, report)
             except Exception as e:
                 self.append_chat(f"❌ Ошибка сна: {e}")
             finally:
-                if not self._closing:
-                    try:
-                        self.root.after(0, lambda: self.sleep_button.set_enabled(True, "💤 Сон"))
-                        self.root.after(0, self.refresh_panel)
-                    except tk.TclError:
-                        pass
+                self._schedule_background_callback(self._finish_sleep_ui)
 
         self._start_background_worker(run, name="echo-sleep")
 
@@ -654,13 +640,17 @@ class AssistantGUI:
             except Exception as e:
                 self.append_chat(f"❌ Ошибка в потоке обучения: {e}")
             finally:
-                if not self._closing:
-                    try:
-                        self.root.after(0, self._on_llm_learning_finished)
-                    except tk.TclError:
-                        pass
+                self._schedule_background_callback(self._on_llm_learning_finished)
 
         self.llm_thread = self._start_background_worker(run, name="echo-llm-teacher")
+
+    def _finish_crystallization_ui(self):
+        self.crystal_button.set_enabled(True, "💎 Кристаллизация")
+        self.refresh_panel()
+
+    def _finish_sleep_ui(self):
+        self.sleep_button.set_enabled(True, "💤 Сон")
+        self.refresh_panel()
 
     def _on_llm_learning_finished(self):
         self.llm_button.set_enabled(True, "🤖  Обучение от ИИ (LM Studio)")
@@ -1015,11 +1005,7 @@ class ClassWindow:
             try:
                 self.session.run(lessons=n, wanted=self.topic.get().strip() or None)
             finally:
-                if not self.app._closing:
-                    try:
-                        self.app.root.after(0, self._finished)
-                    except tk.TclError:
-                        pass
+                self.app._schedule_background_callback(self._finished)
 
         self.thread = self.app._start_background_worker(run, name="echo-class-lesson")
 
