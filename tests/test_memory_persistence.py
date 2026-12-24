@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import logging
+from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -194,6 +195,58 @@ def test_replayed_temporal_events_and_observations_count_once():
     core.shutdown()
     assert event_count == 1, event_count
     assert observation_count == 1, observation_count
+
+
+def test_semantic_temporal_evidence_is_idempotent_per_clause():
+    core = EchoCore()
+    turn_id = "stable-semantic-turn"
+    core._current_turn_id = turn_id
+    understanding = core.understanding
+    understanding.temporal_reasoner.parse = lambda _text: {
+        "direction": "past",
+        "anchor_utc": "2026-01-01T00:00:00+00:00",
+        "interval_end_utc": None,
+        "precision": "moment",
+    }
+    understanding.sem.props = lambda _frame: [
+        SimpleNamespace(
+            s="user", rel="EVENT", o="гулять",
+            extra={"object": "парк"}, neg=False,
+        ),
+        SimpleNamespace(
+            s="парк", rel="HAS_PROPERTY", o="зелёный",
+            extra={}, neg=False,
+        ),
+    ]
+    understanding.sem.say = lambda _prop: "сохранённое утверждение"
+    understanding.sem.learn = lambda *_args: None
+    understanding._episode_statement = lambda _text: None
+    frame = SimpleNamespace(
+        act="statement", sub={}, tense="past", pred="гулять",
+        xcomp=None, subj=None,
+    )
+
+    for clause_id in ("0:0", "0:1", "0:0"):
+        understanding._current_clause_id = clause_id
+        understanding._interpret_inner(frame, "Я гулял в парке", learn_only=True)
+
+    occurrence_ids = core.db.fetchall(
+        "SELECT event_id FROM temporal_occurrences WHERE event_id LIKE ? ORDER BY event_id",
+        (f"{turn_id}:semantic:%",),
+    )
+    observation_ids = core.db.fetchall(
+        "SELECT event_id FROM temporal_observations WHERE event_id LIKE ? ORDER BY event_id",
+        (f"{turn_id}:semantic:%",),
+    )
+    event_ids = core.db.fetchall(
+        "SELECT event_id FROM temporal_events WHERE event_id LIKE ? ORDER BY event_id",
+        (f"{turn_id}:semantic:%",),
+    )
+    core.shutdown()
+    assert len(occurrence_ids) == 2, occurrence_ids
+    assert len(observation_ids) == 2, observation_ids
+    assert len(event_ids) == 2, event_ids
+    assert len({row[0] for row in occurrence_ids}) == 2, occurrence_ids
 
 
 def test_temporal_event_replay_returns_original_after_stale_sequence():
