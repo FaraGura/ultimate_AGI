@@ -71,6 +71,35 @@ class EpisodicMemory:
                    preserved_at TEXT NOT NULL
                )"""
         )
+        # Финальная формулировка ответа хранится отдельным append-only слоем:
+        # исходная запись life_history остаётся неизменной.
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS episode_finalizations (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   episode_key TEXT NOT NULL,
+                   echo_response TEXT NOT NULL,
+                   response_hash TEXT NOT NULL,
+                   finalized_at TEXT NOT NULL
+               )"""
+        )
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_episode_finalizations_hash "
+            "ON episode_finalizations(episode_key, response_hash)"
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_episode_finalizations_latest "
+            "ON episode_finalizations(episode_key, id DESC)"
+        )
+        self.db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_episode_finalizations_no_update
+               BEFORE UPDATE ON episode_finalizations
+               BEGIN SELECT RAISE(ABORT, 'episode_finalizations is append-only'); END"""
+        )
+        self.db.execute(
+            """CREATE TRIGGER IF NOT EXISTS trg_episode_finalizations_no_delete
+               BEFORE DELETE ON episode_finalizations
+               BEGIN SELECT RAISE(ABORT, 'episode_finalizations is append-only'); END"""
+        )
         # Старым эпизодам без стабильного ключа выдаём его один раз,
         # чтобы и они попали в непрерывную автобиографическую историю.
         unkeyed = self.db.fetchall(
@@ -129,6 +158,44 @@ class EpisodicMemory:
             payload,
         )
         return len(payload)
+
+    @staticmethod
+    def _response_hash(echo_response: str) -> str:
+        import hashlib
+        return hashlib.sha256(str(echo_response or "").encode("utf-8")).hexdigest()
+
+    def _latest_final_response(self, episode_key: str, fallback: str) -> str:
+        row = self.db.fetchone(
+            "SELECT echo_response FROM episode_finalizations "
+            "WHERE episode_key=? ORDER BY id DESC LIMIT 1",
+            (str(episode_key),),
+        )
+        return str(row[0]) if row else fallback
+
+    def finalize_episode(self, episode_key: Optional[str], echo_response: str) -> bool:
+        """Append the response actually delivered without rewriting the original episode."""
+        if not episode_key:
+            return False
+        self.flush()
+        response = str(echo_response or "")
+        response_hash = self._response_hash(response)
+        now_iso = datetime.now().isoformat()
+        try:
+            self.db.execute(
+                "INSERT OR IGNORE INTO episode_finalizations "
+                "(episode_key, echo_response, response_hash, finalized_at) "
+                "VALUES (?, ?, ?, ?)",
+                (str(episode_key), response, response_hash, now_iso),
+            )
+            # episodic_log is a rebuildable working index, not the immutable source.
+            self.db.execute(
+                "UPDATE episodic_log SET echo_response=? WHERE episode_key=?",
+                (response, str(episode_key)),
+            )
+            return True
+        except Exception as exc:
+            self.logger.error(f"Не удалось закрепить итог ответа эпизода {episode_key}: {exc}")
+            return False
 
     def get_life_history_index(self, limit: int = 500) -> List[Dict[str, Any]]:
         """Return a bounded working index; the complete source remains in life_history."""
@@ -232,7 +299,8 @@ class EpisodicMemory:
                 return {
                     "id": row[0] if row else None,
                     "episode_key": preserved[0], "user_text": preserved[1],
-                    "echo_response": preserved[2], "importance": preserved[3],
+                    "echo_response": self._latest_final_response(preserved[0], preserved[2]),
+                    "importance": preserved[3],
                     "weight": row[5] if row else 1.0,
                     "created": preserved[4], "source": "life_history",
                     "integrity_ok": True,
@@ -295,7 +363,7 @@ class EpisodicMemory:
                 "id": ep_id,
                 "episode_key": episode_key,
                 "user_text": user_text,
-                "echo_response": echo_response,
+                "echo_response": self._latest_final_response(episode_key, echo_response),
                 "importance": importance,
                 "weight": weight,
                 "source": "life_history",
@@ -366,10 +434,29 @@ class EpisodicMemory:
                     f"Поиск пропустил повреждённый автобиографический эпизод {key}."
                 )
                 continue
+            final_response = self._latest_final_response(key, echo_response)
             results.append({
                 "id": None, "episode_key": key, "user_text": user_text,
-                "echo_response": echo_response, "importance": importance,
+                "echo_response": final_response, "importance": importance,
                 "weight": 1.0, "created": created, "source": "life_history",
+            })
+            found_keys.add(key)
+        finalized_matches = self.db.fetchall(
+            "SELECT f.episode_key, h.user_text, f.echo_response, h.importance, h.created "
+            "FROM episode_finalizations f JOIN life_history h ON h.episode_key=f.episode_key "
+            "WHERE f.echo_response LIKE ? "
+            "AND f.id=(SELECT MAX(f2.id) FROM episode_finalizations f2 "
+            "         WHERE f2.episode_key=f.episode_key) "
+            "ORDER BY f.id DESC LIMIT ?",
+            (f"%{query}%", limit),
+        )
+        for key, user_text, final_response, importance, created in finalized_matches:
+            if key in found_keys:
+                continue
+            results.append({
+                "id": None, "episode_key": key, "user_text": user_text,
+                "echo_response": final_response, "importance": importance,
+                "weight": 1.0, "created": created, "source": "episode_finalization",
             })
             found_keys.add(key)
         for row in rows:
