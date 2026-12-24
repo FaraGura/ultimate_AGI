@@ -552,6 +552,8 @@ class AssistantGUI:
             self.side.pack(side=tk.RIGHT, fill=tk.Y)
 
     def check_proactive_queue(self):
+        if self._closing:
+            return
         if not self._busy and not self.core._teaching_by_ai:
             msg = self.core.process_proactive_queue()
             if msg:
