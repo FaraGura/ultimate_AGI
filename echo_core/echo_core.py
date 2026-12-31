@@ -67,6 +67,8 @@ from .trainer_runtime import TrainingPipeline
 
 STOP_WORDS = {
     "своё", "свой", "своя", "свои", "значит", "это", "есть", "является",
+    "себя", "себе", "собой", "собою", "своего", "своей", "своему", "своём",
+    "своем", "своих", "своим", "своими", "свою",
     "что", "как", "где", "когда", "почему", "зачем", "кто", "какой",
     "какая", "какое", "какие", "сколько", "чей", "ли", "бы", "же",
     "тебя", "меня", "его", "её", "нас", "вас", "их", "мне", "тебе",
@@ -75,7 +77,9 @@ STOP_WORDS = {
     # вопросительные/служебные глаголы и предлоги — не предмет вопроса
     "может", "умеет", "умеют", "могут", "помнишь", "знаешь", "скажи",
     "расскажи", "объясни", "напиши", "покажи", "выполни", "сделай",
+    "рассказать", "объяснить", "написать", "показать", "выполнить", "сделать",
     "про", "насчёт", "насчет", "тебе", "мой", "моя", "моё",
+    "сегодня", "вчера", "завтра", "позавчера", "послезавтра",
 }
 
 # Факты, которым научил пользователь в чате, — самый надёжный источник.
@@ -171,6 +175,8 @@ class EchoCore:
         # Все ходы используют общее состояние Mind/Understanding/памяти.
         self._turn_lock = threading.RLock()
         self._teaching_by_ai = False
+        # Кто учит: ИИ-учитель/диалог по умолчанию или основа мира при рождении (method="innate")
+        self._teach_method = "ai_teacher"
 
         self.speech_engine = SubjectiveSpeechEngine(
             self.db, self.causal, self.embedder, self.state, self.curiosity_engine
@@ -210,6 +216,7 @@ class EchoCore:
         self.awareness = MemoryAwareness(self)
         self._current_user_text = ""
         self._current_turn_id = None
+        self._last_user_activity_at = 0.0
         self.gui_callbacks = {}
 
         # Защита памяти: снимок выученного при выключении, полная копия базы раз в сутки (в фоне)
@@ -282,6 +289,12 @@ class EchoCore:
         except Exception as e:
             self.mind = None
             self.logger.error(f"[Разум] не подключён: {e}", exc_info=True)
+        try:
+            basics = self.learn_basics()          # основа мира трёхлетки: обычные фразы, читает сама
+            if basics:
+                self.logger.info(f"[Основа мира] заложено: {basics} фраз")
+        except Exception as e:
+            self.logger.error(f"[Основа мира] {e}", exc_info=True)
         # Не очищаем рабочую память автоматически при запуске.
 
         self._closed = False
@@ -487,6 +500,22 @@ class EchoCore:
         fact = {"source": subj, "target": target, "relation": relation}
         self._last_statement = dict(fact)
         self.awareness.record(subj, relation, target, method, self._current_user_text)
+        u = getattr(self, "understanding", None)
+        if u is not None:
+            try:
+                u.meanings.on_fact(subj, relation, target)    # сходство противоположностей
+            except Exception as e:
+                self.logger.error(f"[Значения] {e}")
+        if u is not None and relation in ("IS_A", "HAS_DEFINITION") and not getattr(self, "_decomposing", False) \
+                and method not in ("innate", "conceptnet", "import"):
+            self._decomposing = True             # «маленькая собака» → это собака, и она маленькая
+            try:
+                u.meanings.on_definition(subj, relation, target, method)
+            except Exception as e:
+                self.logger.error(f"[Значения] {e}")
+            finally:
+                self._decomposing = False
+            self._last_statement = dict(fact)
         if getattr(self, "levels", None) is not None:
             self.levels.tag(subj, relation, target, method)
         if (
@@ -523,6 +552,64 @@ class EchoCore:
             f"(противоположное свидетельство уже было: {bool(existing)})"
         )
         return fact
+
+    def learn_basics(self) -> int:
+        """Основа мира трёхлетки (data/core/world_basics.txt): обычные фразы, которые Эхо читает сама.
+        Закладывается при первом запуске и заново — когда файл основы меняется (по его отпечатку)."""
+        import hashlib
+        path = os.path.join(PROJECT_ROOT, "data", "core", "world_basics.txt")
+        if not os.path.exists(path) or os.environ.get("ECHO_SKIP_BASICS"):
+            return 0          # тесты механизмов идут на чистой памяти (tests/conftest.py)
+        with open(path, encoding="utf8") as f:
+            text = f.read()
+        mark = "world_basics:" + hashlib.sha1(text.encode("utf8")).hexdigest()[:12]
+        if self.db.fetchone("SELECT 1 FROM persistent_state WHERE key=?", (mark,)):
+            return 0
+        lines = [x.strip() for x in text.splitlines() if x.strip() and not x.strip().startswith("#")]
+        learned = 0
+        self._teaching_by_ai, self._teach_method = True, "innate"
+        try:
+            for line in lines:
+                self._current_user_text = f"основа мира: {line}"
+                if self.generate_response(line.rstrip(".")) == "ok":
+                    learned += 1
+        finally:
+            self._teaching_by_ai, self._teach_method = False, "ai_teacher"
+            self._last_statement = None
+        self.db.execute("UPDATE learning_journal SET created=1, updated=1 WHERE method='innate'")
+        self.db.execute("INSERT OR REPLACE INTO persistent_state (key, value) VALUES (?, ?)",
+                        (mark, f"{learned}/{len(lines)}"))
+        self.logger.info(f"[Основа мира] прочитала {learned} из {len(lines)} фраз")
+        return learned
+
+    def _tree_triples(self, text: str) -> list:
+        """Тройки (кто, отношение, что) по синтаксическому дереву, без сохранения."""
+        try:
+            from speech import syntax
+            if not syntax.available():
+                return []
+            if getattr(self, "_reader", None) is None:
+                from speech.reader import Reader
+                morph = self._get_morph_safe()
+                if morph is None:
+                    return []
+                self._reader = Reader(morph)
+            return self._reader.read(text)
+        except Exception as e:
+            self.logger.error(f"[Синтаксис] {e}")
+            return []
+
+    def _read_by_tree(self, text: str, method: str, confidence: float = None, triples: list = None) -> list:
+        """Факты из предложения по синтаксическому дереву. Возвращает сохранённые факты."""
+        if triples is None:
+            triples = self._tree_triples(text)
+        saved = []
+        for s, rel, o in triples:
+            if self._is_valid_fact(s, o):
+                fact = self._learn_fact(s, rel, o, method=method, confidence=confidence)
+                if fact:
+                    saved.append(fact)
+        return saved
 
     _RELATION_RU = {
         "IS_A": "— это", "HAS_DEFINITION": "— это", "HAS_PROPERTY": "имеет",
@@ -826,6 +913,22 @@ class EchoCore:
                         return "[НАПОМИНАНИЕ] " + reminder["description"]
                 except Exception as e:
                     self.logger.error(f"[Время] не удалось выдать напоминание: {e}")
+        # A proactive question must not interrupt a dialogue expectation or
+        # immediately follow the user's last turn. The pulse is consumed here,
+        # so a stale question cannot jump in after the answer has arrived.
+        understanding = getattr(self, "understanding", None)
+        if understanding is not None and getattr(understanding, "pending", None):
+            return ""
+        controller = getattr(self, "dialogue_controller", None)
+        if controller is not None:
+            try:
+                if controller.has_pending_expectation():
+                    return ""
+            except Exception:
+                pass
+        last_user_activity = getattr(self, "_last_user_activity_at", 0.0)
+        if last_user_activity and time.monotonic() - last_user_activity < 90.0:
+            return ""
         # Сначала Эхо может вынести в разговор собственный вопрос о повторяющемся выборе, найденном при анализе её истории.
         if not getattr(self, "_teaching_by_ai", False):
             model = getattr(self, "self_model", None)
@@ -1110,12 +1213,19 @@ class EchoCore:
         # Стабильный ID на весь входящий ход: если один обработчик вызовется повторно, событие не будет записано второй раз.
         self._current_turn_id = str(turn_id or uuid.uuid4().hex)
         self._current_user_text = str(user_text or "").strip()
+        self._last_user_activity_at = time.monotonic()
         self._last_episode_id = None
         # Снимок нужен, чтобы post() отличал факт текущего хода от _last_statement, оставшегося после предыдущего…
         self._turn_last_statement_before = self._last_statement
         mind = getattr(self, "mind", None)
         if mind is None or self._teaching_by_ai:
             response = self._understand_and_respond(user_text)
+            u = getattr(self, "understanding", None)
+            if u is not None:
+                try:
+                    u.meanings.flush()             # определения → смысл (после ответа)
+                except Exception as e:
+                    self.logger.error(f"[Значения] {e}")
             episode_id = getattr(self, "_last_episode_id", None)
             if episode_id is not None:
                 try:
@@ -1129,6 +1239,12 @@ class EchoCore:
         # Ответ на вопрос Эхо о незнакомом слове должен попасть в PendingTeach.
         if self.dialogue_controller.pending_teach.is_active():
             response = self._understand_and_respond(user_text)
+            u = getattr(self, "understanding", None)
+            if u is not None:
+                try:
+                    u.meanings.flush()             # определения → смысл (после ответа)
+                except Exception as e:
+                    self.logger.error(f"[Значения] {e}")
             episode_id = getattr(self, "_last_episode_id", None)
             if episode_id is not None:
                 try:
@@ -1177,6 +1293,14 @@ class EchoCore:
             response = self._understand_and_respond(
                 user_text, unknown_word=unknown_word, defer_post=True
             )
+        u = getattr(self, "understanding", None)
+        if u is not None:
+            try:
+                notes = u.meanings.flush()         # определения → смысл (после ответа)
+                if notes and response:
+                    response = response.rstrip() + " " + " ".join(notes)
+            except Exception as e:
+                self.logger.error(f"[Значения] {e}")
         # Mind.finish очищает ссылку на последний эпизод, поэтому сохраняю её
         # до завершения раздумья и связываю с реально выданной формулировкой.
         episode_id = getattr(self, "_last_episode_id", None)
@@ -1230,6 +1354,80 @@ class EchoCore:
         if unknown_word is None:
             unknown_word = self._find_unknown_word(user_text)
         self._current_user_text = user_text.strip()
+        # ── Повседневные и прикладные речевые модули ядра ──
+        # Законы природы, быт (время, чувства, своё тело, умения), сказки и цвета,
+        # положение вещей в мире, счёт. Отвечают строго символьным путём (без LLM)
+        # и, если ответили, завершают ход до общего семантического разбора.
+        calc = None
+        try:
+            if getattr(self, "physics", None) is None:
+                from speech.physics import Physics
+                self.physics = Physics(self.db)
+            calc = self.physics.answer(user_text) if self.physics.looks_like(user_text) else None
+            if not calc:
+                calc = self.physics.learn_body(user_text)
+        except Exception as e:
+            self.logger.error(f"[Законы] {e}")
+            calc = None
+        daily = None
+        if not calc:
+            try:
+                if getattr(self, "everyday", None) is None:
+                    from speech.everyday import Everyday
+                    self.everyday = Everyday(self._get_morph_safe())
+                    if u is not None:
+                        self.everyday.who_can = lambda v: u._in(v, "CAN_DO")
+                daily = self.everyday.answer(user_text)
+                if not daily and u is not None:
+                    if getattr(self, "story", None) is None:
+                        from speech.story import Story
+                        self.story = Story(u, self._get_morph_safe())
+                    daily = self.story.answer(user_text)
+                if not daily:
+                    self.everyday.notice_event(user_text)
+            except Exception as e:
+                self.logger.error(f"[Повседневное] {e}")
+                daily = None
+        placed = None
+        if not calc and not daily:
+            try:
+                if getattr(self, "world_state", None) is None:
+                    from memory.world_state import WorldState
+                    self.world_state = WorldState(self._get_morph_safe())
+                placed = self.world_state.answer(user_text) or self.world_state.listen(user_text)
+            except Exception as e:
+                self.logger.error(f"[Мир сейчас] {e}")
+                placed = None
+        counted = None
+        if not calc and not daily and not placed:
+            try:
+                if getattr(self, "counting", None) is None:
+                    from speech.counting import Counting
+                    self.counting = Counting(self._get_morph_safe())
+                who = str(getattr(u, "user_name", "") or "").strip() or "собеседник"
+                counted = self.counting.answer(user_text, who) or self.counting.listen(user_text, who)
+            except Exception as e:
+                self.logger.error(f"[Счёт] {e}")
+                counted = None
+        if calc:
+            self._note("laws")
+            module_response = "[ЗАКОНЫ] " + calc
+        elif daily:
+            self._note("everyday")
+            module_response = "[ПОНИМАНИЕ] " + daily
+        elif placed:
+            self._note("world_state")
+            module_response = "[МИР] " + placed
+        elif counted:
+            self._note("counting")
+            module_response = "[СЧЁТ] " + counted
+        else:
+            module_response = None
+        if module_response is not None:
+            self._remember_episode(user_text, module_response, {"importance": 0.6}, "EVERYDAY")
+            if not defer_post:
+                self._safe_post(user_text, module_response)
+            return module_response
         pending_before = getattr(u, "pending", None)
         text = u.resolve(user_text)
         try:
@@ -1242,7 +1440,10 @@ class EchoCore:
             self.logger.error(f"[Понимание] {e}", exc_info=True)
             reply, rest = None, None
         if reply and not rest:
-            if unknown_word:
+            # A reply consumed by an open dialogue question is already being
+            # interpreted in that context. Do not tack on a vocabulary prompt
+            # for an incidental word from the answer (for example «весь день»).
+            if unknown_word and not pending_before:
                 reply = self._append_unknown_word_question(user_text, reply, unknown_word)
             # Обычный ответ Understanding также должен попасть в автобиографию, а не только в эпизодическую память.
             self._remember_episode(user_text, reply, {"importance": 0.6}, "UNDERSTANDING")
@@ -1450,15 +1651,30 @@ class EchoCore:
         # Режим обучения от ИИ — ПАКЕТНОЕ извлечение фактов
         # ═════════════════════════════════════════════════════════
         if self._teaching_by_ai:
+            # кто учит: ИИ-учитель (по умолчанию) или основа мира при рождении (method="innate")
+            teach_conf = AI_TEACH_CONFIDENCE if self._teach_method == "ai_teacher" else 0.9
             causal = False
             if getattr(self, "understanding", None) is not None and re.search(
                     r"\b(от|из-за|при|потому что|если|когда|вызыва\w+|приводит|приводят|да[ёе]т|дают|помога\w+)\b",
                     user_text.lower()):
                 try:
-                    causal = self.understanding.learn_causal(user_text, method="ai_teacher")
+                    causal = self.understanding.learn_causal(user_text, method=self._teach_method)
                 except Exception as e:
                     self.logger.error(f"[Понимание] причина от учителя: {e}")
             if causal:
+                return "ok"
+            u = getattr(self, "understanding", None)
+            if u is not None:          # значения слов от учителя: «огромный значит очень большой»
+                u.meanings.method = self._teach_method
+                try:
+                    if u.meanings.learn_statement(user_text):
+                        return "ok"
+                except Exception as e:
+                    self.logger.error(f"[Значения] от учителя: {e}")
+                finally:
+                    u.meanings.method = "statement"
+            # Чтение по синтаксическому дереву (speech/reader.py) — общий механизм; шаблоны — запасной путь
+            if self._read_by_tree(user_text, method=self._teach_method, confidence=teach_conf):
                 return "ok"
             facts = self.knowledge_extractor.extract_all(user_text)
             if facts:
@@ -1471,7 +1687,7 @@ class EchoCore:
                         }
                         # Тот же путь, что и обучение от человека (нормальные формы, журнал), но с пониженным доверием и пометкой…
                         self._learn_fact(fact["subject"], fact["relation"], fact["object"],
-                                         method="ai_teacher", confidence=AI_TEACH_CONFIDENCE)
+                                         method=self._teach_method, confidence=teach_conf)
             return "ok" if facts else ""
 
         active_goals = self.goals_v2.get_active_goals()
@@ -1545,13 +1761,22 @@ class EchoCore:
                 if fact:
                     saved.append(fact)
             if saved:
+                negatives = [f for f in saved if f["relation"].startswith("NOT_")]
                 positives = [f for f in saved if not f["relation"].startswith("NOT_")]
+                parts = []
                 if positives:
                     self._last_statement = dict(positives[0])
+                    parts.append("Я запомнила: " + "; ".join(
+                        self._fact_to_text(f) for f in positives) + ".")
+                for f in negatives:
+                    parts.append(f"Поняла и запомнила: {self._fact_to_text(f)}.")
+                response = "[DUL] " + " ".join(parts)
                 self._note(
                     "learning",
                     detail=f"Извлечено и сохранено утверждений: {len(saved)}",
                 )
+                self._remember_episode(user_text, response, frame, "TEACHING")
+                return response
 
         identity_markers = ["зовут", "имя", "кто ты", "ты кто", "твоё имя", "твое имя",
                             "как тебя", "ты кто такая", "кто ты такой", "представься", "назови себя"]
@@ -1652,6 +1877,7 @@ class EchoCore:
             if "knowledge_base" in sources or "causal_graph" in sources:
                 search_result = self._semantic_search(user_text)
 
+        frame_is_empty = not (frame and (frame.get("action") or (frame.get("actor") and frame.get("object"))))
         if (frame_is_empty and not self.is_greeting(user_text) and not search_result
                 and not getattr(self, "_defer_unknown_word_prompt", False)):
             unknown = self._find_unknown_word(user_text)
@@ -2117,10 +2343,31 @@ class EchoCore:
         understanding = getattr(self, "understanding", None)
         if understanding is not None:
             try:
-                if understanding.means(user_text.strip().lower()) == "вопрос о делах":
+                if understanding.means(user_text.strip().rstrip("?.!,;: ").lower()) == "вопрос о делах":
                     return None
             except Exception:
                 pass
+        # «Что нового?» — светский вопрос, а не повод спрашивать значение слова «новый».
+        if re.match(r"^\s*(?:а\s+)?что\s+(?:у\s+тебя\s+)?нового\b", user_text.strip().lower()):
+            return None
+        # «Что тебя интересует?», «Какой вопрос тебя интересует?» — светские вопросы
+        # о самой Эхо, а не повод спрашивать значение слова «интересовать»/«вопрос».
+        if understanding is not None and understanding.curious_question(user_text):
+            return None
+        # Не просим объяснить отдельное слово, когда уже поняли обычный вопрос
+        # или просьбу. Для прямого вопроса о значении слова этот путь остаётся.
+        try:
+            frame = understanding.sem.parser.parse(user_text) if understanding is not None else None
+            direct_word_question = bool(re.search(
+                r"\b(?:что\s+(?:такое|значит|означает)|кто\s+такой)\b",
+                user_text.lower(),
+            ))
+            if frame is not None and frame.act == "command":
+                return None
+            if frame is not None and frame.act == "question" and not direct_word_question:
+                return None
+        except Exception:
+            pass
         skill_name, _ = self.skills.parse_command(user_text)
         if skill_name:
             return None
@@ -2130,11 +2377,21 @@ class EchoCore:
             str(getattr(understanding, "user_name", "") or "").lower(),
         }
         words = re.findall(r"[А-Яа-яЁёA-Za-z-]+", user_text)
+        # A guessed or freshly confirmed speaker name is a dialogue reference,
+        # not an unknown vocabulary item to append to the response.
+        persons = getattr(self, "persons", None)
+        if persons is None and understanding is not None:
+            persons = getattr(understanding, "persons", None)
         content_words = self.pos_tagger.get_content_words(words)
         for word in content_words:
             clean = word.strip(".,!?():;\"'-").lower()
             if clean in names:
                 continue
+            try:
+                if persons is not None and persons.find(clean):
+                    continue
+            except Exception:
+                pass
             lemma = self._lemmatize_word(clean)
             key = normalize(lemma)
             if len(key) < 3 or clean in STOP_WORDS or key in STOP_WORDS:

@@ -22,6 +22,8 @@ from typing import Dict, List, Optional, Tuple
 
 from echo_core.causal_graph import normalize
 
+# отношения, которые вопрос «да/нет» берёт из синтаксического дерева (у старого разбора их нет)
+TREE_RELATIONS = {"PART_OF", "SIMILAR_TO", "USED_FOR", "HAS", "CAN_BE", "LOCATED_IN"}
 QUESTION_WORDS = {"что", "кто", "как", "где", "когда", "почему", "зачем", "какой", "какая",
                   "какое", "какие", "сколько", "откуда", "куда", "чем", "чему", "кого", "чей"}
 
@@ -276,6 +278,11 @@ class MemoryAwareness:
             if action:
                 return subj, "CAN_DO", action
         t = re.sub(r"\s+ли\b", "", t, flags=re.IGNORECASE)
+        # по синтаксическому дереву — то же чтение, что и для утверждений (speech/reader.py):
+        # «Крыло часть тела?», «У кошки есть хвост?», «Рыба живёт в воде?»
+        tree = self._read_question(t)
+        if tree and tree[1].replace("NOT_", "") in TREE_RELATIONS:
+            return tree
         facts = self.core.knowledge_extractor.extract_all(t)
         if facts:
             f = facts[0]
@@ -290,6 +297,22 @@ class MemoryAwareness:
                 and all(any(p.tag.POS in ("ADJF", "PRTF") and p.tag.case == "nomn" for p in morph.parse(w)) for w in ws[1:-1]):
             return ws[0], "IS_A", " ".join(w.lower() for w in ws[1:])
         return None
+
+    def _read_question(self, t: str) -> Optional[Tuple[str, str, str]]:
+        try:
+            from speech import syntax
+            if not syntax.available():
+                return None
+            if getattr(self.core, "_reader", None) is None:
+                from speech.reader import Reader
+                morph = self.core._get_morph_safe()
+                if morph is None:
+                    return None
+                self.core._reader = Reader(morph)
+            triples = self.core._reader.read(t.strip() + ".")
+        except Exception:
+            return None
+        return triples[0] if triples else None
 
     def _form(self, word: str, *grammemes: str) -> str:
         """Склоняет однословное понятие: _form("кит", "accs") → «кита»."""
@@ -369,6 +392,13 @@ class MemoryAwareness:
             core = self._say(subj, relation, obj_n, verdict)
             return ("Да" if not verdict else "Нет") + f": {core}." + (" Я вывела это сама." if inferred else "")
         if verdict is None:
+            # Вывод по значению слова: «Слон большой?» при «слон огромный» → да;
+            # «Лёд горячий?» при «лёд холодный» → нет (speech/meanings.py).
+            u = getattr(self.core, "understanding", None)
+            if u is not None and getattr(u, "meanings", None) is not None:
+                m = u.meanings.judge_by_meaning(subj, relation, obj_n)
+                if m is not None:
+                    return m
             if not self.facts(subj):
                 return f"Не знаю — про {self._form(subj, 'accs')} я пока ничего не знаю. Расскажешь?"
             return f"Не знаю. Про {self._form(subj, 'accs')} мне такого не рассказывали. Расскажешь?"

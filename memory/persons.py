@@ -17,6 +17,7 @@ from typing import Dict, List, Optional
 from echo_core.causal_graph import normalize
 
 GENERIC = "собеседник"
+RECOGNIZE_WINDOW = 30 * 60
 
 
 def node_for(name: Optional[str]) -> str:
@@ -35,6 +36,50 @@ class Persons:
         self._repair_current_person()
         self._session_started = False
         self._previous_last_seen = None
+        self.session_start = time.time()
+        self.guess: Optional[str] = None
+        self._start_session()
+
+    def _last_person(self) -> Optional[str]:
+        row = self.db.fetchone("SELECT value FROM persistent_state WHERE key='last_person'")
+        node = row[0] if row and row[0] else None
+        if node and self.name_of(node):
+            return node
+        row = self.db.fetchone(
+            "SELECT node FROM persons WHERE name IS NOT NULL AND TRIM(name) != '' "
+            "ORDER BY last_seen DESC LIMIT 1"
+        )
+        return row[0] if row else None
+
+    def _start_session(self):
+        """Use a recently seen name directly; after a long pause, ask to confirm it."""
+        current = self.current
+        named = current if current != GENERIC and self.name_of(current) else self._last_person()
+        if not named:
+            return
+        last_seen = self.info(named).get("last_seen") or 0
+        if time.time() - float(last_seen) < RECOGNIZE_WINDOW:
+            if current != named:
+                self._set_current(named)
+            return
+        self.guess = named
+        self._ensure(GENERIC, None)
+        self._set_current(GENERIC)
+        self.db.execute(
+            "INSERT OR REPLACE INTO persistent_state (key, value) VALUES ('last_person', ?)",
+            (named,),
+        )
+
+    @property
+    def guess_name(self) -> Optional[str]:
+        return self.name_of(self.guess) if self.guess else None
+
+    def confirm_guess(self) -> Optional[str]:
+        node, self.guess = self.guess, None
+        if not node:
+            return None
+        self.switch_to(node)
+        return self.name_of(node)
 
     # ─── перенос старого «собеседника» в личную карточку ───
     def _migrate(self):
@@ -150,6 +195,7 @@ class Persons:
         name = self.name_of(node)
         if name:   # старое ядро тоже знает имя текущего собеседника («Как меня зовут?»)
             self.db.execute("INSERT OR REPLACE INTO persistent_state (key, value) VALUES ('user_name', ?)", (name,))
+            self.db.execute("INSERT OR REPLACE INTO persistent_state (key, value) VALUES ('last_person', ?)", (node,))
         else:
             self.db.execute("DELETE FROM persistent_state WHERE key='user_name'")
 
@@ -206,6 +252,7 @@ class Persons:
         if kind != "человек":
             self.db.execute("UPDATE persons SET kind=? WHERE node=?", (kind, node))
         prev = self.current
+        self.guess = None
         self._set_current(node)
         self._session_started = False
         self.touch()
@@ -213,6 +260,7 @@ class Persons:
 
     def switch_to(self, node: str):
         prev = self.current
+        self.guess = None
         self._set_current(node)
         self._session_started = False
         last = self.info(node).get("last_seen")
@@ -222,6 +270,7 @@ class Persons:
     def rename_current(self, name: str):
         """«Я ошиблась в имени» — тот же человек, другое имя."""
         old = self.current
+        self.guess = None
         new = node_for(name)
         if old == new:
             return

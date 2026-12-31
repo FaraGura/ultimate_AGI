@@ -15,6 +15,7 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from echo_core.causal_graph import normalize
+from mind.actions import MECHANISMS
 
 # Надёжность источника — не запрет на несогласие и не гарантия истинности.
 # Сведения собеседника получают высокий исходный вес, но остаются

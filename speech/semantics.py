@@ -16,6 +16,7 @@ Semantics — механика понимания: разбор → смысл �
      (причина неприятного состояния), ответить взаимностью (спросить то же самое у собеседника),
      помочь тем, что знаю (что помогает от этого состояния).
 """
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -524,12 +525,10 @@ class Semantics:
                 out.append(Prop(subj, "STATE", concept, neg=neg, time=f.time, word=f.pred_word,
                                 extra={"context": f.adj.get("place") or f.adj.get("cause")}))
                 return out
-            # Настоящее время описывает выполняющийся процесс, а не способность.
-            # Способность выражается отдельными конструкциями («умеет», «может»).
-            if f.tense == "pres":
-                out.append(Prop(subj, "PROCESS", f.pred, neg=neg,
-                                extra={"frame": f, "object": f.obj.lemma if f.obj is not None and f.obj.kind == "thing" else None}))
-                return out
+            # Настоящее время глагола выражает общую способность/привычку
+            # («птицы летают», «пингвин не летает») и должно идти в тот же
+            # путь знания, что и «умеет/может»: иначе вывод по категориям
+            # («страус — это птица, значит летает») и отрицание теряются.
             cause = f.adj.get("cause")
             if cause is not None and cause.kind == "thing":
                 out.append(Prop(cause.lemma, "CAUSES", self.u.event_key(f"{f.subj.lemma if f.subj else ''} {f.pred}")))
@@ -557,6 +556,22 @@ class Semantics:
         props = self.props(f)
         if not props:
             return None
+        # A place attached to a temporary state («устал на работе») is part
+        # of that episode's context, not a standalone claim that the person
+        # is located there. The STATE proposition keeps this context in its
+        # extra fields and Understanding stores it with the reported state.
+        state_contexts = {
+            context.lemma
+            for prop in props
+            if prop.rel == "STATE"
+            and (context := prop.extra.get("context")) is not None
+            and getattr(context, "lemma", None)
+        }
+        if state_contexts:
+            props = [
+                prop for prop in props
+                if not (prop.rel == "LOCATED_IN" and prop.o in state_contexts)
+            ]
         said, handled = [], False
         for p in props:
             r = self._store(p, text)
@@ -587,11 +602,24 @@ class Semantics:
             u.affect.feel(+0.04, "я узнала новую причину")
             return f"Поняла причину: {u._say_cause(p.s, p.o)}."
         rel = ("NOT_" + p.rel) if p.neg and not p.rel.startswith("NOT_") else p.rel
-        # Структурно разобранная пропозиция — уже кандидат на знание, даже
-        # если её субъект не человек. Раньше IS_A/CAN_DO/LOCATED_IN/NEAR
-        # отбрасывались здесь и полностью зависели от отдельного извлекателя
-        # фактов, который не покрывал обычные определения и эллиптические фразы.
-        # Передаём все отношения через единый путь записи с источником и доверием.
+        # Общие знания о мире (определения, признаки, умения, места) — зона ядра:
+        # только оно пишет их с источником и доверием и подтверждает усвоение
+        # репликой «[DUL] Я запомнила: …». Разобранное ядром утверждение поэтому
+        # не дублируем у себя: иначе ядро увидит уже готовый факт, и подтверждение
+        # усвоения подменится ответом «Я знаю, что …». Сама записываю лишь «голый»
+        # признак («бритва острая»), который извлекатель ядра не разбирает.
+        if not self.is_person(p.s) and p.rel in ("IS_A", "HAS_PROPERTY", "CAN_DO", "LOCATED_IN"):
+            # Признак («бритва острая») ядро как отдельный факт не разбирает —
+            # запоминаю и подтверждаю сама. Определения («X это Y»), умения
+            # («X умеет делать») и места пишет и подтверждает ядро своей репликой.
+            if p.rel == "HAS_PROPERTY" or p.extra.get("bare"):
+                self.core._current_user_text = text
+                fact = self.core._learn_fact(p.s, rel, p.o, method="statement")
+                if fact:
+                    self.core._note("learning")
+                    return "Я запомнила: " + self.core._fact_to_text(fact) + "."
+            return None
+        # Остальные отношения идут единым путём записи с источником и доверием.
         fact = u._learn(p.s, rel, p.o, text=text)
         self.core._last_statement = None if self.is_person(p.s) else (dict(fact) if fact else None)
         if not fact:
@@ -821,8 +849,9 @@ class Semantics:
     def say(self, p: Prop) -> str:
         """Утверждение → фраза с правильным лицом. Никаких заготовок под ситуацию."""
         r, u = self.r, self.u
-        neg = p.rel.startswith("NOT_")
-        base = p.rel[4:] if neg else p.rel
+        prefixed_neg = p.rel.startswith("NOT_")
+        neg = p.neg or prefixed_neg
+        base = p.rel[4:] if prefixed_neg else p.rel
         who = self.subject_word(p.s)
         person, number = self._person_of(p.s)
         items = p.extra.get("list") or ([p.o] if p.o else [])
@@ -836,6 +865,12 @@ class Semantics:
             return f"{prep} {'нет' if neg else 'есть'} {r.join(items)}"
         if base == "CAN_DO":
             return f"{who} {'не ' if neg else ''}{r.verb('мочь', person, number)} {r.join(items)}"
+        if base == "PROCESS":
+            # Настоящее действие/процесс: «пингвин летает», «пингвин не летает».
+            # Отношение хранит глагол-сказуемое в o, а объект — в extra["object"].
+            obj = p.extra.get("object") or ""
+            tail = f" {r.noun(obj, 'accs')}" if obj else ""
+            return f"{who} {'не ' if neg else ''}{r.verb(p.o, person, number)}{tail}"
         if base == "IS_A":
             return f"{who} — {'не ' if neg else ''}{r.join(items)}"
         if base == "HAS_PROPERTY":

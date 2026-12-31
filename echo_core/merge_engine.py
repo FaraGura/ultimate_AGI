@@ -8,7 +8,7 @@ Merge Engine v1.0 — детерминированное слияние граф
 import json
 import hashlib
 from typing import List, Dict, Any, Optional
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass

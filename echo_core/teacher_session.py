@@ -305,13 +305,25 @@ class TeacherSession:
             if self.stop_event.is_set():
                 break
             self._turn("Учитель", q, "exam")
-            answer = self.core.awareness.answer_yes_no(q) or "Не знаю."
+            answer = self._exam_answer(q)
             self._echo_says(answer)
             said = "да" if answer.lower().startswith("да") else "нет" if answer.lower().startswith("нет") else "?"
             ok = said == expected
             right += ok
             self._turn("Система", ("✓ верно" if ok else f"✗ ожидалось «{expected}»"), "grade")
         return right / max(1, min(len(questions), 4))
+
+    def _exam_answer(self, q: str) -> str:
+        """Ответ на вопрос экзамена: сначала значения слов («X и Y — синонимы?»), затем вывод по памяти."""
+        u = getattr(self.core, "understanding", None)
+        if u is not None:
+            try:
+                r = u.meanings.yes_no(q)
+                if r:
+                    return r
+            except Exception:
+                pass
+        return self.core.awareness.answer_yes_no(q) or "Не знаю."
 
     # ─── Урок ────────────────────────────────────────────────────
     def lesson(self, wanted: Optional[str] = None) -> Optional[float]:

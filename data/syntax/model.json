@@ -1,0 +1,329 @@
+{
+ "source": "slovnet_syntax_news_v1 + navec_news_v1_1B_250K_300d_100q (Natasha, MIT)",
+ "words": 250002,
+ "qdim": 100,
+ "centroids": 256,
+ "chunk": 3,
+ "layers": 3,
+ "padding": [
+  1,
+  1,
+  1
+ ],
+ "shapes": [
+  "<pad>",
+  "RU_X",
+  "RU_x",
+  "RU_XX",
+  "RU_xx",
+  "RU_Xx",
+  "RU_Xx-Xx",
+  "RU_OTHER",
+  "EN_X",
+  "EN_x",
+  "EN_XX",
+  "EN_xx",
+  "EN_Xx",
+  "EN_Xx-Xx",
+  "EN_OTHER",
+  "PUNCT_!",
+  "PUNCT_#",
+  "PUNCT_$",
+  "PUNCT_%",
+  "PUNCT_&",
+  "PUNCT_(",
+  "PUNCT_)",
+  "PUNCT_[",
+  "PUNCT_]",
+  "PUNCT_\\",
+  "PUNCT_/",
+  "PUNCT_*",
+  "PUNCT_+",
+  "PUNCT_,",
+  "PUNCT_.",
+  "PUNCT_:",
+  "PUNCT_;",
+  "PUNCT_<",
+  "PUNCT_=",
+  "PUNCT_>",
+  "PUNCT_?",
+  "PUNCT_@",
+  "PUNCT_^",
+  "PUNCT__",
+  "PUNCT_{",
+  "PUNCT_|",
+  "PUNCT_}",
+  "PUNCT_~",
+  "PUNCT_-",
+  "PUNCT_‐",
+  "PUNCT_−",
+  "PUNCT_‒",
+  "PUNCT_⁃",
+  "PUNCT_–",
+  "PUNCT_—",
+  "PUNCT_―",
+  "PUNCT_`",
+  "PUNCT_\"",
+  "PUNCT_'",
+  "PUNCT_«",
+  "PUNCT_»",
+  "PUNCT_„",
+  "PUNCT_“",
+  "PUNCT_ʼ",
+  "PUNCT_ʻ",
+  "PUNCT_”",
+  "PUNCT_№",
+  "PUNCT_…",
+  "PUNCT_OTHER",
+  "NUM",
+  "OTHER"
+ ],
+ "rels": [
+  "<pad>",
+  "acl",
+  "acl:relcl",
+  "advcl",
+  "advmod",
+  "amod",
+  "appos",
+  "aux",
+  "aux:pass",
+  "case",
+  "cc",
+  "ccomp",
+  "compound",
+  "conj",
+  "cop",
+  "csubj",
+  "csubj:pass",
+  "dep",
+  "det",
+  "discourse",
+  "dislocated",
+  "expl",
+  "fixed",
+  "flat",
+  "flat:foreign",
+  "flat:name",
+  "goeswith",
+  "iobj",
+  "list",
+  "mark",
+  "nmod",
+  "nsubj",
+  "nsubj:pass",
+  "nummod",
+  "nummod:entity",
+  "nummod:gov",
+  "obj",
+  "obl",
+  "obl:agent",
+  "orphan",
+  "parataxis",
+  "punct",
+  "root",
+  "vocative",
+  "xcomp"
+ ],
+ "arrays": {
+  "shape_emb": {
+   "shape": [
+    66,
+    30
+   ],
+   "offset": 0
+  },
+  "conv0.w": {
+   "shape": [
+    256,
+    3,
+    330
+   ],
+   "offset": 1980
+  },
+  "conv0.b": {
+   "shape": [
+    256
+   ],
+   "offset": 255420
+  },
+  "norm0.weight": {
+   "shape": [
+    256
+   ],
+   "offset": 255676
+  },
+  "norm0.bias": {
+   "shape": [
+    256
+   ],
+   "offset": 255932
+  },
+  "norm0.mean": {
+   "shape": [
+    256
+   ],
+   "offset": 256188
+  },
+  "norm0.std": {
+   "shape": [
+    256
+   ],
+   "offset": 256444
+  },
+  "conv1.w": {
+   "shape": [
+    128,
+    3,
+    256
+   ],
+   "offset": 256700
+  },
+  "conv1.b": {
+   "shape": [
+    128
+   ],
+   "offset": 355004
+  },
+  "norm1.weight": {
+   "shape": [
+    128
+   ],
+   "offset": 355132
+  },
+  "norm1.bias": {
+   "shape": [
+    128
+   ],
+   "offset": 355260
+  },
+  "norm1.mean": {
+   "shape": [
+    128
+   ],
+   "offset": 355388
+  },
+  "norm1.std": {
+   "shape": [
+    128
+   ],
+   "offset": 355516
+  },
+  "conv2.w": {
+   "shape": [
+    64,
+    3,
+    128
+   ],
+   "offset": 355644
+  },
+  "conv2.b": {
+   "shape": [
+    64
+   ],
+   "offset": 380220
+  },
+  "norm2.weight": {
+   "shape": [
+    64
+   ],
+   "offset": 380284
+  },
+  "norm2.bias": {
+   "shape": [
+    64
+   ],
+   "offset": 380348
+  },
+  "norm2.mean": {
+   "shape": [
+    64
+   ],
+   "offset": 380412
+  },
+  "norm2.std": {
+   "shape": [
+    64
+   ],
+   "offset": 380476
+  },
+  "head.head.w": {
+   "shape": [
+    32,
+    64
+   ],
+   "offset": 380540
+  },
+  "head.head.b": {
+   "shape": [
+    32
+   ],
+   "offset": 382588
+  },
+  "head.tail.w": {
+   "shape": [
+    32,
+    64
+   ],
+   "offset": 382620
+  },
+  "head.tail.b": {
+   "shape": [
+    32
+   ],
+   "offset": 384668
+  },
+  "head.root": {
+   "shape": [
+    64
+   ],
+   "offset": 384700
+  },
+  "head.kernel": {
+   "shape": [
+    32,
+    32
+   ],
+   "offset": 384764
+  },
+  "rel.head.w": {
+   "shape": [
+    32,
+    64
+   ],
+   "offset": 385788
+  },
+  "rel.head.b": {
+   "shape": [
+    32
+   ],
+   "offset": 387836
+  },
+  "rel.tail.w": {
+   "shape": [
+    32,
+    64
+   ],
+   "offset": 387868
+  },
+  "rel.tail.b": {
+   "shape": [
+    32
+   ],
+   "offset": 389916
+  },
+  "rel.root": {
+   "shape": [
+    64
+   ],
+   "offset": 389948
+  },
+  "rel.kernel": {
+   "shape": [
+    32,
+    1440
+   ],
+   "offset": 390012
+  }
+ }
+}

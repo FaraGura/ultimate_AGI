@@ -158,6 +158,8 @@ class Understanding:
         except Exception:
             self.wm = None
         self._initiative_done: set = set()
+        from speech.meanings import Meanings
+        self.meanings = Meanings(core)            # значения слов: определения, синонимы, противоположности
         self._current_turn_act = "UNKNOWN"
         self.db.execute(
             """CREATE TABLE IF NOT EXISTS epistemic_claims (
@@ -237,8 +239,37 @@ class Understanding:
 
     def _in(self, obj: str, rel: str) -> List[str]:
         return [r[0] for r in self.db.fetchall(
-            "SELECT subject FROM learning_journal WHERE object=? AND relation=? AND status='active' "
-            "ORDER BY created", (normalize(obj), rel))]
+            "SELECT j.subject FROM learning_journal AS j "
+            "LEFT JOIN causal_edges AS c "
+            "ON c.source_concept=j.subject AND c.target_concept=j.object "
+            "AND c.relation_type=j.relation "
+            "WHERE j.object=? AND j.relation=? AND j.status='active' "
+            "GROUP BY j.subject "
+            "HAVING MAX(CASE WHEN j.method='innate' THEN 1 ELSE 0 END)=1 "
+            "OR MAX(COALESCE(c.evidence_count, 1))>=2 "
+            "OR MAX(COALESCE(c.confidence, 0.0))>=0.85 "
+            "ORDER BY MAX(CASE WHEN j.method='innate' THEN 1 ELSE 0 END) DESC, "
+            "MAX(COALESCE(c.evidence_count, 1)) DESC, "
+            "MAX(COALESCE(c.confidence, 0.0)) DESC, j.subject LIMIT 3",
+            (normalize(obj), rel))]
+
+    # Светский вопрос о собственных интересах Эхо («что тебя интересует?»).
+    _CURIOUS_RE = re.compile(
+        r"^\s*(?:а\s+|ну\s+)?(?:"
+        r"что\s+тебя\s+интересует|"
+        r"что\s+тебе\s+интересно|"
+        r"чем\s+ты\s+интерес\w*|"
+        r"какой\s+вопрос\s+тебя\s+интересует|"
+        r"какой\s+у\s+тебя\s+(?:есть\s+)?вопрос|"
+        r"о\s+ч[её]м\s+ты\s+(?:хочешь\s+|хотела\s+бы\s+)?(?:спросить|подумать|думаешь)|"
+        r"что\s+ты\s+(?:хочешь|хотела\s+бы)\s+(?:знать|спросить|узнать)"
+        r")\b",
+        re.IGNORECASE,
+    )
+
+    def curious_question(self, text: str) -> bool:
+        """Светский вопрос о собственных интересах Эхо («что тебя интересует?»)."""
+        return bool(self._CURIOUS_RE.match((text or "").strip()))
 
     def means(self, phrase: str) -> Optional[str]:
         p = normalize(phrase)
@@ -740,8 +771,17 @@ class Understanding:
         # Тихий проход не отвечает пользователю и не должен терять утверждения
         # из-за ожидания отдельной реплики в основном диалоге.
         # Ожидающее подтверждение факта остаётся защитным барьером.
+        pending_kind = (self.pending or {}).get("kind")
+        # A registered Understanding expectation is the answer route for this
+        # turn. DialogueController may also have an open question for the same
+        # sentence; its generic guard must not block the more specific handler.
+        understanding_owns_answer = pending_kind in {
+            "state_reason", "state_recovery", "user_state", "valence",
+        }
         if core.review.pending or (
-            not learn_only and core.dialogue_controller.has_pending_expectation()
+            not learn_only
+            and core.dialogue_controller.has_pending_expectation()
+            and not understanding_owns_answer
         ):
             return None, None
         from echo_core.echo_core import FEEDBACK_POSITIVE, FEEDBACK_NEGATIVE
@@ -750,10 +790,56 @@ class Understanding:
                 return None, None
             if re.match(r"^\s*(а\s+)?(откуда|что ты (запомнила|не знаешь)|чего ты не знаешь)\b", low):
                 return None, None       # метапамять ядра
+            # Короткий вопрос о делах («как ты?», «как поживаешь?», «как жизнь?») —
+            # сразу рассказываем о своём состоянии, не уходя в разбор слова «как».
+            # Проверяем раньше ожиданий: иначе «как ты?» после «а у тебя как?»
+            # принимается за ответ собеседника о его состоянии.
+            if self.means(bare) == "вопрос о делах":
+                self.core._note("self_state")
+                return self._done(self._how_am_i()), None
+            # «Что нового?» — делимся тем, что узнали за последние часы.
+            if re.match(r"^(?:а\s+)?что\s+(?:у\s+тебя\s+)?нового\b", bare):
+                self.core._note("news")
+                return self._done(self._news_answer()), None
+            # «Какой вопрос тебя интересует?», «Что тебя интересует?» — светский
+            # вопрос о самой Эхо: делимся своей теперешней любознательностью.
+            if self.curious_question(bare):
+                self.core._note("self_curious")
+                return self._done(self._curiosity_answer()), None
+            # Ожидания (состояние собеседника, незнакомое чувство и т. п.) идут после
+            # светских вопросов: явный вопрос не должен «заполнять» старое ожидание.
+            pending_kind = (self.pending or {}).get("kind")
             answer = self._answer_pending(t)
             if answer:
                 self.core._note("pending_fill")
+                # Подтверждение личности не должно съедать следующую мысль
+                # из той же реплики: «Это я, Сёма. Как у тебя дела?».
+                if pending_kind == "confirm_person":
+                    sentences = [
+                        item.strip() for item in re.split(r"(?<=[.!?;])\s+", t)
+                        if item.strip()
+                    ]
+                    if len(sentences) > 1:
+                        remainder = self.handle(" ".join(sentences[1:]))[0]
+                        if remainder:
+                            remainder = re.sub(r"^\s*\[ПОНИМАНИЕ\]\s*", "", remainder)
+                            answer = answer.rstrip() + " " + remainder
                 return self._done(answer), None
+        # значения слов: «огромный значит очень большой», «что значит огромный?»,
+        # «объясни слово …», «пример со словом …», противоположности и синонимы.
+        # В тихом проходе (learn_only) отвечать нельзя, но утверждения-значения
+        # нужно усвоить, как и остальные утверждения — иначе при раннем ответе
+        # Mind новое слово теряется и обучение «проваливается».
+        try:
+            asks_word = "?" in t or re.match(
+                r"^\s*(придумай|составь|скажи|приведи|объясни|поясни)\b", low)
+            word = self.meanings.question(t) if (asks_word and not learn_only) \
+                else self.meanings.learn_statement(t)
+        except Exception as e:
+            self.core.logger.error(f"[Значения] {e}", exc_info=True)
+            word = None
+        if word and not learn_only:
+            return self._done(word), None
         if self.persons:
             self.persons.touch()
         self._turn_neg = set()
@@ -893,7 +979,12 @@ class Understanding:
         closing = self._close_identity()
         if closing:
             replies.append(closing)
-        if not parts and not replies and not leftovers:
+        # Если понимание не сформировало ни одной самостоятельной реплики,
+        # ход целиком передаётся ядру (символьный конвейер _respond): оно
+        # само подтвердит усвоение ([DUL]) или построит ответ по фактам.
+        # Пустая обёртка «[ПОНИМАНИЕ] » + остаток как отдельная реплика
+        # ломала это, склеивая ответ ядра с бессмысленным префиксом.
+        if not parts and not replies:
             return None, None
         # Пунктуация уже сохранена в тексте каждого предложения.
         # Повторно добавлять общий '?' нельзя: у многофразовой реплики он
@@ -914,7 +1005,11 @@ class Understanding:
         r = self._interpret_inner(f, text, learn_only=learn_only)
         if mind and f.act == "statement" and not learn_only:
             if r is not None:
-                r = mind.shape_learning_reply(f, text, r)
+                # Состояние человека — повод для сочувствия или уточнения,
+                # а не факт для нейтрального пересказа («А, значит, ты…»).
+                is_state_reply = any(prop.rel == "STATE" for prop in self.sem.props(f))
+                if not is_state_reply:
+                    r = mind.shape_learning_reply(f, text, r)
             else:
                 # Краткий ответ на собственный вопрос Эхо может не содержать
                 # самостоятельной пропозиции («хорошо», «не очень»). Если связь
@@ -1182,7 +1277,10 @@ class Understanding:
 
         # Конкретные события сохраняются в эпизодической памяти отдельно
         # от общих знаний. Мнения сюда не попадают: REFLECTION остановлен выше.
-        if (f.act == "statement" and act != "REFLECTION"
+        # Состояния человека («я устал», «мне грустно») идут через семантику
+        # STATE ниже. Не превращаем их раньше в нейтральное событие прошлого.
+        has_state = any(prop.rel == "STATE" for prop in self.sem.props(f))
+        if (f.act == "statement" and act != "REFLECTION" and not has_state
                 and not any(k in f.sub for k in ("condition", "purpose"))):
             event_reply = self._episode_statement(text)
             if event_reply is not None:
@@ -1198,31 +1296,8 @@ class Understanding:
         learned_reply = sem.learn(f, text)
         if learned_reply is not None:
             return learned_reply
-
-        # Отсутствие новой записи в памяти не означает отсутствие смысла.
-        # Если Frame содержит связное утверждение, даём обычный отклик на него,
-        # вместо передачи всей реплики в общий ответ «не поняла».
-        if f.act == "statement":
-            props = sem.props(f)
-            claims = [
-                sem.say(Prop(item.s, item.rel, item.o, neg=item.neg))
-                for item in props
-                if item.s and item.rel and item.o
-            ]
-            if claims:
-                content = "; ".join(claims)
-                return (
-                    f"Я уловила твою мысль: {content}. "
-                    "Продолжай, я учитываю это в разговоре."
-                )
-            subject = sem.node(f.subj) if f.subj is not None else None
-            if subject and (f.pred or f.xcomp):
-                action = f.pred or f.xcomp
-                return (
-                    f"Я поняла, что речь о {subject} и действии «{action}», "
-                    "но пока не восстановила связь между ними. "
-                    "Что именно ты хотел сказать?"
-                )
+        # Утверждение без собственной записи передаётся ядру: оно разберёт
+        # реплику и само подтвердит усвоение («[DUL] Я запомнила: …»).
         return None
 
     def _done(self, body: str) -> str:
@@ -1247,6 +1322,82 @@ class Understanding:
     def _answer_pending_inner(self, t: str, p: Dict) -> Optional[str]:
         low = t.lower().strip().rstrip(".!?")
         kind = p["kind"]
+        if kind in ("user_state", "valence", "state_reason", "state_recovery"):
+            # Явная новая просьба или вопрос меняет тему; не принимай его за
+            # ответ на прежнее «а у тебя как?» или на вопрос о чувстве.
+            try:
+                frame = self.sem.parser.parse(t)
+                if frame.act in ("question", "command"):
+                    return None
+            except Exception:
+                pass
+        # Социальный жест («ого», «привет», «спасибо») — самостоятельная реплика,
+        # а не ответ о состоянии: не даём зависшему ожиданию проглотить его.
+        if kind in ("user_state", "valence", "state_reason", "state_recovery") and self._social(low):
+            return None
+        if kind == "state_recovery":
+            # The question at the end of a state-reason reply opens a small
+            # follow-up expectation. Accept a natural yes/no plus explanation
+            # as one answer instead of letting each clause fall into fallback.
+            negative = re.match(
+                r"^(?:нет|не\s+могу|пока\s+нет|не\s+получится|вряд\s+ли)\b",
+                low,
+            )
+            affirmative = re.match(
+                r"^(?:да|ага|могу|получится|вполне|уже\s+могу)\b", low
+            )
+            if negative:
+                return "Поняла. Тогда, если получится, сделай хотя бы короткий перерыв."
+            if affirmative:
+                plan = re.search(
+                    r"\b(?:сейчас|потом|сначала|затем|планирую|хочу)\s+(.+)$",
+                    t,
+                    flags=re.IGNORECASE,
+                )
+                if plan:
+                    action = plan.group(1).strip(" .!?;:")
+                    if action:
+                        return (
+                            f"Хорошо, план «{action}» звучит разумно после такого дня. "
+                            "Надеюсь, отдых поможет тебе восстановиться."
+                        )
+                return "Хорошо. После такого дня отдых поможет тебе восстановиться."
+            return None
+        if kind == "state_reason":
+            # Keep the explanation attached to this person's reported state.
+            # It is one autobiographical explanation, not a general world rule.
+            reason = re.sub(
+                r"^\s*(?:(?:а\s+)?потому\s+что|так\s+как|из-за\s+того\s+что|оттого\s+что)\s*",
+                "", t, flags=re.IGNORECASE,
+            ).strip(" .!?;:")
+            if not reason:
+                return None
+            node = p.get("node") or self.user_node
+            row = self.db.fetchone(
+                "SELECT value FROM persistent_state WHERE key=?",
+                (f"user_state:{node}",),
+            )
+            if row:
+                try:
+                    state = json.loads(row[0])
+                except (TypeError, ValueError):
+                    state = {}
+                state["cause_text"] = reason
+                state["cause_ts"] = time.time()
+                self.db.execute(
+                    "INSERT OR REPLACE INTO persistent_state (key, value) VALUES (?, ?)",
+                    (f"user_state:{node}", json.dumps(state, ensure_ascii=False)),
+                )
+            self.affect.feel(+0.03, "собеседник объяснил причину своего состояния")
+            state_text = str(p.get("state_text") or p.get("word") or "твоё состояние")
+            reason = reason[:1].lower() + reason[1:]
+            self.core._last_statement = None
+            self.core._note("dialogue", detail="personal_state_explanation")
+            self.pending = {
+                "kind": "state_recovery", "state_text": state_text,
+                "ts": time.time(),
+            }
+            return f"Поняла: {state_text}, потому что {reason}. Ты уже можешь немного отдохнуть?"
         if kind == "knowledge_gap":
             # Ответ на собственный исследовательский вопрос: проверяю структуру
             # реплики относительно понятия, о котором спросила, а не ищу шаблон фразы.
@@ -1321,6 +1472,22 @@ class Understanding:
             words = re.findall(r"[A-Za-zА-Яа-яЁё]+", t)
             name = next((w for w in reversed(words) if w.lower() not in ("я", "меня", "зовут", "это", "мое", "моё", "имя")), None)
             return self._meet(name.capitalize()) if name else None
+        if kind == "confirm_person":            # «Это ты, Сёма?» → «да» / «нет, я Петя»
+            guess = self.persons.guess_name if self.persons else None
+            if not guess:
+                return None
+            said_name = any(
+                self.persons.find(word) == self.persons.guess
+                for word in WORD_RE.findall(t) if len(word) > 2
+            )
+            if (yes or said_name or bool(re.match(r"^(это\s+)?я\b", low))) and not no:
+                name = self.persons.confirm_guess()
+                return f"Я так и подумала! Рада тебя слышать, {name}." if name else None
+            if no:
+                self.persons.guess = None
+                self.pending = {"kind": "who_name", "ts": time.time()}
+                return f"Ой, обозналась. Значит, ты не {guess}. А как тебя зовут?"
+            return None
         if kind == "user_state":                # «А у тебя как?» → «нормально» / «я тоже устал»
             ignored = PRONOUNS_1 | PRONOUNS_2 | {
                 "у", "в", "во", "на", "и", "а", "но", "же", "ли", "это", "всё", "все",
@@ -1496,12 +1663,25 @@ class Understanding:
                 parts.append(f"От {self._form(concept, 'gent')} помогает {self._join(helpers)}.")
             if me_target:
                 parts.append(f"Почему {you}{(' ' + ctx) if ctx and ctx not in you else ''}?")
+                # The why-question is a real dialogue expectation. Otherwise
+                # the user's next explanation is processed as an unrelated claim.
+                self.pending = {
+                    "kind": "state_reason", "state": concept,
+                    "word": word or concept,
+                    "state_text": you + (f" {ctx}" if ctx and ctx not in you else ""),
+                    "node": node, "ts": time.time(),
+                }
                 if ctx:
                     self.set_topic(self._lemma(ctx.split()[-1]))
         elif v > 0:
             parts.append(f"Я рада, что {you}.")
             if me_target:
                 parts.append(f"Почему {you}?")
+                self.pending = {
+                    "kind": "state_reason", "state": concept,
+                    "word": word or concept, "state_text": you,
+                    "node": node, "ts": time.time(),
+                }
         else:
             parts.append(f"Поняла: {you}.")
         return " ".join(parts)
@@ -1618,7 +1798,7 @@ class Understanding:
     def _social(self, clause: str) -> Optional[str]:
         words = clause.lower().split()
         names = {self.self_name, self.display_name.lower(), (self.user_name or "").lower()}
-        while words and words[0] in ("а", "ну", "и", "ой", "эй"):
+        while words and words[0] in ("а", "ну", "и", "ой", "эй", "да"):
             words = words[1:]
         while words and words[-1] in names:
             words = words[:-1]
@@ -1654,6 +1834,10 @@ class Understanding:
         if gesture == "отвращение":
             return "Похоже, тебе это совсем не понравилось."
         if gesture == "приветствие":    # взаимность: ответить тем же жестом
+            guess = self.persons.guess_name if self.persons else None
+            if guess:
+                self.pending = {"kind": "confirm_person", "ts": time.time()}
+                return f"Это ты, {guess}?"
             greet = getattr(self, "means_phrase", None) or "привет"
             parts.append(f"{self._cap(greet)}{', ' + name if name else ''}!")
             since = self._since_last_talk()
@@ -1726,6 +1910,32 @@ class Understanding:
             parts.append("А у тебя как?")
             self.pending = {"kind": "user_state", "ts": time.time()}
         return " ".join(parts)
+
+    def _news_answer(self) -> str:
+        """«Что нового?» — делимся тем, что узнали за последние часы, и интересуемся собеседником."""
+        learned = self._learned_since(time.time() - 3 * 3600)
+        if learned:
+            parts = [f"За последние часы я узнала {learned} "
+                     f"{self.aw._plural(learned, 'новый факт', 'новых факта', 'новых фактов')}."]
+        else:
+            parts = ["Пока всё по-старому — я продолжаю учиться у тебя."]
+        parts.append("А у тебя что нового?")
+        return " ".join(parts)
+
+    def _curiosity_answer(self) -> str:
+        """«Какой вопрос тебя интересует?» — делимся своей теперешней любознательностью:
+        готовым вопросом из инициативы либо тем, что мне интересно в принципе."""
+        try:
+            ask = self.initiative()
+        except Exception:
+            ask = None
+        if ask:
+            return ask.split("]", 1)[1].strip() if ask.startswith("[") else ask
+        likes = self._out(self.self_name, "LIKES")
+        if likes:
+            return f"Мне интересно {self._join(likes[:2])}. А тебя что занимает?"
+        return ("Мне интересно узнавать новое — о вещах, людях и о том, как всё устроено. "
+                "А тебя что занимает?")
 
     def _about_self(self, _text: str = "") -> str:
         """Описание себя — из узла «эхо» в памяти и текущего состояния (без заготовок под вопрос)."""
@@ -1969,29 +2179,33 @@ class Understanding:
         if not key:
             return None
         paths = self._causal_paths_to(key)
+        found = self._causes_of(key)
+        if found:
+            # Сначала называем непосредственную причину простыми словами.
+            # Если память содержит длинную цепочку, показываем её следом,
+            # чтобы пояснить вывод, не пряча прямой ответ за метаописанием.
+            cause, eff = found[0]
+            self.set_topic(cause)
+            parts = [self._cap(self.render(eff)) + f" от {self._form(cause, 'gent')}."]
+            others = [c for c, _ in found[1:3]]
+            if others:
+                parts.append("А ещё от " + self._join([self._form(o, "gent") for o in others]) + ".")
+            if paths and len(paths[0][0]) > 2:
+                path, confidence = paths[0]
+                qualifier = "Предварительно" if confidence < 0.8 else "По связанным знаниям"
+                parts.append(f"{qualifier}: " + " → ".join(path) + ".")
+            return " ".join(parts)
         if paths:
-            # Не называем дальнюю причину непосредственной: показываем
-            # всю цепочку и учитываем надёжность её самого слабого звена.
             path, confidence = paths[0]
             self.set_topic(path[-2])
-            if confidence < 0.8:
-                prefix = f"Предварительно (уверенность {confidence:.2f}): "
-            else:
-                prefix = "По сохранённым знаниям: "
+            prefix = f"Предварительно (уверенность {confidence:.2f}): " if confidence < 0.8 else "По связанным знаниям: "
             if len(path) > 2:
-                chain = " → ".join(path)
-                return f"{prefix}причинная цепочка выглядит так: {chain}."
-            cause, effect = path[0], path[-1]
-            return f"{prefix}{self._cap(effect)} связано с {self._form(cause, 'gent')}."
-        found = self._causes_of(key)
-        if not found:
-            # объяснение через категорию: «почему кит дышит воздухом» → кит — млекопитающее…
-            schemas = getattr(self.core, "schemas", None)
-            by_state = schemas.explain_state(phrase) if schemas else None
-            return self._why_by_category(phrase) or by_state or self._ask_why(phrase, key)
-        cause, eff = found[0]
-        self.set_topic(cause)
-        return self._cap(self.render(eff)) + f" связано с {self._form(cause, 'gent')}."
+                return f"{prefix}" + " → ".join(path) + "."
+            return f"{prefix}{self._cap(path[-1])} связано с {self._form(path[0], 'gent')}."
+        # объяснение через категорию: «почему кит дышит воздухом» → кит — млекопитающее…
+        schemas = getattr(self.core, "schemas", None)
+        by_state = schemas.explain_state(phrase) if schemas else None
+        return self._why_by_category(phrase) or by_state or self._ask_why(phrase, key)
 
     def _why_about_me(self, phrase: str) -> Optional[str]:
         """«Почему тебе нравятся собаки?», «Почему тебе грустно?» — объяснить себя."""

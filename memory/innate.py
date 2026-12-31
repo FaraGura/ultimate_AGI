@@ -30,6 +30,7 @@ SOCIAL = {
     "извинение": ["извини", "прости", "извините", "простите"],
     "похвала": ["молодец", "умница", "отлично", "здорово", "хорошая работа", "ты молодец", "ты умница",
                 "классно", "супер"],
+    "удивление": ["ого", "ого-го", "ух ты", "вау", "ничего себе", "вот это да"],
     "оскорбление": ["дура", "дурак", "глупая", "тупая", "бестолковая", "дурочка"],
 }
 SOCIAL_ANSWER = {"благодарность": "пожалуйста", "извинение": "ничего страшного", "прощание": "до встречи"}
@@ -85,9 +86,30 @@ SELF_FACTS = [("IS_A", "искусственный разум"), ("CAN_DO", "у�
               ("LIKES", "узнавать новое")]
 
 
+def _ensure_social(core) -> None:
+    """Досев социальных жестов: словарь мог расшириться уже после того, как
+    подкорка была заложена, — доводим недостающие связи в журнал фактов."""
+    db = core.db
+    core._current_user_text = "врождённое знание"
+    for cat, phrases in SOCIAL.items():
+        if not db.fetchone(
+            "SELECT 1 FROM learning_journal WHERE status='active' AND LOWER(subject)=? "
+            "AND relation='IS_A' AND object='социальный жест'", (cat.lower(),)
+        ):
+            core._learn_fact(cat, "IS_A", "социальный жест", method="innate", confidence=0.9)
+        for p in phrases:
+            if not db.fetchone(
+                "SELECT 1 FROM learning_journal WHERE status='active' AND LOWER(subject)=? "
+                "AND relation='MEANS' AND object=?", (p.lower(), cat)
+            ):
+                core._learn_fact(p, "MEANS", cat, method="innate", confidence=0.9)
+    core._last_statement = None
+
+
 def seed(core) -> int:
     """Закладывает подкорку один раз. Возвращает число заложенных фактов."""
     db = core.db
+    _ensure_social(core)
     if db.fetchone("SELECT 1 FROM persistent_state WHERE key=?", (FLAG,)):
         return 0
     facts = []

@@ -1485,7 +1485,8 @@ class Mind:
             return reply
         if not a.steps:
             a.steps.append(Step(self._guess(reply)))
-        if a.makes_claims and a.intent == "answer":
+        pending_dialogue_response = bool((a.decision or {}).get("pending_dialogue_response"))
+        if a.makes_claims and a.intent == "answer" and not pending_dialogue_response:
             energy = self.affect.energy if self.affect is not None else 1.0
             d = decide(self.rel, a.mechanism, energy)
             pre_answer = dict(a.decision or {})
@@ -1522,7 +1523,8 @@ class Mind:
             # После понимания речевого акта проверяю и сам результат ответа.
             try:
                 original_reply = reply
-                reply = self.deliberation.repair_unresolved_reply(text, reply, a)
+                if not pending_dialogue_response:
+                    reply = self.deliberation.repair_unresolved_reply(text, reply, a)
                 if reply != original_reply:
                     a.decision["unresolved_reply_repaired"] = True
             except Exception as e:
